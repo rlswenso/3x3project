@@ -28,7 +28,7 @@ function perimeter(data, width, height, project) {
       }
     }
   }
-  const rgb = median(sides.flat())
+  const rgb = median(sides.flat().filter((value) => Math.min(...value) < 249 || Math.max(...value) < 253))
   const hi = Math.max(...rgb)
   if (hi < 65) return null
   let consistent = 0,
@@ -54,7 +54,23 @@ function perimeter(data, width, height, project) {
     if (neutral >= 4 && colored >= 4) return { rgb, glare: false, consistent: 0 }
     return null
   }
-  return { rgb, consistent: Math.min(25, consistent), perimeter: true, glare: false }
+  return {
+    rgb,
+    consistent: Math.min(25, consistent),
+    perimeter: true,
+    intact: consistent === pixels.size,
+    glare: false,
+  }
+}
+
+// A small glint among thin strokes can trip the same test as a washed-out
+// colored sticker. Override that veto only with an intact four-sided rim
+// and a separate majority of the 25 interior probes matching its RGB.
+function supportedRim(rim, valid, clipped) {
+  if (Math.min(...rim.rgb) <= 0.72 * Math.max(...rim.rgb)) return false
+  if (!clipped) return true
+  if (!rim.intact || clipped > 3) return false
+  return valid.filter((c) => c.every((v, i) => Math.abs(v - rim.rgb[i]) < 38)).length >= 15
 }
 
 // Specular reflection adds neutral light to a colored patch and can
@@ -91,15 +107,16 @@ export function sample(data, width, height, project, k) {
     const rim = perimeter(data, width, height, project)
     // Colored ink surrounded by bright neutral plastic can otherwise
     // trip the reflection test or outweigh the actual center color.
-    if (rim && (!glare || (!clipped && Math.min(...rim.rgb) > 0.72 * Math.max(...rim.rgb)))) return rim
+    if (rim && (!glare || supportedRim(rim, valid, clipped)))
+      return { ...rim, clipped, glint: glare && !!clipped }
     if (bright - clipped >= 4 && chromatic.length >= 3)
-      return { rgb: median(valid), glare: true, consistent: 0 }
+      return { rgb: median(valid), glare: true, consistent: 0, clipped }
   }
   const rgb = median(colors)
   const consistent = colors.filter((color) =>
     color.every((channel, c) => Math.abs(channel - rgb[c]) < 42),
   ).length
-  return { rgb, glare, consistent }
+  return { rgb, glare, consistent, clipped }
 }
 
 // Motion blur or a highlight can fragment a sticker interior. A grid

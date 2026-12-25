@@ -248,13 +248,24 @@ export function junctionFace(quad, data, width, height) {
     rgb = [],
     observed = [],
     glare = []
+  let center
   for (let j = 0; j < 9; j++) {
     const patch = sample(data, width, height, project, j)
+    if (j === 4) center = patch
     if (patch.consistent < 17 || patch.rgb.some((n, i) => Math.abs(n - color[i]) > tolerance)) return
     observed.push(!patch.glare)
     rgb.push(patch.rgb)
     glare.push(patch.glare)
     points.push(project((j % 3) - 1, Math.floor(j / 3) - 1))
   }
-  return { points, observed, rgb, glare, corners, partial: glare.some(Boolean) }
+  return {
+    points,
+    observed,
+    rgb,
+    glare,
+    corners,
+    partial: glare.some(Boolean),
+    clipped: center.clipped,
+    glint: center.glint,
+  }
 }

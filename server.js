@@ -4,9 +4,18 @@ import { readFile } from 'node:fs/promises'
 import { extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const permitted = /^\/(?:index\.html|style\.css|src\/(?:(?:scan|tracking|ui|view|vision)\/)?[a-z-]+\.js)$/
+const permitted =
+  /^\/(?:index\.html|style\.css|vendor\/mediabunny\.js|src\/(?:(?:scan|offline|tracking|ui|view|vision)\/)?[a-z-]+\.js)$/
 
+const handAssets = new Set([
+  '/vendor/mediapipe/vision_bundle.js',
+  '/vendor/mediapipe/vision_wasm_module_internal.js',
+  '/vendor/mediapipe/vision_wasm_module_internal.wasm',
+  '/vendor/mediapipe/hand_landmarker.task',
+])
 const types = {
+  '.wasm': 'application/wasm',
+  '.task': 'application/octet-stream',
   '.html': 'text/html',
   '.css': 'text/css',
   '.js': 'text/javascript',
@@ -14,16 +23,22 @@ const types = {
 export function serve(port = 4173) {
   const server = createServer(async (req, res) => {
     const path = req.url === '/' ? '/index.html' : req.url
-    if (!['GET', 'HEAD'].includes(req.method) || !permitted.test(path)) {
+    if (!['GET', 'HEAD'].includes(req.method) || (!permitted.test(path) && !handAssets.has(path))) {
       res.writeHead(404).end()
       return
     }
     try {
       const data = await readFile(new URL('.' + path, import.meta.url))
+      // Transparent WebM tracks use the bundled decoder's local alpha
+      // merge workers. Only the analysis worker may create these blobs.
+      const workers = path === '/src/offline/worker.js' ? 'blob:' : "'self'"
+      // Only this worker can fetch the local model and compile WebAssembly.
+      const hands = path === '/src/offline/hands-worker.js'
+      const scripts = hands ? "'self' 'wasm-unsafe-eval'" : "'self'"
+      const connect = hands ? "'self'" : "'none'"
       res.writeHead(200, {
         'Content-Type': types[extname(path)],
-        'Content-Security-Policy':
-          "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self' blob:; connect-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+        'Content-Security-Policy': `default-src 'none'; script-src ${scripts}; worker-src ${workers}; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self' blob:; connect-src ${connect}; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
         'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()',
         'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'no-store',

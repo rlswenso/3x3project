@@ -22,7 +22,19 @@ export function warmPair(red, orange) {
   const weight = difference < 18 && exposure > (difference >= 10 ? 0.16 : 0.36) ? 17 : 0
   const low = coordinate(red, weight),
     high = coordinate(orange, weight)
-  if (difference < 5 || high - low < 12) return null
+  if (difference < 5 || high - low < 12) {
+    // Fluorescent orange can contain much more green than red plastic
+    // even when their hues are close. (R-G)/peak survives exposure changes.
+    // Require two saturated modes and leave the middle unassigned.
+    const gap = red.rg - orange.rg
+    if (difference < 4 || gap < 0.1 || exposure < 0.2 || Math.min(red.sat, orange.sat) < 0.65) return null
+    const near = (c, ref) =>
+      Math.abs(c.rg - ref.rg) < gap / 3 && Math.abs(warmAngle(c) - warmAngle(ref)) < difference * 0.45
+    return (c) => {
+      if (!isWarm(c) || c.sat < 0.65) return -1
+      return near(c, red) ? 0 : near(c, orange) ? 1 : -1
+    }
+  }
   const mid = (low + high) / 2
   const margin = Math.max(2, (high - low) * 0.1)
   return (c) => {
@@ -48,7 +60,18 @@ function median(group, key) {
 }
 
 function representative(group) {
-  return { hue: median(group, 'angle'), sat: median(group, 'sat'), hi: median(group, 'hi') }
+  return {
+    hue: median(group, 'angle'),
+    sat: median(group, 'sat'),
+    hi: median(group, 'hi'),
+    rg: median(group, 'rg'),
+  }
+}
+
+// A warm cast raises red above green as well as lowering blue. A
+// washed-out yellow with similar red and green is not a white reference.
+export function warmTint(c) {
+  return c.sat < 0.35 && c.rg > 0.065 && c.bg < -0.1
 }
 
 function clusters(samples) {
@@ -92,13 +115,22 @@ export class Lighting {
       (c) =>
         c.hi > 105 &&
         c.hi < 249 &&
-        c.sat < 0.295 &&
+        c.sat < 0.35 &&
         (c.sat < 0.14 ||
           (c.sat < 0.18 && Math.abs(c.rg) < 0.03 && c.bg > 0.09) ||
           (c.rg * c.bg < -0.0015 && Math.min(Math.abs(c.rg), Math.abs(c.bg)) > 0.036)),
     )
-    if (!samples.length) return
-    this.neutrals.push(...samples)
+    // Under strong warm light the white pigment may be in the dead band
+    // between neutral and chromatic. Require another patch of the same
+    // tint in this frame. A solitary reflection cannot train this extension.
+    const supported = samples.filter(
+      (c) =>
+        c.sat < 0.295 ||
+        (warmTint(c) &&
+          samples.some((other) => other !== c && Math.hypot(c.rg - other.rg, c.bg - other.bg) < 0.03)),
+    )
+    if (!supported.length) return
+    this.neutrals.push(...supported)
     if (this.neutrals.length > 80) this.neutrals.splice(0, this.neutrals.length - 80)
     if (this.neutrals.length < 6) return
     const rg = median(this.neutrals, 'rg'),

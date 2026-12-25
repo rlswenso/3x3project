@@ -6,4 +6,4 @@ The camera image and 3D view are the main content. Keep the sensor aspect ratio,
 
 The six thumbnails communicate progress and allow targeted retries. A partial reading can be useful. Distinguish unmeasured stickers, uncertain stickers and confirmed ones. Keep diagnosis specific to the side or sticker that needs attention.
 
-Show elapsed time only during a trial and review. The clock and coverage need separate text labels. During lost coverage the clock continues and the confirmed model freezes. Make gaps and checkpoint jumps explicit in text as well as color. Keep detailed readings and injected test controls inside Diagnostics.
+Show zero at preparation, a prominent clock during the solve and elapsed time during review. Show a separate recording indicator from lead-in through finalization. Hide the model during the timed solve. Keep the local clip beside the replay and the camera available after set-down. The clock and coverage need separate text labels. During lost coverage the clock continues and the confirmed model freezes. Make gaps and checkpoint jumps explicit in text as well as color. Keep detailed readings and injected test controls inside Diagnostics.

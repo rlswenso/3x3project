@@ -1,0 +1,395 @@
+import { $, text } from './dom.js'
+import { drawTime } from './display.js'
+import { releaseVideo, showClip, showReview } from './review.js'
+import { Solve } from '../offline/session.js'
+import { diagnostics, readAttempt } from '../offline/diagnostics.js'
+import { inspect } from '../offline/media.js'
+import { HandFrames } from '../offline/hands.js'
+import { readLog } from '../offline/record.js'
+import { drawCube, setLiveView } from '../view/model.js'
+
+const label = {
+  prepare: 'Prepare',
+  record: 'Prepare',
+  ready: 'Ready',
+  running: 'Timing',
+  stopping: 'Finishing',
+  opening: 'Opening',
+  trim: 'Select interval',
+  analysis: 'Analyzing',
+  failed: 'Interrupted',
+  review: 'Review',
+}
+
+function devices(camera) {
+  const select = $('device')
+  async function refresh() {
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices()
+      const inputs = all.filter((d) => d.kind === 'videoinput' && d.deviceId)
+      if (camera.status !== 'live') return
+      const track = camera.video.srcObject?.getVideoTracks()[0]
+      const current = track?.getSettings()?.deviceId ?? camera.session?.deviceId
+      select.replaceChildren(
+        ...inputs.map(
+          (d, i) => new Option(d.label || 'Camera ' + (i + 1), d.deviceId, false, current === d.deviceId),
+        ),
+      )
+      $('deviceTools').hidden = !inputs.length || !!document.querySelector('main[data-solve]')
+    } catch {
+      // Enumeration is optional. The default camera is still usable.
+      $('deviceTools').hidden = true
+    }
+  }
+  navigator.mediaDevices?.addEventListener?.('devicechange', refresh)
+  return { refresh, select }
+}
+
+function reviewHint(s) {
+  if (s.hint) return s.hint
+  const gap = s.log.events.find((e) => e.type === 'gap')
+  if (gap) {
+    const count = s.blob && !s.edited && s.stats?.suggestions?.reduce((n, step) => n + step.moves.length, 0)
+    const hint = count
+      ? count + (count === 1 ? ' unverified turn' : ' unverified turns') + ' below the video.'
+      : 'Unknown moves stay marked.'
+    return 'Review from ' + gap.atMs + ' ms · ' + gap.reason + '. ' + hint
+  }
+  return 'Check the moves against the video. Final state unverified.'
+}
+
+function timingMetrics(s) {
+  const el = $('timingMetrics')
+  el.hidden = !s.handStats
+  if (el.hidden) return
+  const { decisionAge, observationInterval, missedPresentations, captureToCallback } = s.metrics.snapshot()
+  const rows = [
+    s.handFrames
+      ? s.handStats.delegate + ' hand detection'
+      : s.handStats.interruptedDuringSolve
+        ? 'Hand detection interrupted'
+        : 'Color fallback',
+    decisionAge.n + ' timing checks',
+    missedPresentations + ' missed preview presentations',
+    s.handStats.replaced + ' pending hand frames replaced',
+    s.handStats.expired + s.handStats.late + s.metrics.staleChecks + ' too old',
+    s.timer.stats.readyLosses + (s.beforeFallback?.readyLosses ?? 0) + ' Ready losses',
+  ]
+  if (decisionAge.n)
+    rows.push(
+      'Check age p95 ' + decisionAge.p95Ms + ' ms',
+      'Largest check interval ' + Math.round(observationInterval.maxMs) + ' ms',
+    )
+  if (captureToCallback.n) rows.push('Capture to preview callback p95 ' + captureToCallback.p95Ms + ' ms')
+  text(el, rows.join(' · '))
+}
+
+function metrics(s) {
+  timingMetrics(s)
+  $('saveDiagnostics').hidden = !(s.handStats || s.media)
+  const m = s.media
+  $('mediaMetrics').hidden = !m
+  if (!m) return
+  const rows = [
+    m.codec + ' · ' + m.width + '×' + m.height,
+    (m.durationMs / 1000).toFixed(3) + ' s of video',
+  ]
+  if (m.decodedFromMs > 0) rows.push('Video stats from ' + (m.decodedFromMs / 1000).toFixed(3) + ' s')
+  if (m.frames && s.stats)
+    rows.push(
+      m.frames + ' decoded',
+      m.fps.toFixed(1) + ' fps',
+      'Largest interval ' + m.maxGapMs.toFixed(1) + ' ms',
+      m.duplicatePts + ' repeated timestamps',
+      s.stats.analyzed + ' analyzed',
+      (s.wallMs / 1000).toFixed(2) + ' s processing',
+    )
+  if (s.refinement) rows.push('Higher resolution · ' + s.refinement)
+  if (s.stats?.gapFrames) rows.push(s.stats.gapFrames + ' later frames checked for possible turns')
+  if (s.stats?.search) rows.push(s.stats.search.pairedFrames + ' with two readable grids')
+  if (s.elapsed != null) rows.push('Lift ' + s.method, 'Finish ' + s.source)
+  text($('mediaMetrics'), rows.join(' · '))
+}
+
+export function solvePanel(camera, getInitial, render, reset, legacy) {
+  let current, warm
+  let selection = 0
+  const main = document.querySelector('main')
+  const { refresh, select } = devices(camera)
+  const show = (id, visible) => {
+    $(id).hidden = !visible
+  }
+  select.onchange = () => {
+    if (current || !select.value) return
+    const id = select.value
+    camera.close()
+    reset()
+    camera.resetStats()
+    camera.open(id)
+  }
+  function dispose() {
+    warm?.close()
+    warm = null
+    current?.close()
+    current = null
+    releaseVideo()
+    delete main.dataset.solve
+    $('events').replaceChildren()
+    text($('privacy'), 'Local only · No audio')
+    for (const id of [
+      'newSolve',
+      'record',
+      'startTimer',
+      'markTimer',
+      'finishTimer',
+      'cancelAnalysis',
+      'reviewActions',
+      'playLog',
+      'clip',
+      'trim',
+      'clipTools',
+      'possible',
+      'notation',
+      'mediaMetrics',
+      'timingMetrics',
+      'saveDiagnostics',
+      'analysisNote',
+    ])
+      show(id, false)
+  }
+  function start(initial, live = false) {
+    selection++
+    if (!live) warm?.close()
+    current = new Solve(initial, render, live ? camera.video.srcObject : null, warm)
+    warm = null
+    main.dataset.solve = ''
+    setLiveView(null)
+    drawCube(initial.state, initial.pose, initial.colors)
+    text($('origin'), 'Starting state · Fixed view')
+    return current
+  }
+  $('prepare').onclick = () => {
+    if (!getInitial() || camera.status !== 'live') return
+    start(getInitial(), true)
+    render()
+  }
+  $('importVideo').onclick = () => $('videoFile').click()
+  $('videoFile').onchange = () => {
+    const file = $('videoFile').files[0]
+    $('videoFile').value = ''
+    if (file && getInitial()) start(getInitial()).load(file)
+  }
+  // A slow file read must not replace a newer selection or camera session.
+  $('edit').addEventListener('click', () => selection++)
+  $('openLog').onclick = () => {
+    selection++
+    $('logFile').click()
+  }
+  $('logFile').onchange = async () => {
+    const ticket = ++selection
+    const active = () =>
+      ticket === selection && !current && !getInitial() && !legacy && camera.status === 'closed'
+    const files = [...$('logFile').files]
+    $('logFile').value = ''
+    if (!files.length || !active()) return
+    const json = files.filter((f) => /\.json$/i.test(f.name) || f.type === 'application/json')
+    if (files.length > 2 || json.length !== 1)
+      return text(
+        $('camMessage'),
+        'Choose one solve log or select diagnostics and the original video together.',
+      )
+    const [file] = json
+    if (file.size > 2 * 1024 * 1024) return text($('camMessage'), 'Choose a JSON file under 2 MiB.')
+    let message = 'Could not read this JSON file.'
+    try {
+      const data = JSON.parse(await file.text())
+      if (!active()) return
+      if (files.length === 1) {
+        message = 'Choose a valid solve log. For diagnostics, select the original video too.'
+        const log = readLog(data)
+        return start({ state: log.initialState, pose: log.events[0].pose }).review(
+          log,
+          'Opened saved log · Final state unverified.',
+        )
+      }
+      const video = files.find((f) => f !== file)
+      message = 'Could not read this video. Choose an original WebM, MP4 or MOV file.'
+      const media = await inspect(video)
+      if (!active()) return
+      message = null
+      const attempt = readAttempt(data, media)
+      const s = start(attempt.initial)
+      s.imported = true
+      s.blob = video
+      s.media = media
+      s.method = attempt.method
+      s.source = attempt.source
+      s.trim(attempt.startMs, attempt.endMs)
+    } catch (error) {
+      if (active()) text($('camMessage'), message ?? error.message)
+    }
+  }
+  $('record').onclick = () => current.record()
+  $('startTimer').onclick = () => current.begin(performance.now(), 'manual')
+  $('markTimer').onclick = () => current.markLater()
+  $('finishTimer').onclick = () => current.finish(performance.now(), 'manual')
+  $('saveDiagnostics').onclick = () => {
+    if (!current) return
+    const link = document.createElement('a')
+    link.download = 'diagnostics-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json'
+    link.href = URL.createObjectURL(
+      new Blob([JSON.stringify(diagnostics(current), null, 2)], { type: 'application/json' }),
+    )
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+  }
+  $('cancelAnalysis').onclick = () => current.unresolved('Analysis canceled')
+  $('remove').onclick = () => {
+    if (!confirm('Release this video and keep the replay? Original files are untouched.')) return
+    releaseVideo()
+    current.blob = null
+    current.update('review', 'Video released. The log remains available until New solve.')
+  }
+  $('newSolve').onclick = () => {
+    if (
+      (current.recording || current.blob || current.log) &&
+      !confirm('Discard this attempt and any temporary video? Save the log first if needed.')
+    )
+      return
+    const reuse = current.start == null && !current.log && current.epoch == null
+    dispose()
+    if (!reuse) reset()
+    else render()
+    if (camera.status === 'live') {
+      refresh()
+      if (!legacy) warm = HandFrames.warm()
+    }
+  }
+  window.addEventListener('pagehide', () => {
+    selection++
+    warm?.close()
+    if (current) {
+      dispose()
+      reset()
+    }
+  })
+
+  function standby() {
+    const initial = getInitial()
+    show('prepare', !legacy && initial && camera.status === 'live')
+    show('importVideo', !legacy && initial)
+    show('openLog', !legacy && !initial && camera.status === 'closed')
+    if (legacy) return
+    show('tryTracking', false)
+    show('run', false)
+    if (initial) {
+      text($('trackStatus'), initial.source === 'scan' ? 'Scan passed' : 'Manual state')
+      text(
+        $('notice'),
+        'Inspect all six faces. Restart if a layer moved. Prepare a solve or open a local video.',
+      )
+    }
+  }
+  function draw() {
+    const s = current
+    const live = camera.status === 'live',
+      running = s.phase === 'running'
+    const review = s.phase === 'review',
+      trim = s.phase === 'trim'
+    const before = s.needsFrames && !running
+    const preview = (review || trim) && !!s.blob
+    main.dataset.solve = s.phase
+    for (const id of [
+      'prepare',
+      'importVideo',
+      'tryTracking',
+      'openArea',
+      'openLog',
+      'overlay',
+      'scanBar',
+      'scanCount',
+      'rescan',
+      'tools',
+      'deviceTools',
+      'edit',
+      'warmup',
+      'losses',
+      'run',
+      'checkpoint',
+      'save',
+      'drop',
+      'centers',
+    ])
+      show(id, false)
+    show('closeCam', live)
+    show('camera', live)
+    text($('camStatus'), live ? 'Live' : 'Offline')
+    show('clip', preview)
+    show('clipTools', preview)
+    show('trim', trim)
+    show('analysisNote', !preview && !live)
+    text($('analysisNote'), review ? 'Video unavailable · Replay from log' : s.hint)
+    show('timer', s.needsFrames || s.elapsed != null)
+    show('timeStatus', s.recording)
+    text($('timeStatus'), '● Recording')
+    $('timeStatus').className = 'stop'
+    text($('trackStatus'), label[s.phase])
+    $('trackStatus').className = s.phase === 'ready' ? 'good' : s.phase === 'failed' ? 'warn' : ''
+    show('record', before && !s.recording)
+    $('record').disabled = !s.matched
+    show('startTimer', before && s.epoch != null)
+    $('startTimer').disabled = !s.matched
+    show('markTimer', before && s.epoch != null)
+    show('finishTimer', running)
+    show('cancelAnalysis', s.phase === 'analysis')
+    show('newSolve', !['running', 'stopping', 'analysis'].includes(s.phase))
+    text($('newSolve'), review || s.log ? 'New solve' : 'Cancel')
+    show('notice', true)
+    const hint = review ? reviewHint(s) : s.hint
+    const warning = s.warning || ''
+    text($('notice'), warning && warning !== hint ? warning + ' ' + hint : hint)
+    $('notice').className = s.warning || (s.hint && review) ? 'warn' : ''
+    show('orientation', !running)
+    show('timeline', review)
+    show('events', review)
+    show('review', review)
+    show('playLog', review)
+    show('reviewActions', review)
+    show('notation', review)
+    show('retry', review && s.blob)
+    show('backToReview', trim && s.log)
+    show('retime', review && s.blob && s.media)
+    show('remove', review && s.blob)
+    show('saveVideo', review && s.blob && !s.imported)
+    show('possible', review && s.blob && !s.edited && s.stats?.suggestions?.length)
+    show('resumeAt', review && s.blob && s.log.events.some((e) => e.type === 'gap'))
+    if (preview || review) showClip(s)
+    if (review) showReview(s)
+    if (running) $('clip').pause()
+    metrics(s)
+    drawTime(s.elapsed ?? (running ? performance.now() - s.start : 0))
+    text($('privacy'), s.blob ? 'Temporary video · Local only' : 'Local only · No audio')
+  }
+  return {
+    get current() {
+      return current
+    },
+    draw,
+    standby,
+    refreshMetrics() {
+      if (current?.needsFrames && $('details').open) timingMetrics(current)
+    },
+    cameraChanged(status) {
+      selection++
+      if (status === 'live') {
+        refresh()
+        if (!legacy && !current) warm = HandFrames.warm()
+      } else {
+        warm?.close()
+        warm = null
+        show('deviceTools', false)
+        if (current?.needsFrames) current.interrupted()
+      }
+    },
+  }
+}

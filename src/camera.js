@@ -167,9 +167,9 @@ export class Camera {
     this.onStatus(status, message)
   }
 
-  open() {
+  open(deviceId) {
     if (this.session) return this.session.ready
-    const session = { abort: new AbortController(), dropUntil: 0, cleanFrames: 0 }
+    const session = { deviceId, abort: new AbortController(), dropUntil: 0, cleanFrames: 0 }
     this.session = session
     const { signal } = session.abort
     this.host.addEventListener('pagehide', () => this.close(), { signal })
@@ -197,10 +197,14 @@ export class Camera {
     try {
       const stream = await media.getUserMedia({
         video: {
-          facingMode: { ideal: 'user' },
+          ...(session.deviceId
+            ? { deviceId: { exact: session.deviceId } }
+            : { facingMode: { ideal: 'user' } }),
+          // Leave height free. Requesting both dimensions can make Chrome
+          // crop a taller source even with a preference for native frames.
           width: { ideal: 1280 },
-          height: { ideal: 720 },
           frameRate: { ideal: 60 },
+          resizeMode: { ideal: 'none' },
         },
         audio: false,
       })

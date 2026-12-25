@@ -1,0 +1,10 @@
+# Keep local recordings and exported attempts out of editor context.
+**/*.mov
+**/*.MOV
+**/*.webm
+**/*.WEBM
+**/*.mp4
+**/*.MP4
+**/*.m4v
+**/diagnostics-*.json
+**/solve-*.json

@@ -7,6 +7,7 @@ import { acquire, FreeTracker } from '../src/tracking/tracker.js'
 import { measure, sampler, rest, symbols, clear, paths } from '../src/tracking/evidence.js'
 import { detectedFrame } from './fixtures/frame.js'
 import { renderFree } from './fixtures/free-fixture.js'
+import { printedView } from './fixtures/printed.js'
 
 const classify = classifier(DEFAULT)
 const mixed = "R U D' F2 B L".split(' ').reduce(turn, SOLVED)
@@ -137,5 +138,74 @@ test('an independently flagged center remains hidden even if perimeter pixels ag
     assert.equal(read.center(camera, 0), false)
     assert.equal(measure(camera, read, symbols(SOLVED))(rest, true).centers, 1)
     assert.equal(acquire(frame, SOLVED, DEFAULT), null)
+  }
+})
+
+function present(scan, face, options, start = 0) {
+  for (let t = 0; t < 8 && !scan.result; t++) {
+    const data = printedView(mixed, face, t, options)
+    const { faces } = detectedFrame(data)
+    scan.read(faces, start + 33 * t, data)
+  }
+}
+
+test('one clipped probe among blue strokes requires a continuous rim and a matching interior', () => {
+  const scan = new Scanner()
+  const { faces } = detectedFrame(printedView(mixed, 0, 0))
+  assert.equal(faces.length, 1)
+  assert.equal(faces[0].clipped, 1)
+  assert.equal(faces[0].glint, true)
+  assert.equal(faces[0].observed[4], true)
+  present(scan, 0, {})
+  assert.ok(scan.faces.U)
+  assert.equal(scan.stats.glints, 8)
+  assert.equal(scan.stats.clippedCenters, 8)
+  assert.equal(scan.stats.rejectedCenters, 0)
+  assert.equal(scan.stats.waiting, 3)
+})
+
+test('changing print and reflections preserve all 54 labels, even with ink on colored centers', () => {
+  for (const shape of ['plain', 'bars', 'cross', 'ring']) {
+    const scan = new Scanner()
+    for (let i = 0; i < 6; i++) {
+      present(
+        scan,
+        i,
+        {
+          shape,
+          ink: i === 5 ? [147, 24, 36] : blue,
+          roll: 15 + 37 * i,
+          size: 70 + 10 * i,
+          scale: 0.97,
+          offset: 0.013,
+        },
+        i * 300,
+      )
+    }
+    assert.equal(scan.result?.state, mixed, shape + ': ' + scan.message)
+    assert.deepEqual(
+      scan.result.colors.map((c) => classify(c)),
+      [0, 1, 2, 3, 4, 5],
+    )
+  }
+})
+
+test('a broad reflection, washed-out color or finger across the rim leaves the scan open', () => {
+  for (const [hidden, effect] of [
+    [0, { reflection: 'band' }],
+    [0, { finger: true }],
+    [2, { reflection: 'wash' }],
+  ]) {
+    const scan = new Scanner()
+    for (let i = 0; i < 6; i++) if (i !== hidden) present(scan, i, { shape: 'plain' }, i * 300)
+    assert.equal(Object.keys(scan.faces).length, 5)
+    present(scan, hidden, effect, 1800)
+    assert.equal(scan.result, null)
+    assert.ok(scan.stats.rejectedCenters >= 4)
+    if (effect.reflection) assert.ok(scan.stats.glare >= 4)
+    else assert.ok(scan.stats.unobserved >= 4)
+    assert.equal(scan.faces[FACES[hidden]], undefined)
+    present(scan, hidden, { shape: 'ring', roll: 68 }, 2100)
+    assert.equal(scan.result?.state, mixed)
   }
 })

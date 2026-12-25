@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { SOLVED, turn } from '../src/cube.js'
+import { DEFAULT, classifier } from '../src/vision/colors.js'
 import { detect } from '../src/vision/detect.js'
 import { Scanner } from '../src/scan/scanner.js'
 import { acquire } from '../src/tracking/tracker.js'
@@ -123,4 +124,54 @@ test('a clipped white highlight blocks the center until clean colored pixels ret
   for (let i = 5; i < 10; i++) scanner.read(detect(image, width, height), i * 35, image)
   assert.deepEqual(Object.keys(scanner.faces), ['F'])
   assert.equal(scanner.feedback, '')
+})
+
+test('a warmer view needs corroboration from other white stickers and separation from yellow', () => {
+  // Vary all three camera channel gains between faces. The first face
+  // has one white sticker, the second has two, the third has the center.
+  const views = [
+    [-90, 0],
+    [0, 0],
+    [0, 90],
+    [90, 0],
+    [180, 0],
+    [0, -90],
+  ]
+  const center = [230, 230, 218]
+  const warm = [230, 218, 184]
+  const supporting = [230, 224, 201]
+  for (const [first, second, accept] of [
+    [warm, supporting, true],
+    [warm, center, false],
+    [[230, 229, 196], supporting, false],
+  ]) {
+    const scanner = new Scanner()
+    for (const [visit, [yaw, pitch]] of views.entries()) {
+      const gains = [first, second][visit] ?? center
+      const palette = DEFAULT.map((rgb) => rgb.map((v, j) => Math.round((v * gains[j]) / 245)))
+      for (let i = 0; i < 6; i++) {
+        const data = renderFree(states[0], {
+          yaw: yaw + i,
+          pitch: pitch - i,
+          x: 250 + 15 * visit + i,
+          y: 180 + i,
+          roll: i * 2,
+          noise: 3,
+          seed: 1 + visit * 6 + i,
+          size: 115,
+          palette,
+        })
+        scanner.read(detect(data, width, height), visit * 450 + i * 40, data)
+      }
+    }
+    assert.equal(Object.keys(scanner.faces).length, 6)
+    if (accept) {
+      assert.equal(scanner.result?.state, states[0])
+      assert.deepEqual(scanner.result.colors[0], center)
+      assert.equal(classifier(scanner.result.colors)(first), -1)
+    } else {
+      assert.equal(scanner.result, null)
+      assert.equal(scanner.faces.L, 'LDDBLD?FR')
+    }
+  }
 })

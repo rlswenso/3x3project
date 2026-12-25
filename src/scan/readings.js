@@ -3,6 +3,7 @@ import { distance, feature } from '../vision/colors.js'
 import { rotations } from './assembly.js'
 
 const faces = [...FACES]
+export const dwellMs = 90
 const length = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
 
 // Store a short window of sticker measurements, never camera pixels. A bad
@@ -81,7 +82,10 @@ export function accumulate(prev, reading, now) {
     const ref = prev.rgb.map((c, i) => c ?? prev.rows.at(-1).rgb[i])
     const match = align(current, ref, links.length ? null : reading.points, prev.pose)
     if (match) {
-      history = prev.rows.filter((row) => now - row.at < 650).slice(-6)
+      // Seven votes span only 50 ms at 120 Hz. Keep enough recent rows
+      // to cover the dwell, bounding the quadratic consensus at 24 votes.
+      history = prev.rows.filter((row) => now - row.at < 650).slice(-23)
+      while (history.length > 6 && now - history[1].at >= dwellMs) history.shift()
       if (links.length && !prev.fixed) {
         history = history.map((row) => ({ ...row, rgb: rotations(row.rgb)[(4 - match.turn) % 4] }))
       } else if (!links.length) {

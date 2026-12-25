@@ -110,6 +110,8 @@ test('open once, request video only, process synchronously, release all tracks, 
   assert.equal(constraints.length, 1)
   assert.equal(constraints[0].audio, false)
   assert.equal(constraints[0].video.facingMode.ideal, 'user')
+  assert.deepEqual(constraints[0].video.resizeMode, { ideal: 'none' })
+  assert.equal(constraints[0].video.height, undefined)
   assert.equal(video.srcObject, device)
   assert.equal(video.playing, true)
   frame(40, 45)

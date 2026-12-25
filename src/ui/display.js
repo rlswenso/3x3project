@@ -85,7 +85,7 @@ export function drawTimeline({ events, elapsedMs }, cursor) {
     covered.length ? 'Missing coverage from ' + covered.join(', ') : 'No logged gaps',
   )
   for (const [id, type, label] of [
-    ['moves', 'move', 'move'],
+    ['moves', 'move', counts.gap ? 'logged move' : 'move'],
     ['poses', 'pose', 'regrip'],
     ['gaps', 'gap', 'gap'],
   ])

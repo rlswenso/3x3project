@@ -43,6 +43,28 @@ test('centers anchor a continuous view that follows position, roll and apparent 
   assert.equal(previewView({ faces: [], width: 640, height: 360 }, classify, prev), null)
 })
 
+test('inspection follows regrips, resets the dwell and never tracks a layer change', () => {
+  const practice = new Preview()
+  const start = { state: SOLVED, pose: 'URFDLB', colors: DEFAULT }
+  const show = (frame, at) => practice.observe(frame, start, at, false)
+  const home = observation({ yaw: 28, pitch: 22 })
+  const rotated = observation({ yaw: 118, pitch: 22 })
+  for (const t of [0, 33, 66, 99]) show(home, t)
+  assert.equal(practice.ready, true)
+  show(rotated, 132)
+  assert.equal(start.pose, 'UBRDFL')
+  assert.equal(practice.ready, false)
+  for (const t of [165, 198, 231]) show(rotated, t)
+  assert.equal(practice.ready, true)
+  show(observation({ yaw: 118, pitch: 22, action: 'R', degrees: 90 }), 264)
+  assert.equal(practice.ready, false)
+  assert.equal(practice.tracker, null)
+  assert.equal(practice.quietTracker, null)
+  assert.equal(practice.blocked, '')
+  assert.deepEqual(practice.sequence, [])
+  assert.equal(start.state, SOLVED)
+})
+
 test('untimed turns update the baseline, interrupted motion never arms a trial', () => {
   const practice = new Preview()
   const start = { state: SOLVED, pose: 'URFDLB', colors: DEFAULT }

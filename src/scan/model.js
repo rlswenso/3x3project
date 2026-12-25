@@ -1,12 +1,35 @@
 // A scan assumes fixed layers. Register current sticker measurements in
-// cubie coordinates. The only persistent geometry is a recent rigid camera
-// estimate. Never carry an image or turn a prediction into a color vote.
+// cubie coordinates. Retain a recent rigid camera estimate and paired
+// sticker measurements. Never use a prediction as a color vote.
 import { FACES } from '../cube.js'
 import { normals, stickers, add } from '../geometry.js'
 import { angularDistance, locate, pixel, register, singlePlane, surfaceFacing } from '../tracking/pose.js'
+import { distance, feature } from '../vision/colors.js'
 import { sample, boundedSticker } from '../vision/patches.js'
+import { rotations } from './assembly.js'
 
 const squared = ([x, y], [u, v]) => (x - u) ** 2 + (y - v) ** 2
+
+function measured({ face, turn }) {
+  const samples = face.rgb.map((rgb, i) => (face.observed[i] && !face.glare[i] ? rgb : null))
+  return rotations(samples)[turn]
+}
+
+// Translation by a sticker can make a grid spanning a fold fit the old
+// pose, even with a matching center. Compare in the paired orientation.
+// Require the center and three other agreements, as for separate visits.
+function agrees(anchor, reading) {
+  const previous = anchor.get(reading.face.id)
+  if (!previous) return false
+  const current = measured(reading)
+  let shared = 0
+  for (let i = 0; i < 9; i++) {
+    if (!previous[i] || !current[i]) continue
+    if (distance(feature(previous[i]), feature(current[i])) >= 14) return false
+    shared++
+  }
+  return shared >= 4
+}
 
 // Revisit an adjoining face even when it produced too few components to
 // propose its own lattice. Each vote requires a distinct measured component
@@ -80,6 +103,7 @@ export class ScanModel {
     const unique = known.filter((f) => !known.some((other) => other !== f && other.id === f.id))
     for (const face of known) this.excluded.add(face.points)
     const pose = locate(unique, classify, width, height, this.pose, true)
+    let conflict
     if (pose) {
       const registered = unique.map((f) => register(pose, f)).filter(Boolean)
       const paired = registered.length >= 2 && pose.count === 2
@@ -92,13 +116,14 @@ export class ScanModel {
         angularDistance(this.pose, pose) < 22 &&
         Math.abs(pose.s / this.pose.s - 1) < 0.17 &&
         Math.hypot(pose.x - this.pose.x, pose.y - this.pose.y) < pose.s * 0.82
-      if (paired || continues) {
+      if (continues && !agrees(this.anchor, registered[0])) conflict = registered[0].face
+      else if (paired || continues) {
         this.pose = pose
         this.last = now
         this.view = { ...this.pose, provisional: !paired }
         if (paired) {
           this.pairedAt = now
-          this.anchor = registered.map((r) => r.face.id)
+          this.anchor = new Map(registered.map((r) => [r.face.id, measured(r)]))
         }
         const readings = registered.map(({ face, turn }) => ({ ...face, turn }))
         for (const face of readings) this.excluded.delete(face.points)
@@ -114,7 +139,7 @@ export class ScanModel {
         }
         return readings.map((r) => ({
           ...r,
-          neighbors: (paired ? readings.map((other) => other.id) : this.anchor)
+          neighbors: (paired ? readings.map((other) => other.id) : [...this.anchor.keys()])
             .filter((id) => id !== r.id)
             .map((id) => FACES[id]),
         }))
@@ -125,6 +150,7 @@ export class ScanModel {
     // grid can instead span a folded edge. Repeating the same ambiguous
     // pixels for longer supplies no additional depth information.
     const standalone = unique.filter((f) => {
+      if (f === conflict) return false
       const plane = singlePlane(f, f.id, width, height)
       return plane && surfaceFacing(plane, normals[f.id]) >= 0.8
     })

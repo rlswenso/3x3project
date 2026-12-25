@@ -14,7 +14,8 @@ function notice(value, kind = '') {
   $('notice').className = kind
   text($('notice'), value)
 }
-export function updateMetrics(camera, initial, finalStats) {
+export function updateMetrics(camera, initial, finalStats, scanner) {
+  scanMetrics(scanner)
   const s = finalStats ?? camera.stats()
   const show = !!finalStats || camera.status === 'live'
   for (const [key, val] of Object.entries({
@@ -35,15 +36,23 @@ export function updateMetrics(camera, initial, finalStats) {
   )
   $('diagnostics').hidden = !show
   if (!show) return
+  const offline = location.hash !== '#live'
   const details = [
-    `${s.delivered} delivered`,
-    `${s.processed} processed`,
+    `${s.delivered} ${offline ? 'preview presentations' : 'delivered'}`,
+    `${s.processed} ${offline ? 'preview callbacks handled' : 'processed'}`,
     `${s.within150} ≤150 ms`,
     `${s.stalls} stalls`,
     s.method,
     `latency origin ${s.latencyOrigin}`,
   ]
-  if (s.lastSkipReason) details.push(`${s.bridgedSkips} bridged`, `Last skip · ${s.lastSkipReason}`)
+  const settings = camera.video.srcObject?.getVideoTracks()[0]?.getSettings()
+  if (settings?.width && settings.height) {
+    const rate = settings.frameRate ? ' at ' + settings.frameRate.toFixed(1) + ' fps' : ''
+    const resize = settings.resizeMode ? ' · Browser resize ' + settings.resizeMode : ''
+    details.unshift(`Track settings ${settings.width}×${settings.height}${rate}${resize}`)
+  }
+  if (offline) details.push('Preview skips and recorder timestamps are measured separately')
+  else if (s.lastSkipReason) details.push(`${s.bridgedSkips} bridged`, `Last skip · ${s.lastSkipReason}`)
   if (initial?.source === 'scan')
     details.push(
       `Scan ${(initial.scanMs / 1000).toFixed(2)} s`,
@@ -52,9 +61,28 @@ export function updateMetrics(camera, initial, finalStats) {
   text($('diagnostics'), details.join('  ·  '))
 }
 
+function scanMetrics({ stats: s }) {
+  const output = $('scanMetrics')
+  output.hidden = !s.frames
+  if (output.hidden) return
+  text(
+    output,
+    [
+      `Scan · ${s.frames} frames (${s.noGrid} without grid)`,
+      `${s.grids} grids (${s.excluded} excluded by geometry or duplicate center)`,
+      `Centers · ${s.rejectedCenters} unread, ${s.clippedCenters} with clipping, ${s.glints} glints resolved`,
+      `Patches · ${s.glare} glare, ${s.unobserved} obscured or missing`,
+      `Readings · ${s.waiting} awaiting stability, ${s.partial} partial`,
+      `Checks · ${s.ambiguous} unclear color, ${s.orientation} orientation, ${s.invalid} invalid`,
+      `Face retries ${s.retries}, color corrections ${s.corrections}`,
+    ].join('  ·  '),
+  )
+}
+
 // A scan is a checkpoint. It stays available for comparison even after
 // an untimed turn has changed the live model.
 function scanReport(scanner, recovery, visible) {
+  if (scanner.result || !scanner.stats.frames) scanMetrics(scanner)
   const report = $('scanReport')
   report.hidden = !visible || !Object.keys(scanner.captures).length
   if (report.hidden) {
@@ -122,10 +150,21 @@ function runningStatus(tracker) {
   )
 }
 
-function practiceStatus(live, { practice, scanner, initial, scanning, ready, detected, glare }) {
+function practiceStatus(
+  live,
+  { practice, scanner, initial, scanning, inspecting, ready, detected, glare },
+) {
   function show(label, hint) {
     signal('trackStatus', label, practice.blocked ? 'warn' : ready ? 'good' : '')
     notice(hint, practice.blocked || glare ? 'warn' : '')
+  }
+  if (inspecting) {
+    signal('trackStatus', 'Scan passed', 'good')
+    const pose = ready ? 'Visible stickers match.' : 'Show two adjacent faces.'
+    notice(
+      'Inspect all six faces and set the cube down. Restart if a layer moved.' + (live ? ' ' + pose : ''),
+    )
+    return
   }
   if (!live) return show('Standby', '')
   if (scanning) {
@@ -138,7 +177,7 @@ function practiceStatus(live, { practice, scanner, initial, scanning, ready, det
   if (practice.blocked) return show('Preview paused', practice.blocked)
   if (practice.tracker?.motion) return show('Checking turn', 'Following a turn…')
   if (ready) {
-    const source = initial.source === 'scan' ? 'Scan passed.' : 'Manual state matched.'
+    const source = initial.source === 'scan' ? 'Live tracking.' : 'Manual state matched.'
     return show('Ready', source + ' Try a turn, or start a trial.')
   }
   const label = detected >= 2 ? 'Checking pose' : 'Finding pose'
@@ -159,6 +198,7 @@ export function controls(screen) {
     pending,
     review,
     scanning,
+    inspecting,
     ready,
     detected,
     visibleCenters,
@@ -186,6 +226,7 @@ export function controls(screen) {
   text($('closeCam'), opening ? 'Cancel' : 'Close camera')
   video.hidden = $('overlay').hidden = !live
   const showScan =
+    inspecting ||
     (scanning && (live || Object.keys(scanner.faces).length > 0)) ||
     (gap && pending?.source === 'scan') ||
     (live &&
@@ -239,8 +280,10 @@ export function controls(screen) {
   $('checkpoint').className = pending && ready ? 'primary' : ''
   $('save').hidden = !done
   $('review').hidden = !done
-  const canStart = live && !!initial && ready
-  $('run').hidden = !trial && (!live || !initial)
+  $('tryTracking').hidden = !live || !inspecting
+  $('tryTracking').disabled = !live || !inspecting || !ready
+  const canStart = live && !!initial && !inspecting && ready
+  $('run').hidden = !trial && (!live || !initial || inspecting)
   $('run').disabled = !trial && !canStart
   $('run').className = running ? 'stop' : done || canStart ? 'primary' : ''
   text($('run'), running ? 'Finish' : done ? 'New trial' : 'Start trial')

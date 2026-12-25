@@ -16,6 +16,21 @@
         <span id="trackStatus" role="status">Standby</span>
         <span id="scanCount" hidden></span>
         <nav aria-label="Controls">
+          <button id="prepare" class="primary" hidden>Prepare solve</button>
+          <button id="importVideo" hidden>Open video</button>
+          <input
+            id="videoFile"
+            type="file"
+            hidden
+            accept=".webm,.mp4,.mov,video/webm,video/mp4,video/quicktime"
+          />
+          <button id="record" hidden>Record manually</button>
+          <button id="startTimer" hidden>Start manually</button>
+          <button id="markTimer" hidden>Stop and mark time</button>
+          <button id="finishTimer" class="stop" hidden>Finish manually</button>
+          <button id="cancelAnalysis" hidden>Cancel analysis</button>
+          <button id="newSolve" hidden>New solve</button>
+          <button id="tryTracking" class="primary" disabled hidden>Try live tracking</button>
           <button id="run" disabled hidden>Start trial</button>
           <button id="checkpoint" hidden>Manual checkpoint</button>
           <button id="rescan" hidden>Restart scan</button>
@@ -33,35 +48,101 @@
               <div class="line" id="launch">
                 <button class="primary" id="openCam">Open camera</button>
                 <button id="edit">Manual entry</button>
+                <button
+                  id="openLog"
+                  title="Select a log, or select diagnostics and the original video together"
+                >
+                  Open log or recording
+                </button>
+                <input
+                  id="logFile"
+                  type="file"
+                  accept=".json,application/json,.webm,.mp4,.mov,video/webm,video/mp4,video/quicktime"
+                  multiple
+                  hidden
+                />
               </div>
             </div>
-            <video muted playsinline hidden aria-label="Unmirrored live camera"></video>
+            <video id="camera" muted playsinline hidden aria-label="Unmirrored live camera"></video>
             <canvas id="overlay" aria-hidden="true" hidden></canvas>
             <div id="centers" hidden></div>
-            <div id="timeline" hidden>
-              <div class="line">
-                <span class="good" id="moves"></span><span id="poses"></span
-                ><span class="warn" id="gaps"></span>
-              </div>
-              <canvas
-                width="1200"
-                height="110"
-                id="rail"
-                role="img"
-                aria-label="Coverage timeline"
-              ></canvas>
-              <div class="ends"><span>00:00.000</span><span id="total"></span></div>
-              <p id="eventLabel"></p>
-              <div class="line" id="review">
-                <button id="prev" aria-label="Previous event">← Back</button>
-                <span id="position"></span>
-                <button id="next" aria-label="Next event">Next →</button>
-              </div>
+            <video
+              id="clip"
+              hidden
+              controls
+              muted
+              playsinline
+              disablepictureinpicture
+              controlslist="nodownload noremoteplayback"
+              aria-label="Temporary solve video"
+            ></video>
+            <p id="analysisNote" class="muted" hidden></p>
+          </div>
+          <div id="clipTools" class="line" hidden>
+            <label
+              >Speed<select id="playRate">
+                <option>0.25</option>
+                <option>0.5</option>
+                <option selected>1</option>
+              </select></label
+            >
+            <span id="clipAt"></span>
+            <button id="backFrame" aria-label="Back 33 milliseconds">−33 ms</button>
+            <button id="forwardFrame" aria-label="Forward 33 milliseconds">+33 ms</button>
+          </div>
+          <details id="possible" hidden>
+            <summary id="possibleTitle">Possible turns</summary>
+            <p>
+              Other moves may be hidden. Select a range and pause at each turn you can verify. Marks use
+              fixed centers (white up, green front) and stay drafts until applied in Review moves.
+            </p>
+            <p id="deskNotation" hidden></p>
+            <div id="ranges" class="line"></div>
+            <div class="line">
+              <button id="markMove"></button>
+              <button id="undoMove">Undo mark</button>
+              <span id="draftStatus" role="status"></span>
+            </div>
+          </details>
+          <div id="trim" hidden>
+            <div class="line">
+              <label>Lift (s)<input id="from" type="number" min="0" step=".001" /></label>
+              <button id="markFrom">Use playhead</button>
+            </div>
+            <div class="line">
+              <label>Set-down (s)<input id="to" type="number" min="0" step=".001" /></label>
+              <button id="markTo">Use playhead</button>
+              <button id="backToReview" hidden>Cancel changes</button>
+              <button id="analyze" class="primary">Analyze</button>
+            </div>
+          </div>
+          <div id="timeline" hidden>
+            <div class="line">
+              <span class="good" id="moves"></span><span id="poses"></span
+              ><span class="warn" id="gaps"></span>
+            </div>
+            <canvas width="1200" height="110" id="rail" role="img" aria-label="Coverage timeline"></canvas>
+            <div class="ends"><span>00:00.000</span><span id="total"></span></div>
+            <p id="eventLabel"></p>
+            <div class="line" id="review">
+              <button id="playLog" hidden>Play</button>
+              <button id="prev" aria-label="Previous event">← Back</button>
+              <span id="position"></span>
+              <button id="next" aria-label="Next event">Next →</button>
             </div>
           </div>
           <div class="caption" id="tools" hidden>
             <span id="detection"></span>
             <span id="glare" class="warn" hidden>Glare</span>
+          </div>
+          <div class="caption" id="deviceTools" hidden>
+            <label>Camera<select id="device" aria-label="Camera input"></select></label>
+            <details>
+              <summary>Framing</summary>
+              Keep the cube and both hands in view. For iPhone, select the regular camera instead of Desk
+              View. In the Mac’s Video menu, turn off Center Stage. Hover over the preview there and zoom
+              out toward 0.5× if available.
+            </details>
           </div>
           <div id="scanBar" hidden><div id="tiles"></div></div>
         </section>
@@ -72,21 +153,35 @@
           <div id="warmup" hidden></div>
         </section>
       </div>
+      <div id="reviewActions" class="line" hidden>
+        <button id="saveSolve" class="primary">Save log</button>
+        <button id="editMoves">Review moves</button>
+        <button id="resumeAt" hidden>Checkpoint here</button>
+        <button id="retime" hidden>Adjust timing</button>
+        <button id="retry" hidden>Analyze again</button>
+        <button id="saveVideo" hidden>Save video</button>
+        <button id="remove" hidden>Remove video</button>
+      </div>
+      <p id="notation" hidden></p>
       <ol id="events" aria-label="Trial event timeline" hidden></ol>
       <footer>
         <details id="details">
           <summary>Diagnostics</summary>
           <div class="line" id="settings">
             <span id="camStatus">Offline</span>
-            <span>Delivered <b id="delivered">—</b> fps</span>
-            <span>Processed <b id="processed">—</b> fps</span>
-            <span>Skipped <b id="skipped">—</b></span>
+            <span>Presented <b id="delivered">—</b> fps</span>
+            <span>Preview <b id="processed">—</b> fps</span>
+            <span>Skipped previews <b id="skipped">—</b></span>
             <span>p95 <b id="latency">—</b> ms</span>
             <button id="drop" hidden>Simulate 500 ms stall</button>
           </div>
+          <p id="mediaMetrics" hidden></p>
+          <p id="timingMetrics" hidden></p>
+          <button id="saveDiagnostics" hidden>Save diagnostics</button>
           <p id="poseMetrics" hidden></p>
           <p id="losses" hidden></p>
           <p id="diagnostics" hidden></p>
+          <p id="scanMetrics" hidden></p>
           <div id="scanReport" hidden>
             <div id="source"></div>
             <output id="facelets" aria-label="Scanned facelets in URFDLB order"></output>
@@ -94,7 +189,7 @@
           </div>
         </details>
         <button id="save" hidden>Save log</button>
-        <span id="privacy">Local only. No video saved.</span>
+        <span id="privacy">Local only · No audio</span>
       </footer>
     </main>
     <dialog id="colorDialog" aria-labelledby="colorHeading">
@@ -143,6 +238,25 @@
         <button class="primary" id="applyState">Confirm starting state</button>
       </form>
     </dialog>
+    <dialog id="editDialog" aria-labelledby="editTitle">
+      <form id="moveForm">
+        <div class="dialogHead">
+          <h2 id="editTitle">Review moves</h2>
+          <button type="button" class="small dismiss">Close</button>
+        </div>
+        <p>
+          One action per line, in milliseconds from lift. Write 350 R, 840 U′ or 1100 F2. Use x y z for
+          regrips. Layer letters always refer to the original centers.
+        </p>
+        <p>
+          Keep ? for an unresolved gap. Resume with a full pose and 54 facelets, or replace the gap with
+          observed moves. Changes and all later actions will be labeled manual.
+        </p>
+        <textarea id="actions" aria-label="Timed moves" rows="9" spellcheck="false"></textarea>
+        <div id="editIssue" class="warn" role="alert"></div>
+        <button class="primary">Apply to replay</button>
+      </form>
+    </dialog>
     <dialog id="helpDialog" aria-labelledby="guideHeading">
       <div class="dialogHead">
         <h2 id="guideHeading">Setup guide</h2>
@@ -162,15 +276,26 @@
           orange. R means a clockwise turn looking at red, R′ counterclockwise and R2 a half turn.
         </li>
         <li>
-          Drag to inspect the model. Double-click it to follow again. Check all six faces before turning.
-          Show two adjacent sides to start tracking. Try a turn when Ready.
+          Inspect the six faces. Restart if a layer moved. For an iPhone, select Continuity Camera after
+          opening the camera, or choose Open video after scanning to analyze a local file.
         </li>
         <li>
-          Start trial records confirmed events. Timing continues through gaps. Rescan to set a checkpoint,
-          or finish with missing moves marked unknown.
+          Choose Prepare solve. Place the cube on a dark mat with two sides visible. Rest one bare hand on
+          each side with space between hands and cube. Recording begins when they settle.
+        </li>
+        <li>
+          Wait for Ready. Lift both hands, pick up the cube and solve. Return it near its starting spot and
+          move your hands apart. Keep this tab visible. Manual controls are available if detection fails.
+        </li>
+        <li>
+          Step through the result. Check gaps against the video and correct moves before saving the log.
+          Remove video releases the temporary clip. Your original files stay untouched.
         </li>
       </ol>
-      <p>Camera frames stay on this device and are discarded. Close camera releases the webcam.</p>
+      <p>
+        Timing and recognition are experimental. Set-down does not prove a solve. Close camera releases the
+        webcam.
+      </p>
     </dialog>
   </body>
 </html>

@@ -18,10 +18,14 @@ import { Preview, measuredView } from './tracking/preview.js'
 import { showCenters, clearCenters } from './ui/centers.js'
 import { drawCube, holdLiveView, setLiveView, resetView } from './view/model.js'
 
-const video = document.querySelector('video')
+import { solvePanel } from './ui/solve.js'
+import { stepSolve } from './ui/review.js'
+
+const legacy = location.hash === '#live'
+const video = $('camera')
 const surface = document.createElement('canvas')
 const pixels = surface.getContext('2d', { willReadFrequently: true })
-const camera = new Camera(video, { onFrame, onStatus, onLoss, verifySingleSkip: true })
+const camera = new Camera(video, { onFrame, onStatus, onLoss, verifySingleSkip: legacy })
 const flow = new ScanFlow()
 let scanner = new Scanner(),
   initial = null,
@@ -42,8 +46,10 @@ let message = '',
   lastStatus,
   detected = 0,
   visibleCenters = ''
-let scanning = true
+let scanning = true,
+  inspecting = false
 initTiles(rescan)
+const panel = solvePanel(camera, () => initial, render, rescan, legacy)
 
 function resetLock(reason) {
   previewFrame = null
@@ -62,6 +68,7 @@ function rescan(face) {
   else scanner = new Scanner()
   practice = new Preview()
   scanning = true
+  inspecting = false
   pending = null
   if (!trial) {
     initial = null
@@ -72,6 +79,7 @@ function rescan(face) {
 }
 
 function onStatus(status, detail) {
+  panel.cameraChanged(status)
   if (status !== 'live') {
     clearCenters()
     resetLock()
@@ -89,6 +97,10 @@ function onStatus(status, detail) {
   render()
 }
 function onLoss(reason, cause) {
+  if (reason === 'Tab hidden' || reason === 'Camera muted') panel.current?.expire(performance.now(), true)
+  // Camera statistics still count compositor misses. Scanner evidence
+  // expires on its own timestamps. Recording never depends on this callback.
+  if (!legacy && (reason.startsWith('Missed ') || panel.current)) return
   // Keep the triggering decision with its gap even if another skipped
   // frame later replaces the rolling diagnostic. Timings stay in the UI.
   if (cause) reason += ' · ' + cause
@@ -100,7 +112,14 @@ function onLoss(reason, cause) {
 }
 
 function onFrame(video, now, meta) {
-  const width = Math.min(video.videoWidth, 640)
+  const solve = panel.current
+  if (solve && (!solve.needsFrames || !solve.preview(now, meta))) return
+  // Once accepted, leave the model still for inspection. A fresh desk
+  // match establishes the pose at preparation time.
+  if (!legacy && initial && !solve) return
+  const width = legacy
+    ? Math.min(video.videoWidth, 640)
+    : Math.round(video.videoWidth * Math.min(1, 640 / Math.max(1, video.videoWidth, video.videoHeight)))
   const height = Math.round((width * video.videoHeight) / video.videoWidth)
   if (!width || !height) return onLoss('No camera picture')
   if (surface.width !== width || surface.height !== height) {
@@ -111,6 +130,11 @@ function onFrame(video, now, meta) {
   pixels.drawImage(video, 0, 0, width, height)
   const data = pixels.getImageData(0, 0, width, height).data
   pixels.clearRect(0, 0, width, height)
+  if (solve) {
+    const stamp = meta.presentationTime
+    const at = Number.isFinite(stamp) && stamp > 0 && stamp <= now ? stamp : now
+    return solve.frame(data, width, height, at)
+  }
   const faces = detect(data, width, height)
   const frame = { data, width, height, faces }
   if (meta.checkContinuity) {
@@ -147,8 +171,15 @@ function onFrame(video, now, meta) {
       if (!trial) {
         initial = target
         colors = result.colors
+        inspecting = true
       } else pending = target
       scanning = false
+      if (!legacy) {
+        clearCenters()
+        setLiveView(null)
+        flow.reset()
+        return render()
+      }
     }
   }
   const target = trial ? pending : initial
@@ -159,10 +190,12 @@ function onFrame(video, now, meta) {
   const classify = scanning
     ? (rgb) => scanner.identify(rgb)
     : (tracker?.classify ?? classifier(target?.colors ?? colors))
-  if (state && !practice.blocked && !tracker?.motion)
+  if (state && !practice.blocked && !tracker?.motion && (legacy || !scanning || !scanner.model.view))
     frame.surface ??= surfaces(frame, classify, state, view?.sparse ? null : view)
   if (target) {
-    practice.observe(frame, target, now, !trial)
+    // Check the visible stickers and pose independently of turn recognition.
+    // Only the optional live experiment may advance the working state.
+    practice.observe(frame, target, now, !trial && !inspecting)
     ready = practice.ready
   } else if (trial?.running && !trial.gap) {
     trial.observe(frame, now)
@@ -215,6 +248,7 @@ function statusKey() {
   const tracker = trial?.tracker ?? practice.tracker
   return JSON.stringify([
     scanning,
+    inspecting,
     ready,
     detected,
     glare,
@@ -252,6 +286,7 @@ function modelLabel(preview) {
 }
 
 function viewLabel(estimating) {
+  if (!legacy && initial) return 'Drag to inspect'
   if (camera.status !== 'live') return 'Drag to inspect'
   if (practice.blocked) return 'Frozen'
   if (!view) return 'Waiting for view'
@@ -265,7 +300,8 @@ function showModel(move) {
   const state = point?.state ?? (preview ? partialState() : SOLVED)
   // Keep the untimed legend in sync with the visible model. The estimate
   // has no path into the confirmed frame recorded by a trial.
-  const estimating = !trial && initial && view && !ready && !practice.blocked && !practice.tracker?.motion
+  const estimating =
+    legacy && !trial && initial && view && !ready && !practice.blocked && !practice.tracker?.motion
   const pose =
     estimating && previewFrame ? previewFrame : (point?.pose ?? (preview ? previewPose() : FACES))
   text(
@@ -278,6 +314,10 @@ function showModel(move) {
   lastModel = key
 }
 function render(move = null) {
+  if (panel.current) {
+    lastModel = null
+    return panel.draw()
+  }
   lastScreen = statusKey()
   controls({
     camera,
@@ -288,15 +328,21 @@ function render(move = null) {
     pending,
     review,
     scanning,
+    inspecting,
     ready,
     detected,
     visibleCenters,
     glare,
     message,
   })
+  panel.standby()
+  if (!legacy && initial) {
+    $('overlay').hidden = $('tools').hidden = true
+    if (initial.source === 'manual') $('scanBar').hidden = $('scanCount').hidden = true
+  }
   showModel(move)
   logEvents(trial, review?.cursor)
-  if (finalStats || camera.status !== 'live') updateMetrics(camera, initial, finalStats)
+  if (finalStats || camera.status !== 'live') updateMetrics(camera, initial, finalStats, scanner)
   drawTime(trial?.elapsed() ?? 0)
 }
 
@@ -315,6 +361,8 @@ function editState() {
       colors = entry.colors
     }
     scanning = false
+    inspecting = !legacy
+    if (!legacy) setLiveView(null)
     practice = new Preview()
     resetLock()
     render()
@@ -329,6 +377,14 @@ function fresh() {
   return (
     ready && lastFrame !== null && performance.now() - lastFrame <= STALL_MS && camera.status === 'live'
   )
+}
+$('tryTracking').onclick = () => {
+  if (!inspecting) return
+  if (!fresh()) return onLoss('Waiting for a fresh frame')
+  inspecting = false
+  // The experiment needs its own fresh dwell and stationary baseline.
+  resetLock()
+  render()
 }
 $('checkpoint').onclick = () => {
   if (!pending || !ready) return editState()
@@ -353,6 +409,7 @@ $('checkpoint').onclick = () => {
 $('drop').onclick = () => camera.simulateDrop(500)
 $('run').onclick = () => {
   if (!trial) {
+    if (inspecting) return
     if (!initial || !fresh()) return onLoss('Waiting for a fresh frame')
     camera.resetStats()
     const { state, pose, source } = initial
@@ -388,6 +445,7 @@ $('run').onclick = () => {
   render()
 }
 function step(delta) {
+  if (panel.current) return stepSolve(delta)
   const { record } = trial
   const jumpBack = delta < 0 && record.events[review.cursor].type === 'recovery'
   const cursor = review.cursor + delta
@@ -407,9 +465,12 @@ $('save').onclick = () => {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000)
 }
 function clock(now) {
+  panel.current?.expire(now)
+  if (panel.current?.phase === 'running') drawTime(Math.max(0, performance.now() - panel.current.start))
   if (trial?.running) drawTime(trial.elapsed())
   if (camera.status === 'live' && (!lastStatus || now - lastStatus > 500)) {
-    updateMetrics(camera, initial, finalStats)
+    updateMetrics(camera, initial, finalStats, scanner)
+    panel.refreshMetrics()
     lastStatus = now
   }
   requestAnimationFrame(clock)

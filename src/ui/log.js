@@ -11,11 +11,13 @@ export function describe(e) {
             : 'Regrip ' + e.rotation
           : e.source === 'scan'
             ? 'Scanned start'
-            : 'Manual start',
-        poseLabel(e.pose),
+            : e.source === 'unknown'
+              ? 'Unverified start'
+              : 'Manual start',
+        (e.rotation && e.source === 'manual' ? 'Manual · ' : '') + poseLabel(e.pose),
       ]
     case 'move':
-      return ['Move ' + e.move, 'Confirmed layer turn']
+      return ['Move ' + e.move, e.source === 'manual' ? 'Manual layer turn' : 'Camera layer turn']
     case 'gap':
       return ['Gap opened', e.reason + ' · Held at event ' + (e.lastConfirmedIndex + 1)]
     case 'recovery':
@@ -26,7 +28,10 @@ export function describe(e) {
           ' · Missing moves unknown',
       ]
     case 'finish':
-      return ['Finish', 'Manual stop · Final state unverified']
+      return [
+        'Finish',
+        (e.source === 'automatic' ? 'Automatic set-down' : 'Manual stop') + ' · Final state unverified',
+      ]
   }
 }
 export function logEvents(trial, cursor) {

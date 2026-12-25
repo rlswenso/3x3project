@@ -1,5 +1,7 @@
 # Run the single-camera study
 
+**Current recording build.** For a local test use the [recording instructions](../docs/usage.md#record-and-time-a-solve). At Review, keep the original camera clip and matching diagnostics together if investigating a failure. The [three local replay commands](../docs/verification.md#second-cabled-phone-attempt) test the detector with sequential samples, the live worker at file speed and the post-solve recognizer separately. The older **Try live tracking** steps below apply to the comparison at `#live`.
+
 **No physical measurements have been taken.** Keep these sheets with the observer, outside the app. There are 30 ordinary trials, six controls and challenges, and five complete solves. The observer can score manually with the [printable card](scorecard.md) or fill in [trials.csv](trials.csv). Use one copy per browser and setup. Keep logs local. No camera footage is needed.
 
 ## Prepare the experiment
@@ -12,18 +14,20 @@
 
 1. Select **New trial** after the previous run, then **Open camera**. Show the cube anywhere in the picture, large enough to see the seams. Hold one corner briefly, then rotate the **whole cube** to the opposite corner. Keep the layers fixed. Any order works. Watch the six miniatures fill in. Gray stickers are unknown.
 2. Show any missing center and its eight stickers. For an orientation warning show the face beside a neighbor. While scanning, show a misread face again or click its miniature to retry it. Record repeated glare, any center color corrected by clicking the video, retries and full restarts. Score scans with human color correction separately from fully automatic ones.
-3. Show two or three neighboring faces until the app reports **Ready**. Compare the entire assembled model with the independent reference. Drag or use the arrow keys to inspect hidden sides, then double-click or press Home to reset. An accepted reachable cube can still be the wrong read. If it differs, log the error and restart the scan before timing.
-4. For scored runs, avoid untimed layer turns after the scan. The live preview can change the initial state if you turn layers before starting. Confirm the physical state and start again if needed. For the scripts, hold white on top, green toward the camera and red on camera-right. Tilt enough to expose adjacent stickers. Check the displayed Up, Front and Right centers against that pose. The cube can move and tilt freely as long as the relevant stickers and moving strip remain visible.
+3. At **Scan passed**, compare the entire assembled model with the independent reference. Drag or use the arrow keys to inspect hidden sides, then double-click or press Home to reset. An accepted reachable cube can still be the wrong read. If it differs, log the error and restart the scan before timing.
+4. Set the cube down with two adjacent faces visible. After the visible match, select **Try live tracking** and wait for **Ready**. For scored runs, avoid untimed layer turns after the scan. The live preview can change the initial state if you turn layers before starting. Confirm the physical state and start again if needed. For the scripts, hold white on top, green toward the camera and red on camera-right. Tilt enough to expose adjacent stickers. Check the displayed Up, Front and Right centers against that pose. The cube can move and tilt freely as long as the relevant stickers and moving strip remain visible.
 5. Shield tracker decisions and the log from the solver and execution judge after checking the start. A second person can monitor the clock or inject a drop. Click **Start trial**, allow a brief still baseline and independently time the action window. Hold still for a second after the last action, then click **Finish**.
 6. Before inspecting the event log, record what actually ran, whether execution deviated and any uncertainty. Retain excluded deviations as `execution=deviation`, add a replacement row with the same ID and keep the original observations. A tracker miss, gap or slow reading is never an execution deviation. Copy Diagnostics and choose **Save log** before resetting.
 
 ### Score the scan separately
 
+For the scanner-only milestone, stop before enabling live tracking. Use the [Chrome check and independent comparison tool](../docs/usage.md#check-a-known-scramble).
+
 Use the [card](scorecard.md) and the CSV `notes` field for each attempt. Keep a separate tally for starting scans and recovery scans. The scorer evaluates the tracking sample and does not aggregate scan errors.
 
 - Compare each accepted camera result with the independently known 54 stickers, including any wrong results caught before starting. Report wrong accepted scans divided by independently checked acceptances. Record unverified results separately. Record incorrect camera poses separately from sticker errors.
 - Count attempts needing any repeated capture divided by all attempts. Also report individual face retries, full restarts, abandoned scans, and the affected face, sticker or orientation. Include attempts that never reached the timer. Keep those on paper or in a separate scan ledger so they cannot inflate the tracking sample.
-- For a completed camera start, copy **Scan** in seconds from the first visible face to the result, and **Validation** in milliseconds spent resolving the final assembled input. Both appear in Diagnostics as soon as the starting scan passes. Before timing, compare the six groups under Starting scan against the reference. Also time the full session from first presentation through correct acceptance, including restarts. Keep manual inspection time separate. For abandoned or recovery scans record observer timing and mark unavailable validation measurements unverified.
+- For a completed camera start, copy **Scan** in seconds from the first analyzed frame to the result, and **Validation** in milliseconds spent resolving the final assembled input. Both appear in Diagnostics as soon as the starting scan passes. Before timing, compare the six groups under Starting scan against the reference. Also time the full session from first presentation through correct acceptance, including restarts. Keep manual inspection time separate. For abandoned or recovery scans record observer timing and mark unavailable validation measurements unverified.
 
 ### Manual comparison runs
 

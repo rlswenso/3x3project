@@ -32,7 +32,7 @@ export function degrade(
       const p = 4 * (j * width + i)
       const at = 8 * (2 * j * width + i)
       data[p + 3] = 255
-      if (solid[at] === 78 || cover) {
+      if ((solid[at] === 78 && solid[at + 1] === 82 && solid[at + 2] === 89) || cover) {
         const shine = 12 * Math.sin(i / 9 + j / 17) + 8 * Math.cos(j / 5) + next() * 18
         const skin =
           ((i - x + size * 0.49) / (size * 0.26)) ** 2 + ((j - y - size * 0.57) / (size * 0.51)) ** 2 < 1
@@ -44,8 +44,11 @@ export function degrade(
       const factor = 0.82 + (0.17 * (i - x)) / size
       for (let c = 0; c < 3; c++) {
         let sum = 0
-        for (const q of [at, at + 4, at + width * 8, at + width * 8 + 4])
-          sum += solid[q + c] * (sharp[q] === 10 ? 1 - shadow : 1)
+        for (const q of [at, at + 4, at + width * 8, at + width * 8 + 4]) {
+          // Blue and green stickers can also have a red channel of 10.
+          const groove = sharp[q] === 10 && sharp[q + 1] === 10 && sharp[q + 2] === 12
+          sum += solid[q + c] * (groove ? 1 - shadow : 1)
+        }
         data[p + c] = dark ? 20 : (factor * sum) / 4
       }
     }

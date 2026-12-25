@@ -4,10 +4,13 @@ import assert from 'node:assert/strict'
 import { readFile, mkdir } from 'node:fs/promises'
 import { chromium, webkit } from 'playwright'
 import { serve } from '../server.js'
-import { FACES, SOLVED, turn } from '../src/cube.js'
+import { FACES, SOLVED, turn, project } from '../src/cube.js'
+import { reference } from '../operator/scan.mjs'
 
 const source = await readFile(new URL('fixtures/free-fixture.js', import.meta.url), 'utf8')
 const fixtures = source.replace('export function renderFree', 'function renderFree')
+const printSource = await readFile(new URL('fixtures/printed.js', import.meta.url), 'utf8')
+const printFixture = printSource.replace(/^import .*$/m, '').replace('export function', 'function')
 const shots = process.env.SHOTS
 if (shots) await mkdir(shots, { recursive: true })
 const server = serve(0)
@@ -33,6 +36,21 @@ async function verify(engine, options) {
   const display = (params) => page.evaluate((args) => window.sample(...args), [SOLVED, params])
   const clock = () => page.getAttribute('#timer', 'aria-label')
   const ready = () => page.waitForSelector('#run:enabled')
+  const matched = () => page.waitForSelector('#tryTracking:enabled')
+  const expectScan = async (state) => {
+    await waitFor('trackStatus', 'Scan passed')
+    assert.equal((await page.textContent('#facelets')).replaceAll(' ', ''), state)
+    assert.equal(await page.isHidden('#run'), true)
+    assert.equal(await page.isDisabled('#run'), true)
+    assert.equal(await page.isVisible('#scanBar'), true)
+    assert.equal(await page.isHidden('#warmup'), true)
+  }
+  async function tryTracking() {
+    await matched()
+    await click('tryTracking')
+    await ready()
+    await waitFor('trackStatus', 'Ready')
+  }
   const model = page.locator('#cube')
   const footprint = () =>
     model.evaluate((el) => {
@@ -74,7 +92,10 @@ async function verify(engine, options) {
     // Keep the third view steady long enough for the new pose to settle.
     await page.waitForTimeout(350)
     if (recovery) await waitFor('checkpoint', 'Resume trial')
-    else await ready()
+    else {
+      await expectScan(SOLVED)
+      await tryTracking()
+    }
   }
   async function move(action) {
     // Translate the cube while turning. Only rasterized video reaches the app.
@@ -105,6 +126,10 @@ async function verify(engine, options) {
     await page.addInitScript({
       content: `(() => {
       ${fixtures}
+      const printed = (() => {
+        ${printFixture}
+        return printedView
+      })()
       const cam = document.createElement('canvas')
       cam.width = 640
       cam.height = 360
@@ -118,7 +143,14 @@ async function verify(engine, options) {
       }
       window.sample('${SOLVED}', ${JSON.stringify(firstCorner)})
       function paint() {
-        if(window.movingState) {
+        if(window.printScene) {
+          const { state, face } = window.printScene
+          const pixels = printed(state, face, tick % 8, {
+            shape: face === 0 ? 'bars' : 'plain',
+            reflection: face === 0 ? 'spot' : 'none'
+          })
+          current = new ImageData(pixels, cam.width, cam.height)
+        } else if(window.movingState) {
           const t=tick/26
           window.sample(window.movingState,{
             x:320+80*Math.sin(t),y:180+26*Math.sin(1.4*t),
@@ -144,7 +176,7 @@ async function verify(engine, options) {
       Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: mock } })
     })()`,
     })
-    await page.goto(root)
+    await page.goto(root + '/#live')
     await page.evaluate(() => {
       window.twists = []
       const model = document.getElementById('cube')
@@ -293,7 +325,7 @@ async function verify(engine, options) {
     await waitFor('camStatus', 'Live')
     await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
     assert.ok((await status()).every((s) => s === 'ended'))
-    // Untimed recognition starts after the scan. The timed log begins
+    // Untimed recognition starts after opting in. The timed log begins
     // with the new state and contains no warm-up events.
     await click('run')
     await click('run')
@@ -325,6 +357,7 @@ async function verify(engine, options) {
     await move('R')
     await page.waitForSelector('#warmup:visible')
     await expectModel(afterR)
+    assert.equal((await page.textContent('#facelets')).replaceAll(' ', ''), SOLVED)
     assert.equal(await page.innerText('#timeStatus'), 'Idle')
     assert.equal(await page.locator('#events li').count(), 0)
     await shot('warmup')
@@ -337,7 +370,18 @@ async function verify(engine, options) {
     // Replay and checkpoint jumps cannot trigger extra twist animations.
     assert.deepEqual(await page.evaluate(() => window.twists), ['R', 'R'])
     await click('run')
-    const mixed = "R F' D L U R2 F B' D".split(' ').reduce(turn, SOLVED)
+    const mixed = reference("R F' D L U R2 F B' D")
+    for (const [i, face] of [1, 2, 3, 4, 5, 0].entries()) {
+      await page.evaluate((scene) => (window.printScene = scene), { state: mixed, face })
+      if (!i) await click('openCam')
+      await scanCount(i + 1)
+    }
+    await expectScan(mixed)
+    await page.waitForFunction(() =>
+      document.getElementById('diagnostics').textContent.includes('Track settings 640×360'),
+    )
+    console.log('Printed center scan', await page.textContent('#scanMetrics'))
+    await page.evaluate(() => (window.printScene = null))
     const muted = [
       [204, 208, 195],
       [134, 38, 37],
@@ -358,14 +402,31 @@ async function verify(engine, options) {
     ]
     for (const [i, [yaw, pitch]] of sides.entries()) {
       await renderMixed({ yaw, pitch, roll: 13 + i * 27, x: 175 + 55 * i, y: 145 + 12 * i, size: 73 })
-      if (!i) await click('openCam')
+      if (!i) await click('rescan')
       await page.waitForTimeout(380)
     }
     await scanCount(6)
+    // Six isolated views can pass assembly before any two-face lock.
+    await expectScan(mixed)
+    assert.equal(await page.isDisabled('#tryTracking'), true)
+    await page.getByRole('button', { name: 'Rescan U', exact: true }).click()
+    await scanCount(5)
+    await waitFor('trackStatus', 'Scanning')
+    assert.equal(await page.textContent('#facelets'), '')
+    await renderMixed({ yaw: 0, pitch: 90, size: 100 })
+    await expectScan(mixed)
+    assert.match(await page.textContent('#scanMetrics'), /Face retries 1, color corrections 0/)
+    await renderMixed({ ...home, yaw: 118, size: 126 })
+    await matched()
+    await expectModel(project(mixed, 'UBRDFL'))
+    await expectScan(mixed)
+    await renderMixed({ ...home, size: 126, action: 'R', degrees: 90 })
+    await page.waitForSelector('#tryTracking:disabled')
+    await expectScan(mixed)
     await renderMixed({ ...home, size: 126 })
-    await ready()
+    await matched()
+    await expectScan(mixed)
     await expectModel(mixed)
-    assert.equal((await page.textContent('#facelets')).replaceAll(' ', ''), mixed)
     assert.equal(
       await page
         .locator('#centers button')
@@ -375,6 +436,7 @@ async function verify(engine, options) {
     )
     await shot('muted')
     if (process.env.CADENCE) {
+      await tryTracking()
       // On-device benchmark. Generate only camera pixels, vary pose and
       // distance continuously, keep the actual puzzle unchanged.
       await page.evaluate(

@@ -314,6 +314,24 @@ export function closestPose(p, previous) {
   }
   return pose
 }
+
+// Conditional notation aid for a solver seated across from the camera.
+// Assume a level horizon and the cube resting on a face. Decline corner,
+// overhead and head-on views where front or up would be unclear.
+export function oppositeDeskView(p) {
+  const axis = (face) => normals[FACES.indexOf(face)]
+  return POSES.find((pose) => {
+    const top = axis(pose[0])
+    const back = axis(pose[5])
+    return (
+      dot(p.r, axis(pose[1])) < -0.92 &&
+      dot(p.d, top) < -0.32 &&
+      dot(p.d, back) > 0.32 &&
+      surfaceFacing(p, top) > 0.2 &&
+      surfaceFacing(p, back) > 0.2
+    )
+  })
+}
 export function rotationBetween(from, to) {
   for (const axis of 'xyz')
     for (const end of ['', "'", '2']) if (regrip(from, axis + end) === to) return axis + end

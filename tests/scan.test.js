@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { FACES, POSES, SOLVED, turn, project } from '../src/cube.js'
-import { DEFAULT, classifier } from '../src/vision/colors.js'
+import { DEFAULT, classifier, checkPalette } from '../src/vision/colors.js'
 import { guide } from './fixed/geometry.js'
 import { Scanner, classifyCenter } from '../src/scan/scanner.js'
 
@@ -384,4 +384,220 @@ test('a uniquely located bad sticker is flagged for a fresh read without a silen
   assert.match(s.feedback, /green/)
   assert.equal(hold(s, visible(SOLVED, FACES), 1000)?.state, SOLVED)
   assert.equal(s.suspect, null)
+})
+
+test('the scanned state and palette are independent of retries, votes and manual edits', () => {
+  const scan = new Scanner()
+  scan.read([], 0)
+  hold(scan, visible(mixed, FACES), 100)
+  const first = hold(scan, visible(mixed, 'DBLUFR'), 400)
+  assert.equal(scan.stats.noGrid, 1)
+  assert.equal(scan.scanMs, 505 + scan.validationMs)
+  assert.throws(() => {
+    first.state = SOLVED
+  }, TypeError)
+  assert.throws(() => {
+    first.colors[0][1] = 0
+  }, TypeError)
+  assert.throws(() => {
+    first.colors.pop()
+  }, TypeError)
+  scan.captures.U.rgb[4][1] = 0
+  scan.rescan('U')
+  assert.equal(scan.stats.retries, 1)
+  assert.equal(scan.validationMs, undefined)
+  assert.equal(scan.learn(DEFAULT[0], 0), null)
+  assert.equal(scan.stats.corrections, 1)
+  assert.equal(scan.stats.retries, 1)
+  assert.equal(scan.result, null)
+  assert.deepEqual(first, { state: mixed, colors: DEFAULT })
+})
+
+test('a faster camera can satisfy the same 90 ms minimum dwell', () => {
+  for (const hz of [30, 60, 120]) {
+    const scan = new Scanner()
+    for (let i = 0; (i * 1000) / hz <= 150; i++) {
+      const now = (i * 1000) / hz
+      scan.read([tile(mixed, 2)], now)
+      if (now < 90) assert.equal(scan.faces.F, undefined)
+    }
+    assert.equal(scan.faces.F, mixed.slice(18, 27), hz + ' Hz')
+  }
+})
+
+test('strong warm white needs corroboration and stays distinct from washed-out yellow', () => {
+  const warm = [211, 192, 143]
+  const palette = [warm, ...DEFAULT.slice(1)]
+  const solitary = new Scanner()
+  const face = tile(SOLVED, 0)
+  face.rgb.fill(DEFAULT[2])
+  face.rgb[4] = warm
+  hold(solitary, [face])
+  hold(solitary, [face], 200)
+  assert.equal(solitary.light.white, null)
+  assert.equal(solitary.identify(warm), -1)
+  assert.ok(solitary.stats.ambiguous > 0)
+  const scan = new Scanner()
+  for (const i of [0, 1, 2, 3, 4, 5]) {
+    for (let t = 0; t < 8; t++) scan.read([tile(mixed, i, 0, palette)], i * 300 + t * 33)
+  }
+  assert.equal(scan.result?.state, mixed)
+  const read = classifier(scan.result.colors)
+  assert.equal(read([212, 191, 145]), 0)
+  for (const ambiguous of [
+    [210, 206, 145],
+    [222, 220, 169],
+    [143, 192, 211],
+  ]) {
+    assert.equal(scan.identify(ambiguous), -1)
+    assert.equal(read(ambiguous), -1)
+  }
+})
+
+test('warm whites cannot bootstrap one another or override a plausible yellow reflection', () => {
+  const warm = [230, 217, 183]
+  const supporting = [230, 224, 201]
+  for (const [candidate, second] of [
+    [warm, warm], // Only one distinct patch was confidently white under this tint.
+    [[230, 222, 188], supporting], // Near the measured white-yellow blend.
+    [[249, 236, 199], supporting], // Too close to clipping.
+  ]) {
+    const palette = [...DEFAULT]
+    palette[0] = [230, 230, 218]
+    palette[3] = [240, 192, 12]
+    const scanner = new Scanner()
+    for (const [visit, face] of [4, 2, 0, 1, 5, 3].entries()) {
+      const entry = tile(mixed, face, 0, palette)
+      if (face === 4) entry.rgb[6] = candidate
+      if (face === 2) {
+        entry.rgb[1] = supporting
+        entry.rgb[7] = second
+      }
+      hold(scanner, [entry], 300 * visit)
+    }
+    assert.equal(Object.keys(scanner.faces).length, 6)
+    assert.equal(scanner.result, null)
+    assert.equal(scanner.faces.L, 'LDDBLD?FR')
+    assert.equal(scanner.faces.F[7], second === warm ? '?' : 'U')
+  }
+})
+
+test('a redundant white center revisit cannot erase unrelated readings during a blue-side repair', () => {
+  const warm = [[230, 217, 183], ...DEFAULT.slice(1)]
+  const cool = [[230, 230, 218], ...DEFAULT.slice(1)]
+  const scanner = new Scanner()
+  for (let face = 0; face < 6; face++) {
+    const entry = tile(mixed, face, 0, warm)
+    if (face === 5) entry.rgb[0] = DEFAULT[1]
+    hold(scanner, [entry], face * 300)
+  }
+  assert.equal(scanner.result, null)
+  assert.match(scanner.message, /Recheck red/)
+  hold(scanner, [tile(mixed, 0, 0, cool)], 1800)
+  assert.deepEqual(scanner.captures.U.rgb[4], warm[0])
+  assert.equal(scanner.faces.F, mixed.slice(18, 27))
+  assert.equal(hold(scanner, [tile(mixed, 5, 0, warm)], 2100).state, mixed)
+
+  // Explicit retries take precedence. A further view can then clarify
+  // missing stickers under the same warm light as the other five sides.
+  scanner.rescan('U')
+  hold(scanner, [tile(mixed, 0, 0, cool)], 2400)
+  assert.deepEqual(scanner.captures.U.rgb[4], cool[0])
+  assert.equal(scanner.result, null)
+  assert.equal(hold(scanner, [tile(mixed, 0, 0, warm)], 2800)?.state, mixed)
+})
+
+test('warm calibration uses green contrast for close red and orange before a yellow revisit', () => {
+  const palettes = [
+    [
+      [211, 178, 151],
+      [160, 30, 16],
+      [12, 116, 65],
+      [198, 157, 52],
+      [201, 72, 31],
+      [17, 77, 127],
+    ],
+    [
+      [175, 168, 170],
+      [151, 35, 17],
+      [18, 118, 74],
+      [179, 159, 45],
+      [197, 69, 33],
+      [8, 73, 148],
+    ],
+  ]
+  for (const colors of palettes) {
+    const scanner = new Scanner()
+    for (const [visit, face] of [2, 5, 1, 0, 4, 3].entries()) {
+      for (let t = 0; t < 8; t++) {
+        const exposed = colors.map((rgb) => rgb.map((c) => Math.round(c * (0.96 + 0.01 * t))))
+        scanner.read([tile(mixed, face, visit % 4, exposed)], visit * 300 + t * 33)
+      }
+    }
+    assert.equal(scanner.result?.state, mixed)
+    const read = classifier(scanner.result.colors)
+    for (const gain of [0.75, 1, 1.15]) {
+      for (const i of [1, 4]) assert.equal(read(colors[i].map((c) => Math.round(c * gain))), i)
+    }
+  }
+})
+
+test('one color cue alone cannot resolve neighboring red and orange readings', () => {
+  const colors = [...DEFAULT]
+  colors[1] = [151, 35, 17]
+  colors[4] = [197, 69, 33]
+  const read = classifier(colors)
+  assert.equal(read([174, 52, 25]), -1) // Midway between the centers.
+  assert.equal(read([197, 46, 7]), -1) // Orange hue but red green-channel ratio.
+  for (const candidate of [
+    [148, 52, 25], // No exposure support.
+    [216, 61, 22], // Weak green contrast.
+    [211, 49, 24], // Exposure difference alone.
+  ]) {
+    colors[4] = candidate
+    assert.match(checkPalette(colors), /too similar/)
+  }
+})
+
+test('a measured yellow stays yellow across the warm hue boundary', () => {
+  const palette = [
+    [211, 181, 143],
+    [165, 32, 20],
+    [31, 121, 74],
+    [207, 154, 36],
+    [200, 66, 15],
+    [10, 63, 119],
+  ]
+  const read = classifier(palette)
+  for (const rgb of [
+    [209, 156, 35],
+    [219, 162, 39],
+    [205, 150, 36],
+    [219, 161, 39],
+  ])
+    assert.equal(read(rgb), 3)
+  assert.equal(read([159, 53, 12]), 4)
+  assert.equal(read([217, 175, 87]), -1) // Similar hue, weaker saturation.
+  assert.equal(read([212, 148, 37]), -1) // Similar saturation, different hue.
+  const competing = [...palette]
+  competing[4] = [210, 115, 20] // Orange at 30°, too near this yellow.
+  assert.notEqual(classifier(competing)([219, 162, 39]), 3)
+  assert.equal(classifier(DEFAULT)([219, 162, 39]), 4)
+  assert.equal(new Scanner().identify([219, 162, 39]), 4)
+
+  // The sticker arrives before the center. Reinterpret it only after
+  // collecting the complete palette. A washed-out sample stays pending.
+  for (const [sticker, expected] of [
+    [[219, 162, 39], mixed],
+    [[217, 175, 87], undefined],
+  ]) {
+    const scanner = new Scanner()
+    for (const [visit, face] of [0, 1, 2, 4, 3, 5].entries()) {
+      const view = tile(mixed, face, 0, palette)
+      if (face === 0) view.rgb[8] = sticker
+      for (let t = 0; t < 8; t++) scanner.read([view], visit * 300 + t * 33)
+    }
+    assert.equal(scanner.result?.state, expected)
+    if (!expected) assert.equal(scanner.faces.U[8], '?')
+  }
 })

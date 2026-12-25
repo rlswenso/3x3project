@@ -1,9 +1,12 @@
 // Synthetic sensitivity check. Only the fixture receives the face order,
 // state or palette. Every sample goes through the normal full-frame detector.
+import { ScanScore } from './fixtures/scan-score.js'
 import { Scanner } from '../src/scan/scanner.js'
 import { SOLVED, turn } from '../src/cube.js'
 import { degrade } from './fixtures/degrade.js'
 import { detect } from '../src/vision/detect.js'
+
+const score = new ScanScore()
 
 const palettes = {
   muted: [
@@ -68,17 +71,16 @@ function trial(state, palette, size, seam, phase) {
         shadow: seam < 0.03 ? 0.56 : 0.9,
       })
       const result = scanner.read(detect(data, 640, 360), i * 33.33, data)
-      if (result) return result.state === state ? 'exact' : 'wrong'
+      if (result) return score.record(scanner, state, i * 33.33)
     }
   }
+  score.record(scanner, state, (i - 1) * 33.33)
   return (
     'incomplete (' + Object.keys(scanner.faces).join('') + ', ' + (scanner.repair || scanner.message) + ')'
   )
 }
 
-let exact = 0,
-  wrong = 0,
-  total = 0
+let total = 0
 for (const size of [65, 100, 135]) {
   for (const [type, colors] of Object.entries(palettes)) {
     for (const [light, gain] of Object.entries(illuminants)) {
@@ -87,11 +89,8 @@ for (const size of [65, 100, 135]) {
       const state = scrambles[phase].split(' ').reduce(turn, SOLVED)
       const status = trial(state, palette, size, total % 2 ? 0.019 : 0.065, phase)
       console.log(size, type, light, status)
-      exact += +(status === 'exact')
-      wrong += +(status === 'wrong')
       total++
     }
   }
 }
-console.log({ total, exact, wrong, incomplete: total - exact - wrong })
-if (wrong) process.exitCode = 1
+score.report()

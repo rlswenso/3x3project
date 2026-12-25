@@ -4,7 +4,7 @@ import { FACES, POSES, SOLVED, project, turn } from '../src/cube.js'
 import { stickers } from '../src/geometry.js'
 import { layerFaces, fitLayer, layerProgress, planLayer, viewMove } from '../src/view/layer.js'
 import { orbitView, projectLive } from '../src/view/projection.js'
-import { pixel } from '../src/tracking/pose.js'
+import { oppositeDeskView, pixel } from '../src/tracking/pose.js'
 import { renderFree } from './fixtures/free-fixture.js'
 import { DEFAULT } from '../src/vision/colors.js'
 
@@ -244,4 +244,17 @@ test('live half turns use the observed arc while preserving canonical notation',
     assert.ok(Math.abs(x - sign) < 1e-10)
     assert.ok(Math.abs(y) < 1e-10)
   }
+})
+
+test('conditional desk notation needs a level, unambiguous pair facing across the table', () => {
+  const c = Math.sqrt(3) / 2
+  const camera = { ...front, d: [0, -c, -0.5], z: [0, -0.5, c] }
+  const pose = oppositeDeskView(camera)
+  assert.equal(pose, 'FLUBRD')
+  assert.deepEqual(
+    ['L', 'F', "L'", "F'", 'D2'].map((move) => viewMove(move, pose)),
+    ['R', 'U', "R'", "U'", 'B2'],
+  )
+  assert.equal(oppositeDeskView(front), undefined)
+  assert.equal(oppositeDeskView({ ...camera, r: [Math.SQRT1_2, Math.SQRT1_2, 0] }), undefined)
 })

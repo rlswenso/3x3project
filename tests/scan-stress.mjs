@@ -1,9 +1,12 @@
 // Holdout conditions. Keep the random source, execution and reference
 // states here, outside the browser. A timeout counts as incomplete.
+import { ScanScore } from './fixtures/scan-score.js'
 import { SOLVED, FACES, turn } from '../src/cube.js'
 import { detect } from '../src/vision/detect.js'
 import { Scanner } from '../src/scan/scanner.js'
 import { degrade } from './fixtures/degrade.js'
+
+const score = new ScanScore()
 
 const initialSeed = Number(process.env.SCAN_SEED || 61819)
 let seed
@@ -82,7 +85,10 @@ function run() {
           )
         }
       const result = scanner.read(detect(data, 640, 360), (i * 1000) / 30, data)
-      if (result) return result.state === state ? (i < 48 ? 'first' : 'second') : 'wrong'
+      if (result) {
+        const status = score.record(scanner, state, (i * 1000) / 30)
+        return status === 'exact' ? (i < 48 ? 'first' : 'second') : status
+      }
     }
   }
   console.log('incomplete', {
@@ -92,8 +98,9 @@ function run() {
     blur,
     faces: Object.keys(scanner.faces).join(''),
     reason: scanner.message,
+    stats: scanner.stats,
   })
-  return 'incomplete'
+  return score.record(scanner, state, ((i - 1) * 1000) / 30)
 }
 const results = { first: 0, second: 0, incomplete: 0, wrong: 0 }
 // An early acceptance cannot change the next test case.
@@ -102,4 +109,4 @@ for (let trial = 0; trial < 24; trial++) {
   results[run()]++
 }
 console.log(results)
-if (results.wrong) process.exitCode = 1
+score.report()

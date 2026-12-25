@@ -1,0 +1,28 @@
+# Local cube recorder · 25 December 2026
+
+## Start here
+
+Open this folder in the local editor. Use one writer at a time. Keep on-demand billing off if staying within the subscription. Read [HANDOFF.md](HANDOFF.md) first. Its dated checkpoints supersede the historical live tracking text. The user handles **all Git and GitHub actions**, including inspection. No cloud agents, repository connections, uploads or external video inference. Run analysis scripts locally and share only summary counters with coding models. Never attach footage, individual pictures or raw vision output.
+
+The product is a minimal, unbranded Chrome app. Scan six faces of an ordinary 3×3, check a legal start, record locally once hands and cube rest, time from lift to set-down, keep preview on, then analyze the captured video. Keep unverified proposals separate from the replay, export and performance metrics. Keep manual controls and leave original files untouched. No new stack is required to begin.
+
+## What the latest attempt establishes
+
+**Readiness still varies between attempts.** Local macOS Vision OCR sampled app labels every 1.5 s in all three screen recordings. These are approximate screen times. Brief phases may be missed. The first two recordings each show at least three Ready → Prepare reversions and no sampled running interval. The first also displays advice to move the camera back near the end. In the third, Ready appeared around 10.9 s, Finish manually was visible around 12.4 s, analysis around 46.9 s and review around 73.9 s. A visible manual button does not establish a click. Only the last attempt has corresponding timer counters here. Retain readiness stability as a separate regression target.
+
+The 12.48 PM solve log passed the project reader and matched the diagnostics on the starting state, elapsed time and event list. One Ready entry, zero losses. Both endpoints automatic, 1.788 s to 36.834 s on the recording clock, elapsed 35.046 s. No independent timing reference. There were 168 placement candidate resets. Inspect their causes before adjusting stop thresholds.
+
+The 37.047 s camera file was reported as VP8, 1280×720, 2,223 frames at 59.98 fps, 21 ms maximum interval and zero repeated timestamps. One missed preview presentation. All 2,352 hand jobs returned, none late. Decision age p95 was 21 ms. These figures do not establish sticker visibility or rule out repeated pixel content.
+
+The worker verified the opening view and matched two timed pictures. At +47 ms it flagged a possible slice, wide turn or rotation. This is an ambiguity flag. No action was established. Of 2,108 later samples only 50 contained two readable grids, zero two complete grids. Both search passes matched just two views out of 83 and 67 respectively. Both stopped at +697 ms with “No compatible path”. No moves or suggestions, 25.8 s analysis. The earlier four-turn proposal came from a different recording.
+
+The latest local files are the three Desktop screen recordings beginning 12.43.03, 12.45.23 and 12.47.13 PM and the Downloads files `diagnostics-2026-12-25T20-48-33-166Z.json` and `solve-2026-12-25T20-48-34-387Z.json`. The latter is an event log. The corresponding camera original was not supplied. If the original Review is still open, use **Save video** before reloading or leaving. The JSON files cannot recreate missing frames. A screen recording can diagnose UI behavior but includes rescaling and overlays.
+
+## First engineering task
+
+1. Have one model independently review [reconstruction](src/offline/reconstruct.js), [trajectory scoring](src/offline/trajectory.js), [later observations](src/offline/suggestions.js) and [worker scheduling](src/offline/worker.js). Start with read-only diagnosis. Ask a second model to challenge the proposed test and failure cases before implementing.
+2. Build a deterministic test with a correct initial view, a pickup regrip, one confidently misclassified center or sticker and several subsequent clear views. Compare it to a real unsupported turn, an incorrect scan, invisible inverse turns and full occlusion. Diagnose why both readers stop at the same sighting. Check calibration, registration, alternative orientations, path limits and pruning independently. The summary cannot identify which failed.
+3. Compare a bounded search that can quarantine a contradictory reading against the existing stop rule. Require later independent support, report contradictions and preserve the gap. Measure wrong commitments, exact sequences, coverage, time and memory. In parallel design a test for projecting visible adjacent strips from a single grid. Avoid hard-coding a scramble or using solved state to invent moves.
+4. Run `npm run check`, `npm run offline:chrome`, `npm run chrome` and `npm run offline:sweep` separately. Last baseline had 299 tests passing and 23/24 exact generated offline sequences with one gap. See [verification](docs/verification.md#first-paired-camera-original), [timing](docs/timing.md), [engine](docs/engine.md) and [next camera comparison](docs/reconstruction.md#after-the-first-paired-original). Keep simulated results separate from physical ones.
+
+Use Node 22+ and existing dependencies. Reuse the loopback server at http://localhost:4173 or start it with `node server.js` if absent. For a matching original and diagnostics pair use [Open log or recording](docs/usage.md#reopen-a-recording). For the previous short test the Downloads files `solve-2026-12-25T20-08-11-238Z.webm` and `diagnostics-2026-12-25T20-08-17-646Z.json` go together. See [the operator commands](docs/verification.md#second-cabled-phone-attempt). No footage belongs in this folder.

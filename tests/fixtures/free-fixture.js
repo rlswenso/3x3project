@@ -17,7 +17,7 @@ function pack([r, g, b]) {
 }
 const plastic = pack([10, 10, 12])
 
-function surface(x, y, z, stickers, radius) {
+function surface(x, y, z, stickers, radius, paintCenter) {
   let face, u, v
   if (x > 1.499999) {
     face = 1
@@ -47,6 +47,10 @@ function surface(x, y, z, stickers, radius) {
   const col = Math.round(u)
   const row = Math.round(v)
   if (Math.abs(u - col) > radius || Math.abs(v - row) > radius) return plastic
+  if (paintCenter && !col && !row) {
+    const rgb = paintCenter(face, u, v)
+    if (rgb) return pack(rgb)
+  }
   return stickers[face * 9 + 4 + 3 * row + col]
 }
 
@@ -143,7 +147,14 @@ function drawSlab(box, camera, pixels, distances, stickers, radius) {
       const index = j * width + i
       if (enter < 0 || enter > exit || (distances && enter >= distances[index])) continue
       if (distances) distances[index] = enter
-      pixels[index] = surface(ox + enter * vx, oy + enter * vy, oz + enter * vz, stickers, radius)
+      pixels[index] = surface(
+        ox + enter * vx,
+        oy + enter * vy,
+        oz + enter * vz,
+        stickers,
+        radius,
+        camera.paintCenter,
+      )
     }
   }
 }
@@ -194,7 +205,19 @@ export function renderFree(state, options = {}) {
   const eye = normal.map(
     (n, i) => depth * n - ((x - width / 2) * right[i] + (y - height / 2) * down[i]) / scale,
   )
-  const camera = { width, height, x, y, scale, depth, right, down, normal, eye }
+  const camera = {
+    width,
+    height,
+    x,
+    y,
+    scale,
+    depth,
+    right,
+    down,
+    normal,
+    eye,
+    paintCenter: options.paintCenter,
+  }
   const rgba = new Uint8ClampedArray(width * height * 4)
   const pixels = new Uint32Array(rgba.buffer).fill(pack(background))
   const packed = palette.map(pack)

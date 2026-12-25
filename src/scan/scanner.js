@@ -1,10 +1,12 @@
 import { ScanModel } from './model.js'
+import { ScanDiagnostics } from './diagnostics.js'
 import { Lighting, isWarm } from '../vision/lighting.js'
 import { FACES, validate } from '../cube.js'
 import { names as labels, checkPalette, classifier, distance, feature, neutral } from '../vision/colors.js'
 
 import { orientations, suspectSticker, neighbors, seams, sharedEdge, assemble } from './assembly.js'
-import { align, accumulate, combineVisits } from './readings.js'
+import { align, accumulate, combineVisits, dwellMs } from './readings.js'
+import { confirmWhites, obscuresWhites } from './white.js'
 
 const faces = [...FACES]
 const names = Object.fromEntries(faces.map((key, i) => [key, labels[i].toLowerCase()]))
@@ -61,7 +63,9 @@ function observeFaces(detections, scanner) {
     const measured = rgb.map((c, i) => {
       if ((observed && !observed[i]) || glare?.[i]) return null
       const sample = feature(c)
-      return sample.hi >= 45 && (sample.sat > 0.35 || neutral(sample, scanner.light.white)) ? c : null
+      if (sample.hi >= 45 && (sample.sat > 0.35 || neutral(sample, scanner.light.white))) return c
+      scanner.stats.ambiguous++
+      return null
     })
     const count = measured.filter(Boolean).length
     if (count < 9 && !scanner.captures[key])
@@ -109,12 +113,15 @@ function observeFaces(detections, scanner) {
       orient(b, a, edge.right)
     }
   }
-  return unique.filter((item) => item.turns.size <= 1)
+  const oriented = unique.filter((item) => item.turns.size <= 1)
+  scanner.stats.orientation += unique.length - oriented.length
+  return oriented
 }
 
 export class Scanner {
   constructor() {
     this.model = new ScanModel()
+    this.stats = new ScanDiagnostics()
     this.references = new Map()
     this.light = new Lighting()
     this.faces = {}
@@ -126,7 +133,7 @@ export class Scanner {
     this.visits = {}
     this.streaks = {}
     this.result = null
-    this.firstSeen = null
+    this.startedAt = null
     this.message = 'Show a face clearly, then rotate the whole cube. Keep the layers fixed.'
   }
 
@@ -137,7 +144,7 @@ export class Scanner {
     for (const [i, ref] of this.references) {
       if (distance(sample, ref) < 6) return i
     }
-    if (sample.sat < 0.3) return neutral(sample, this.light.white) ? 0 : -1
+    if (sample.sat < 0.35) return neutral(sample, this.light.white) ? 0 : -1
     if (
       sample.hue >= 40 &&
       sample.hue <= 46 &&
@@ -172,15 +179,18 @@ export class Scanner {
     }
     const previous = this.identify(rgb)
     this.references.set(index, sample)
-    if (previous >= 0 && previous !== index) this.rescan(FACES[previous])
-    this.rescan(FACES[index])
+    this.stats.corrections++
+    if (previous >= 0 && previous !== index) this.rescan(FACES[previous], false)
+    this.rescan(FACES[index], false)
     this.message = 'Using your ' + names[FACES[index]] + ' reference. Show that face again.'
     return null
   }
 
-  rescan(key) {
+  rescan(key, countRetry = true) {
     if (!faces.includes(key)) throw new RangeError('Unknown face')
+    if (countRetry) this.stats.retries++
     this.result = null
+    this.scanMs = this.validationMs = undefined
     this.model.reset()
     delete this.captures[key]
     delete this.visits[key]
@@ -219,7 +229,7 @@ export class Scanner {
 
   read(detections, now, data) {
     if (this.result) return this.result
-    if (detections.length) this.firstSeen ??= now
+    this.startedAt ??= now
     this.partial = {}
     this.feedback = ''
     let changed = false
@@ -228,6 +238,7 @@ export class Scanner {
     }
     this.calibrate(detections)
     const readings = this.model.observe(detections, (rgb) => this.identify(rgb), now, data)
+    this.stats.observe(detections, this)
     if (!readings.length && detections.length) {
       if (detections.some((f) => f.glare?.some(Boolean)))
         this.feedback = 'Glare on a sticker. Tilt the cube slightly away from the light.'
@@ -245,13 +256,17 @@ export class Scanner {
       const streak = accumulate(old, reading, now)
       this.streaks[key] = streak
       const { links } = streak
-      const stable = streak.count >= 4 && now - streak.first >= 90
+      const stable = streak.count >= 4 && now - streak.first >= dwellMs
       const earlier = this.visits[key]
       const rgb = stable ? combineVisits(earlier, streak.rgb) : streak.rgb
       if (stable || !earlier)
         this.partial[key] = rgb.map((c) => (c ? (FACES[this.identify(c)] ?? '?') : '?')).join('')
-      if (!stable) continue
+      if (!stable) {
+        this.stats.waiting++
+        continue
+      }
       if (rgb.includes(null)) {
+        this.stats.partial++
         if (
           !this.captures[key] &&
           rgb[4] &&
@@ -264,6 +279,7 @@ export class Scanner {
       delete this.visits[key]
       const prior = this.captures[key]
       if (prior) {
+        if (streak.rows[0].at <= prior.at) continue
         const match = align(rgb, prior.rgb)
         // Do not erase an established orientation if the new observation
         // loses sight of the neighboring face. Replace stale readings when
@@ -273,10 +289,9 @@ export class Scanner {
           !match.conflicts &&
           !(links.length && !prior.links.length) &&
           !this.faces[key].includes('?') &&
-          !this.invalid
+          (!this.invalid || (key === 'U' && obscuresWhites(this.captures, rgb[4])))
         )
           continue
-        if (streak.rows[0].at <= prior.at) continue
       }
       this.captures[key] = { rgb, links, at: now }
       changed = true
@@ -286,7 +301,7 @@ export class Scanner {
       this.resolve()
       if (this.result) {
         this.validationMs = performance.now() - start
-        this.scanMs = now - this.firstSeen + this.validationMs
+        this.scanMs = now - this.startedAt + this.validationMs
       }
     }
     if (this.repair) this.feedback = this.repair
@@ -314,11 +329,14 @@ export class Scanner {
     this.invalid = true
     const issue = checkPalette(colors)
     if (issue) {
+      this.stats.ambiguous++
       this.message = issue
       return
     }
+    this.faces = confirmWhites(this.faces, this.captures, colors)
     const unclear = faces.find((key) => this.faces[key].includes('?'))
     if (unclear) {
+      this.stats.ambiguous++
       const id = this.faces[unclear].indexOf('?')
       this.suspect = { key: unclear, index: id }
       this.repair = 'Show ' + names[unclear] + ' again. Check sticker ' + (id + 1) + ' in its thumbnail.'
@@ -333,6 +351,7 @@ export class Scanner {
     const combined = faces.map((key) => this.faces[key]).join('')
     const wrong = faces.filter((color) => combined.split(color).length !== 10)
     if (wrong.length) {
+      this.stats.invalid++
       const extra = wrong.find((c) => combined.split(c).length === 11)
       if (extra && wrong.length === 2) {
         this.suspect = suspectSticker(
@@ -354,6 +373,8 @@ export class Scanner {
     const matches = assemble(options)
     if (matches.length !== 1) {
       const free = faces.filter((_, i) => options[i].length > 1)
+      if (free.length) this.stats.orientation++
+      else this.stats.invalid++
       this.message = free.length
         ? 'Show ' + free.join(', ') + ' beside a neighboring face to verify orientation.'
         : validate(combined) || 'Check the facelets and try again.'
@@ -364,6 +385,8 @@ export class Scanner {
     this.message = 'All six faces passed. Check the model against the physical cube.'
     this.invalid = false
     this.feedback = ''
-    this.result = { state, colors }
+    // Calibration must survive later practice, retries and palette edits.
+    const palette = Object.freeze(colors.map((rgb) => Object.freeze([...rgb])))
+    this.result = Object.freeze({ state, colors: palette })
   }
 }

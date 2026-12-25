@@ -1,0 +1,11 @@
+---
+description: Local cube scanner and recorder constraints
+alwaysApply: true
+---
+
+Read HANDOFF.md before project work. Start with the current checkpoint and CURSOR_HANDOFF.md. Older live recognition plans are historical.
+
+- The user alone handles all Git and GitHub operations, including read-only inspection. Avoid source-control tools, branches, worktrees and commits.
+- All camera footage and camera processing stay on this Mac. Never attach or transmit media, screenshots, extracted frames, pixel data or landmark dumps to a model, external service or chat. Use local scripts and return aggregate numeric diagnostics only. Keep recordings outside the project.
+- Keep Chrome on localhost, the interface minimal and unbranded, and analysis offline after set-down. Preserve the scanner, recording, manual timing, review and log format.
+- Keep suggestions separate from verified moves. Report failures and distinguish generated tests, local file replays and physical trials.

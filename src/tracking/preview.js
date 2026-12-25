@@ -1,5 +1,5 @@
-// Untimed practice starts once the scanned state is in view. No preview
-// events are written to a solve. A timed run takes its own fresh baseline.
+// Match a known state to the visible stickers. Only explicit warmup enables
+// live turns. No preview events are written to a trial.
 import { turn } from '../cube.js'
 import { FreeTracker, acquire } from './tracker.js'
 import { closestPose, previewView } from './pose.js'
@@ -39,6 +39,7 @@ export class Preview {
   observe(frame, target, now, warmup) {
     if (this.blocked) return
     if (!this.tracker) {
+      const previousPose = this.fit?.pose
       this.fit = acquire(frame, target.state, target.colors, this.fit?.camera)
       if (!this.fit) {
         this.quietTracker = null
@@ -46,7 +47,7 @@ export class Preview {
         this.ready = false
         return
       }
-      this.since ??= now
+      if (previousPose !== this.fit.pose) this.since = now
       target.pose = this.fit.pose
       this.ready = now - this.since >= 90
       if (warmup) {

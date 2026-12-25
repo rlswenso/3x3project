@@ -1,32 +1,34 @@
-# 3x3project
+# Local 3×3 scanner and solve recorder
 
-A local browser experiment for scanning a physical 3×3 cube, following its orientation and recording the turns a single webcam can confirm. The timer keeps running if tracking fails. Replay marks gaps and jumps to verified checkpoints without filling in unseen moves.
-
-**Experimental.** The scanner checks visible faces against one 3D cube and samples around center logos. The tracker can handle some partial grips and isolated skipped frames. It can still lose a turn during pickup, and a reachable scan can differ from the physical cube. See [known limitations and test results](docs/verification.md).
+Scan all six faces in Chrome, inspect the starting state and record a timed solve. After set-down the app analyzes the video locally. Review the moves beside a 3D replay and export the event log. Both automatic timing and reconstruction are experimental. A reachable scan can still be wrong, and a covered turn can leave a gap.
 
 ## Run locally
 
-Open Terminal in the project folder with Node.js 22 or newer installed.
+Use Node.js 22 or newer. From this folder run
 
 ```sh
 node server.js
 ```
 
-Open [localhost:4173](http://localhost:4173) in Chrome. Select **Open camera** and allow video. Use Control-C in Terminal to stop the server. The app runs without a build or package install.
+Open [localhost:4173](http://localhost:4173) in desktop Chrome. Reload after restarting an older server. No build, install, internet connection or account is required for the app. Control-C stops a foreground server.
 
-1. Start with a solved cube about 30–45 cm from the camera. Keep it anywhere in view with individual sticker seams visible.
-2. Rotate the whole cube slowly to show all six centers. Keep the layers fixed until the scan passes. Compare the model to your cube.
-3. Show two or three adjacent faces. Once **Ready** appears, hold the cube still in your normal grip. Try a slow clockwise turn of the red face as seen looking at red. Check for one `R` in the untimed line.
-4. For a timed test, select **Start trial**. Cover the cube to induce a gap. Rescan and verify a checkpoint to resume, or **Finish** with the gap open. Step through the replay with **Back** and **Next**.
+1. **Open camera** and allow video. Choose the MacBook or iPhone in **Camera** below the picture. The phone uses [Continuity Camera](https://support.apple.com/en-us/102546). Switching cameras restarts the scan. For original iPhone files see [Open video](docs/usage.md#original-phone-video).
+2. Show the cube anywhere in the frame, about 30–45 cm away. Turn the whole cube slowly with the layers fixed. Inspect all 54 stickers after **Scan passed**. A thumbnail retries one face. If a layer moved, restart.
+3. **Prepare solve**. Put the cube on a dark mat with two adjacent faces clear. Rest a hand on each side, separated from the cube. Wait for **Recording** and **Ready**. Lift both hands visibly, pick up the cube and solve. The model stays out of the way.
+4. Return the cube near the same spot and move both hands clear. Wait for local analysis. The camera stays on. If detection misses a boundary, use **Finish manually**, **Stop and mark time** or **Adjust timing** as appropriate.
+5. Play or step through the replay. Check gaps against the clip. If **Possible turns** appears, verify each suggestion against the video. **Review moves** applies manual corrections. **Save log** downloads JSON. **Save video** optionally keeps a local copy for testing. Confirm the downloads you need, then **Remove video** releases the temporary clip. **Open log or recording** replays the saved log alone or [reanalyzes a local video with its diagnostics](docs/usage.md#reopen-a-recording).
 
-The [camera guide](docs/usage.md) covers center colors, manual entry, diagnostics, scan retries and recovery.
+For the first test try a known scramble and one slow visible turn. For a missed pickup or turn, **Save video** and **Diagnostics → Save diagnostics** at Review preserve a matched pair for local investigation. The [Chrome guide](docs/usage.md) covers scanner checks, phone setup, timing fallbacks, notation, checkpoints and a physical test sequence.
 
-## Privacy
+## Privacy and limits
 
-Video stays on the device. The app processes frames in memory and discards them. **Close camera** releases the stream. Refreshing clears the session. **Save log** downloads elapsed time, the initial cube state and timestamped events. Keep exported logs and completed score sheets local.
+Camera recording is video-only and bounded to five minutes including preparation or 512 MiB of chunks, whichever limit is reached first. Keep the tab visible. The loopback server only serves the app and bundled dependencies. No recording is sent to the server. Temporary video is held by Chrome. Reload, navigation or discarding an attempt can lose unsaved work. The app never deletes an imported original. **Close camera** releases the stream.
 
-## Testing and development
+The [verification record](docs/verification.md) distinguishes generated inputs, the supplied screen recording and pending physical trials. A gap means the camera could not establish the path. Set-down alone cannot verify a solved state. No physical accuracy or processing-time guarantee has been established.
 
-- [Observer protocol](operator/README.md) with [randomized scripts](operator/scripts.md), a [scorecard](operator/scorecard.md) and a [blank sheet](operator/trials.csv). Record deviations before inspecting the output.
-- [Evidence and replay rules](docs/experiment.md) explain when a move can be confirmed.
-- [Contributor guide](CONTRIBUTING.md) covers the source layout, automated tests and how to reproduce a failure.
+## Development
+
+- [Contributor guide](CONTRIBUTING.md) and [technical strategy](docs/reconstruction.md)
+- [Recorder and decoder](docs/media.md), [local hand model](docs/hands.md), [timing rules](docs/timing.md) and [offline engine](docs/engine.md)
+- [Observer scripts](operator/scripts.md) and [scoring guidance](operator/README.md)
+- The old [live experiment](docs/experiment.md) is available for comparison. Open [localhost:4173/#live](http://localhost:4173/#live) and reload. Return to the base URL and reload for recording.

@@ -178,3 +178,12 @@ test('four marks without seams, missing junctions or a covered patch cannot supp
     false,
   )
 })
+
+test('the degraded fixture keeps stickers with the same red channel as a seam or background', () => {
+  for (const red of [10, 78]) {
+    const palette = Array(6).fill([red, 100, 200])
+    const data = degrade(SOLVED, { palette, yaw: 0, pitch: 0, noise: 0, blur: 0, shadow: 1 })
+    const at = 4 * (180 * 640 + 320)
+    assert.deepEqual([...data.slice(at, at + 3)], [Math.round(0.82 * red), 82, 164])
+  }
+})

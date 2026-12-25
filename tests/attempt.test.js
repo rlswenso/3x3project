@@ -1,0 +1,214 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { SOLVED, turn, FACES } from '../src/cube.js'
+import { Solve } from '../src/offline/session.js'
+import { diagnostics } from '../src/offline/diagnostics.js'
+import { HandFrames } from '../src/offline/hands.js'
+import { renderFree } from './fixtures/free-fixture.js'
+
+const state = "R D L U' R B2 F".split(' ').reduce(turn, SOLVED)
+const view = { size: 88, x: 320, y: 215, yaw: 31, pitch: 22 }
+const image = renderFree(state, view)
+const solve = () => new Solve({ state, pose: FACES, source: 'scan' }, () => {})
+
+function pipeline() {
+  let now = 0
+  const sent = [],
+    seen = [],
+    timers = new Set()
+  let failed = 0
+  const host = {
+    performance: { now: () => now },
+    setTimeout(fn) {
+      timers.add(fn)
+      return fn
+    },
+    clearTimeout(fn) {
+      timers.delete(fn)
+    },
+    Worker: class {
+      postMessage(job, transfer) {
+        sent.push(structuredClone(job, { transfer }))
+      }
+      terminate() {}
+    },
+  }
+  const frames = new HandFrames(
+    (data, w, h, t, hands) => seen.push([t, data[0], hands.length, sent.length]),
+    () => failed++,
+    host,
+  )
+  const worker = frames.worker
+  worker.onmessage({ data: { ready: true } })
+  return {
+    frames,
+    sent,
+    seen,
+    timers,
+    failures: () => failed,
+    submit(t) {
+      now = t
+      frames.send(Uint8ClampedArray.of(t, 0, 0, 255), 1, 1, t)
+    },
+    answer(index, t) {
+      now = t
+      worker.onmessage({ data: { ...sent[index], hands: [[]] } })
+    },
+  }
+}
+
+test('overload retains one newest preview, starts it before the desk check and never mixes pixels', () => {
+  const p = pipeline()
+  for (const t of [0, 16, 32, 48, 48]) p.submit(t)
+  assert.equal(p.sent.length, 1)
+  assert.equal(p.timers.size, 1)
+  p.answer(0, 50)
+  assert.deepEqual(
+    p.sent.map((x) => x.atMs),
+    [0, 48],
+  )
+  p.answer(1, 74)
+  assert.deepEqual(p.seen, [
+    [0, 0, 1, 2],
+    [48, 48, 1, 2],
+  ])
+  assert.equal(p.frames.stats.replaced, 2)
+  assert.equal(p.timers.size, 0)
+  p.submit(80)
+  p.submit(96)
+  p.frames.close()
+  p.answer(2, 100)
+  assert.equal(p.frames.next, null)
+  assert.equal(p.sent.length, 3)
+  assert.equal(p.seen.length, 2)
+  assert.equal(p.timers.size, 0)
+})
+
+test('a stall discards old queued pixels, a watchdog cancels both slots exactly once', () => {
+  const p = pipeline()
+  p.submit(0)
+  p.submit(33)
+  p.answer(0, 190)
+  assert.equal(p.frames.stats.late, 1)
+  assert.equal(p.frames.stats.expired, 1)
+  assert.equal(p.sent.length, 1)
+  p.submit(194)
+  p.submit(210)
+  const [timeout] = p.timers
+  timeout()
+  p.answer(1, 225)
+  timeout()
+  assert.equal(p.failures(), 1)
+  assert.equal(p.timers.size, 0)
+  assert.equal(p.seen.length, 0)
+  assert.equal(p.frames.next, null)
+})
+
+test('stationary recheck uses current pixels, rejects a turn or cover, and reacquires after a pause', () => {
+  const s = solve()
+  const first = s.deskAnchor(image, 640, 360, 100)
+  assert.ok(first)
+  assert.deepEqual(s.deskAnchor(image, 640, 360, 133), first)
+  assert.equal(s.rechecks, 1)
+  assert.equal(s.deskAnchor(renderFree(turn(state, 'R'), view), 640, 360, 166), undefined)
+  assert.equal(s.deskAnchor(new Uint8ClampedArray(image.length), 640, 360, 199), undefined)
+  assert.equal(s.matchedAt, 133)
+  assert.ok(s.deskAnchor(image, 640, 360, 350))
+  assert.deepEqual(diagnostics(s).desk, { searches: 4, rechecks: 1, exposureChecks: 0 })
+})
+
+test('a stopped preview cancels Ready without waiting for a camera callback and ignores pending results', () => {
+  const s = solve()
+  s.metrics.observation(100, 120)
+  s.matchedAt = 100
+  s.phase = s.timer.phase = 'ready'
+  s.timer.rest = { at: 20 }
+  s.timer.desk = { width: 640, height: 360 }
+  s.expire(280)
+  assert.equal(s.phase, 'ready')
+  s.expire(281)
+  s.observe(image, 640, 360, 260, [])
+  assert.equal(s.phase, 'prepare')
+  assert.equal(s.timer.rest, null)
+  assert.equal(s.timer.desk, null)
+  assert.equal(s.matchedAt, -Infinity)
+  assert.equal(s.timer.stats.readyLosses, 1)
+  s.epoch = 50
+  s.timer.start(350)
+  s.begin(350, 'automatic')
+  s.expire(410, true)
+  assert.equal(s.phase, 'running')
+  assert.equal(s.start, 350)
+  assert.match(s.hint, /manually/)
+})
+
+test('attempt summary separates preview callback, video, and timing gaps with bounded age counts', () => {
+  const s = solve()
+  s.preview(10, { mediaTime: 1, missed: 5 })
+  s.preview(55, { mediaTime: 1.04, missed: 1, captureTime: 15, presentationTime: 48 })
+  s.preview(255, { mediaTime: 1.13, missed: 0 })
+  s.metrics.observation(8, 35)
+  s.metrics.observation(35, 72)
+  s.metrics.observation(248, 275)
+  const report = diagnostics(s)
+  assert.equal(report.state, state)
+  assert.equal(report.preview.missedPresentations, 1)
+  assert.equal(report.preview.captureToCallback.n, 1)
+  assert.equal(report.preview.captureToCallback.p95Ms, 40)
+  assert.equal(report.preview.presentationToCallback.p95Ms, 7)
+  assert.equal(report.preview.callbackInterval.maxMs, 200)
+  assert.equal(Math.round(report.preview.videoInterval.maxMs), 90)
+  assert.equal(report.preview.observationInterval.over180Ms, 1)
+  assert.equal(report.preview.decisionAge.p95Ms, 37)
+})
+
+test('preparation can claim a prewarmed worker, fall back before lift, and preserve the recorder epoch', (t) => {
+  const original = globalThis.Worker
+  t.after(() => {
+    if (original) globalThis.Worker = original
+    else delete globalThis.Worker
+  })
+  globalThis.Worker = class {
+    constructor(url, { name }) {
+      this.name = name
+    }
+    terminate() {
+      this.stopped = true
+    }
+  }
+  const stream = {
+    getVideoTracks: () => [
+      { getSettings: () => ({ deviceId: 'secret', width: 1280, height: 720, frameRate: 60 }) },
+    ],
+  }
+  const warm = HandFrames.warm()
+  warm.worker.onmessage({ data: { ready: true, startupMs: 234 } })
+  const s = new Solve({ state, pose: FACES }, () => {}, stream, warm)
+  t.after(() => s.close())
+  assert.equal(s.handFrames, warm)
+  assert.equal(s.handFrames.worker.name, 'warm-gpu')
+  assert.equal(s.handStats.startupMs, 234)
+  assert.doesNotMatch(JSON.stringify(diagnostics(s)), /secret|deviceId/)
+  s.epoch = 5
+  s.timer.arm(5)
+  s.timer.rest = { at: 0 }
+  s.phase = s.timer.phase = 'ready'
+  warm.worker.onmessage({ data: { error: 'GPU context lost' } })
+  assert.equal(s.handStats.delegate, 'CPU')
+  assert.equal(s.handFrames.worker.name, 'hands')
+  assert.equal(s.phase, 'prepare')
+  assert.equal(s.epoch, 5)
+  assert.ok(s.timer.rest == null)
+  assert.equal(s.failedGPU.delegate, 'GPU')
+  s.handFrames.worker.onmessage({ data: { error: 'WASM unavailable' } })
+  assert.equal(s.handFrames, null)
+  assert.match(s.warning, /color detection/)
+  const cold = HandFrames.warm()
+  const ignored = cold.worker
+  const immediate = new Solve({ state, pose: FACES }, () => {}, stream, cold)
+  t.after(() => immediate.close())
+  assert.equal(ignored.stopped, true)
+  ignored.onmessage({ data: { ready: true } })
+  assert.equal(immediate.handStats.delegate, 'CPU')
+  assert.equal(immediate.handFrames.ready, false)
+})

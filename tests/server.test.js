@@ -35,6 +35,7 @@ test('the server excludes operator scripts, tests, private files and uploads', a
   for (const path of [
     '/operator/scripts.md',
     '/operator/trials.csv',
+    '/operator/scan.mjs',
     '/tests/fixtures/render-fixture.js',
     '/tests/fixed/recognizer.js',
     '/docs/verification.md',
@@ -48,4 +49,30 @@ test('the server excludes operator scripts, tests, private files and uploads', a
   ])
     assert.equal((await fetch(root + path)).status, 404, path)
   assert.equal((await fetch(root, { method: 'POST' })).status, 404)
+})
+
+test('only the hand worker can read bundled assets with fetch, with no cross-origin destinations', async (t) => {
+  const root = await localServer(t)
+  for (const path of ['/', '/src/offline/worker.js', '/src/offline/hands-worker.js']) {
+    const csp = (await fetch(root + path)).headers.get('content-security-policy')
+    assert.match(csp, /default-src 'none'/)
+    if (path.endsWith('hands-worker.js')) {
+      assert.match(csp, /connect-src 'self';/)
+      assert.match(csp, /script-src 'self' 'wasm-unsafe-eval';/)
+    } else {
+      assert.match(csp, /connect-src 'none';/)
+      assert.match(csp, /script-src 'self';/)
+    }
+  }
+  for (const [path, mime] of [
+    ['mediabunny.js', 'text/javascript'],
+    ['mediapipe/vision_wasm_module_internal.wasm', 'application/wasm'],
+    ['mediapipe/hand_landmarker.task', 'application/octet-stream'],
+  ]) {
+    const response = await fetch(root + '/vendor/' + path, { method: 'HEAD' })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('content-type'), mime)
+  }
+  for (const path of ['mediapipe/NOTICE', 'unknown.js', 'mediapipe/other.task', 'mediapipe/other.wasm'])
+    assert.equal((await fetch(root + '/vendor/' + path)).status, 404)
 })

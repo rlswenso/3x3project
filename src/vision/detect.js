@@ -117,7 +117,18 @@ function readFace({ grid, points, corners, project }, data, width, height) {
     }
     if (verified < 2) return null
   }
-  return { points, corners, observed, bounded, rgb, glare, partial: observed.includes(false) }
+  const { clipped, glint } = samples[4]
+  return {
+    points,
+    corners,
+    observed,
+    bounded,
+    rgb,
+    glare,
+    partial: observed.includes(false),
+    clipped,
+    glint,
+  }
 }
 
 function detectFrame(data, width, height, work) {

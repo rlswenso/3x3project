@@ -1,0 +1,459 @@
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { once } from 'node:events'
+import { readFile } from 'node:fs/promises'
+import { promisify } from 'node:util'
+import { chromium } from 'playwright'
+import { serve } from '../server.js'
+import { SOLVED, turn } from '../src/cube.js'
+import { readLog } from '../src/offline/record.js'
+
+const fixture = (await readFile(new URL('fixtures/free-fixture.js', import.meta.url), 'utf8')).replace(
+  'export function',
+  'function',
+)
+const state = "R D L U' R B2 F".split(' ').reduce(turn, SOLVED)
+const server = serve(0)
+await once(server, 'listening')
+const root =
+  process.env.USE_LOCAL === '1' ? 'http://localhost:4173' : 'http://127.0.0.1:' + server.address().port
+const browser = await chromium.launch({ channel: 'chrome' })
+const page = await browser.newPage({ viewport: { width: 1360, height: 850 } })
+page.setDefaultTimeout(7000)
+const errors = []
+page.on('pageerror', (e) => {
+  errors.push(e)
+  console.log(e.message)
+})
+page.on('dialog', (d) => d.accept())
+page.on('request', (request) => {
+  if (!request.url().startsWith(root) && !request.url().startsWith('blob:' + root))
+    errors.push(request.url())
+})
+const click = (id) => page.click('#' + id)
+const wait = (id) => page.waitForSelector('#' + id)
+const phase = (value) => page.waitForSelector('main[data-solve="' + value + '"]')
+const show = (params = {}, delay = 0) =>
+  page.evaluate((args) => window.draw(args), params).then(() => page.waitForTimeout(delay))
+const shot = (name) =>
+  process.env.SHOTS && page.screenshot({ path: process.env.SHOTS + '/' + name + '.png', fullPage: true })
+const live = () => page.evaluate(() => window.tracks.at(-1).readyState)
+const save = async () => {
+  const log = await download('saveSolve')
+  return readFile(await log.path(), 'utf8')
+}
+async function download(id) {
+  const next = page.waitForEvent('download')
+  await click(id)
+  return next
+}
+async function replayDownload() {
+  // Temporary Playwright downloads from the generated canvas only.
+  await page.click('#details summary')
+  const report = await download('saveDiagnostics')
+  await page.click('#details summary')
+  const video = await download('saveVideo')
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    ['operator/reconstruction.mjs', await video.path(), await report.path()],
+    { timeout: 30000 },
+  )
+  return JSON.parse(stdout)
+}
+try {
+  await page.addInitScript({
+    content: `(()=>{
+    ${fixture}
+    const canvas=document.createElement('canvas')
+    canvas.width=640
+    canvas.height=360
+    const ctx=canvas.getContext('2d')
+    let image, tick=0
+    window.draw=({stickers='${state}',hands=false,dx=1.95,dy=.67,y=0,covered=false, ...opts}={})=>{
+      const size=88
+      const data=renderFree(stickers,{x:320,y:215+size*y,size,yaw:31,pitch:22,...opts})
+      if(covered) data.fill(0)
+      if(hands)for(const sign of [-1,1]){
+        for(let j=0;j<360;j++)for(let i=0;i<640;i++)
+          if(((i-320-sign*dx*size)/(.52*size))**2+((j-215-dy*size)/(.41*size))**2<=1)
+            data.set([177,110,81,255],4*(j*640+i))
+      }
+      image=new ImageData(data,640,360)
+    }
+    draw()
+    function paint(){
+      ctx.putImageData(image,0,(canvas.height-image.height)/2)
+      ctx.fillStyle=tick++%2?'black':'white'
+      ctx.fillRect(0,0,4,4)
+    }
+    const create=URL.createObjectURL
+    URL.createObjectURL=function(blob){
+      if(blob.type.startsWith('video/'))window.generated=new File([blob],'fixture.webm',{type:blob.type})
+      return create.call(URL,blob)
+    }
+    window.tracks=[]
+    window.requests=[]
+    setInterval(paint,33)
+    const devices=[{kind:'videoinput',deviceId:'mac',label:'Generated Mac'},{kind:'videoinput',deviceId:'phone',label:'Generated phone'}]
+    const media=Object.assign(new EventTarget(),{
+      enumerateDevices:async()=>devices,
+      getUserMedia:async constraints=>{
+        if(constraints.audio!==false)throw Error('Unexpected audio')
+        const device=constraints.video.deviceId?.exact??'mac'
+        window.requests.push(device)
+        // Switch from a 16:9 laptop to a taller 4:3 feed without stretching the cube.
+        canvas.height=device==='phone'?480:360
+        paint()
+        const stream=canvas.captureStream(30)
+        tracks.push(...stream.getTracks())
+        return stream
+      }
+    })
+    Object.defineProperty(navigator,'mediaDevices',{value:media})
+    const request=HTMLVideoElement.prototype.requestVideoFrameCallback
+    HTMLVideoElement.prototype.requestVideoFrameCallback=function(callback){
+      const receive=(now,meta)=>{
+        if(window.skip>0){window.skip--;return request.call(this,receive)}
+        callback(now,meta)
+      }
+      return request.call(this,receive)
+    }
+  })()`,
+  })
+  // Deliberately force the fallback for synthetic ellipse hands. The
+  // separate hand worker test loads the unmodified local model.
+  // Keep interception installed. Removing it while Chrome tears down a
+  // previous worker can leave Playwright waiting forever in page.unroute.
+  let syntheticHands = true
+  await page.route('**/src/offline/hands-worker.js', (route) => {
+    if (!syntheticHands) return route.continue()
+    return route.fulfill({
+      contentType: 'text/javascript',
+      body: 'self.postMessage({error:"Synthetic hands"})',
+    })
+  })
+  await page.goto(root)
+  await click('openCam')
+  await wait('device')
+  await page.selectOption('#device', 'phone')
+  await wait('device')
+  assert.deepEqual(await page.evaluate(() => window.requests), ['mac', 'phone'])
+  assert.equal(await page.evaluate(() => window.tracks[0].readyState), 'ended')
+  assert.equal(await page.locator('#camera').evaluate((v) => v.videoHeight), 480)
+  await click('rescan')
+  for (const [yaw, pitch] of [
+    [-90, 0],
+    [0, 0],
+    [90, 0],
+    [180, 0],
+    [0, 90],
+    [0, -90],
+  ]) {
+    await show({ yaw, pitch, roll: 10, size: 118 }, 370)
+  }
+  await wait('prepare')
+  assert.equal((await page.textContent('#facelets')).replaceAll(' ', ''), state)
+  await shot('scan')
+  await show({ hands: true })
+  await click('prepare')
+  await phase('ready')
+  assert.equal(await page.isVisible('#timeStatus'), true)
+  await shot('ready')
+  await show({ hands: true, dx: 1.87, dy: 0.56 }, 85)
+  await show({ hands: true, dx: 1.6, dy: 0.38 })
+  await phase('running')
+  await show({ hands: true, dx: 1.14, y: -0.55, dy: -0.55 }, 260)
+  await page.evaluate(() => (window.skip = 4))
+  await page.waitForTimeout(360)
+  await shot('running')
+  await show({ hands: true, dx: 1.14, dy: 0.12 }, 130)
+  await show({ hands: true })
+  await phase('review')
+  await shot('review')
+  assert.equal(await live(), 'live')
+  assert.equal(await page.isVisible('#timeStatus'), false)
+  assert.match(await page.textContent('#mediaMetrics'), /decoded/)
+  assert.match(await page.textContent('#mediaMetrics'), /640×480/)
+  const automatic = readLog(JSON.parse(await save()))
+  await page.click('#details summary')
+  const savedReport = await download('saveDiagnostics')
+  assert.match(savedReport.suggestedFilename(), /^diagnostics-.*\.json$/)
+  const report = JSON.parse(await readFile(await savedReport.path(), 'utf8'))
+  assert.equal(report.state, state)
+  assert.equal(report.colors.length, 6)
+  assert.deepEqual(report.events, automatic.events)
+  assert.equal(report.timer.readyEntries, 1)
+  assert.equal(report.timer.readyLosses, 0)
+  assert.ok(report.preview.missedPresentations >= 4)
+  assert.ok(report.preview.decisionAge.n > 4)
+  assert.ok(report.desk.rechecks > 0)
+  assert.ok(report.recording.frames > 0)
+  assert.equal(Math.round(report.toMs - report.fromMs), automatic.elapsedMs)
+  assert.doesNotMatch(JSON.stringify(report), /deviceId|groupId|blob:|landmarks|data:image|Generated phone/)
+  await page.click('#details summary')
+  assert.equal(automatic.events[0].timing, 'automatic')
+  assert.equal(automatic.events.length, 2)
+  assert.ok(Number(await page.textContent('#skipped')) >= 4)
+  assert.equal(automatic.events.at(-1).source, 'automatic')
+  assert.ok(automatic.elapsedMs >= 500 && automatic.elapsedMs < 2500)
+  console.log(
+    'Chrome',
+    browser.version(),
+    'automatic',
+    automatic.elapsedMs,
+    automatic.events,
+    await page.textContent('#mediaMetrics'),
+  )
+  await click('prev')
+  await click('next')
+  await click('retime')
+  await phase('trim')
+  await click('backToReview')
+  await phase('review')
+  assert.equal(await page.textContent('#timer'), await page.textContent('#total'))
+  await click('retry')
+  await click('cancelAnalysis')
+  await phase('review')
+  assert.match(await page.textContent('#events'), /Analysis canceled/)
+  await click('editMoves')
+  await page.fill('#actions', '100 R\n200 U′\n300 x\n400 F2')
+  await page.click('#moveForm .primary')
+  const saved = await save()
+  const revised = readLog(JSON.parse(saved))
+  assert.deepEqual(
+    revised.events.filter((e) => e.type === 'move').map((e) => e.move),
+    ['R', "U'", 'F2'],
+  )
+  assert.equal(revised.elapsedMs, automatic.elapsedMs)
+  await click('remove')
+  assert.equal(await page.getAttribute('#clip', 'src'), null)
+  await click('newSolve')
+  await click('closeCam')
+  assert.equal(await live(), 'ended')
+  await page.setInputFiles('#logFile', {
+    name: 'solve.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(saved),
+  })
+  await phase('review')
+  assert.equal(await page.textContent('#position'), '6 / 6')
+  await click('playLog')
+  await page.waitForFunction(() => document.querySelector('#position').textContent === '1 / 6')
+  await page.waitForFunction(() => document.querySelector('#position').textContent === '6 / 6')
+  assert.equal(await page.textContent('#playLog'), 'Play')
+  await click('newSolve')
+  await wait('openLog')
+  // The diagnostic file is a starting scan and clock only. Replace its
+  // events with the edited replay and make sure neither order trusts them.
+  const pair = (data, reverse = false) =>
+    page.evaluate(
+      async ({ data, reverse }) => {
+        const files = new DataTransfer()
+        const json = new File([JSON.stringify(data)], 'diagnostics.json', { type: 'application/json' })
+        for (const file of reverse ? [window.generated, json] : [json, window.generated])
+          files.items.add(file)
+        const input = document.querySelector('#logFile')
+        input.files = files.files
+        await input.onchange()
+      },
+      { data, reverse },
+    )
+  // Select another file before a valid log's asynchronous read completes.
+  await page.evaluate(async (saved) => {
+    const input = document.querySelector('#logFile')
+    const select = (file) => {
+      const files = new DataTransfer()
+      files.items.add(file)
+      input.files = files.files
+      return input.onchange()
+    }
+    await Promise.all([select(new File([saved], 'saved.json')), select(window.generated)])
+  }, saved)
+  assert.match(await page.textContent('#camMessage'), /diagnostics and the original video/)
+  await pair({ ...report, recording: { ...report.recording, width: report.recording.width + 1 } })
+  assert.match(await page.textContent('#camMessage'), /does not match/)
+  assert.equal(await page.getAttribute('main', 'data-solve'), null)
+  assert.equal(await page.getAttribute('#clip', 'src'), null)
+  for (const reverse of [false, true]) {
+    await pair({ ...report, events: revised.events, edited: true, analysis: { moves: 91 } }, reverse)
+    await phase('review')
+    assert.equal(await page.isVisible('#saveVideo'), false)
+    assert.match(await page.getAttribute('#clip', 'src'), /^blob:/)
+    assert.match(await page.textContent('#mediaMetrics'), /decoded/)
+    const reopened = readLog(JSON.parse(await save()))
+    assert.equal(reopened.initialState, state)
+    assert.equal(reopened.elapsedMs, automatic.elapsedMs)
+    assert.equal(reopened.events[0].timing, 'automatic')
+    assert.equal(reopened.events[0].source, 'import')
+    assert.equal(reopened.events.length, 2)
+    assert.deepEqual(reopened.events.at(-1), automatic.events.at(-1))
+    await click('newSolve')
+    assert.equal(await page.getAttribute('#clip', 'src'), null)
+  }
+  assert.deepEqual(await page.evaluate(() => window.requests), ['mac', 'phone'])
+  await click('edit')
+  await page.fill('#state', state)
+  await page.check('#verified')
+  await click('applyState')
+  syntheticHands = false
+  await show({ size: 135 })
+  await click('openCam')
+  await click('prepare')
+  await click('record')
+  assert.doesNotMatch(await page.textContent('#notice'), /model unavailable/)
+  await click('startTimer')
+  await page.waitForTimeout(320)
+  let stickers = state
+  const expected = ['R', 'U', "R'", "U'"]
+  for (const move of expected) {
+    for (const degrees of [15, 30, 45, 60, 75, 90])
+      await show(
+        { stickers, action: move[0], degrees: move.length === 2 ? -degrees : degrees, size: 135 },
+        60,
+      )
+    stickers = turn(stickers, move)
+    await show({ stickers, size: 135 }, 220)
+  }
+  await page.waitForTimeout(480)
+  await click('finishTimer')
+  await phase('review')
+  const manual = readLog(JSON.parse(await save()))
+  console.log('Manual clock', manual.events, await page.textContent('#mediaMetrics'))
+  assert.deepEqual(
+    manual.events.map((e) => e.type),
+    ['pose', 'move', 'move', 'move', 'move', 'finish'],
+  )
+  assert.deepEqual(
+    manual.events.slice(1, -1).map((e) => e.move),
+    expected,
+  )
+  assert.equal(manual.events.at(-1).source, 'manual')
+  const repeated = await replayDownload()
+  assert.deepEqual(
+    repeated.events.filter((e) => e.type === 'move'),
+    manual.events.filter((e) => e.type === 'move'),
+  )
+  assert.equal(repeated.events.at(-1).atMs, manual.elapsedMs)
+  assert.deepEqual(repeated.unverified, [])
+  // The source is the generated canvas stream only. Reuse it as a
+  // file selected through the input without a second download.
+  await click('newSolve')
+  await click('closeCam')
+  await click('edit')
+  await page.fill('#state', state)
+  await page.check('#verified')
+  await click('applyState')
+  await page.evaluate(() => {
+    const files = new DataTransfer()
+    files.items.add(window.generated)
+    const input = document.querySelector('#videoFile')
+    input.files = files.files
+    input.dispatchEvent(new Event('change'))
+  })
+  await phase('trim')
+  await page.fill('#from', '0.100')
+  await click('analyze')
+  await phase('review')
+  const loaded = readLog(JSON.parse(await save()))
+  assert.equal(loaded.events[0].timing, 'import')
+  assert.equal(await page.isVisible('#saveVideo'), false)
+  assert.deepEqual(
+    loaded.events.slice(1, -1).map((e) => e.move),
+    expected,
+  )
+  await click('newSolve')
+  await click('edit')
+  await page.fill('#state', state)
+  await page.check('#verified')
+  await click('applyState')
+  await show({ size: 135 })
+  await click('openCam')
+  await click('prepare')
+  await click('record')
+  await wait('markTimer')
+  await page.waitForTimeout(380)
+  await click('markTimer')
+  await phase('trim')
+  await page.fill('#from', '0.01')
+  await page.fill('#to', '0.30')
+  await click('analyze')
+  await phase('review')
+  const recovered = readLog(JSON.parse(await save()))
+  assert.equal(recovered.elapsedMs, 290)
+  assert.equal(recovered.events.length, 2)
+  assert.equal(recovered.events[0].timing, 'manual')
+  assert.equal(await live(), 'live')
+  await click('newSolve')
+  await click('closeCam')
+  assert.equal(await live(), 'ended')
+  // Force an open gap before two different measured views. The draft
+  // suggestions must remain separate from all confirmed events.
+  await click('edit')
+  await page.fill('#state', state)
+  await page.check('#verified')
+  await click('applyState')
+  await click('openCam')
+  await click('prepare')
+  await click('record')
+  await click('startTimer')
+  await page.waitForTimeout(270)
+  await show({ covered: true }, 300)
+  await show({ stickers: turn(state, 'R'), size: 135 }, 380)
+  await show({ stickers: turn(turn(state, 'R'), "U'"), size: 135 }, 400)
+  await click('finishTimer')
+  await phase('review')
+  assert.match(await page.textContent('#notice'), /2 unverified turns/)
+  const gap = readLog(JSON.parse(await save()))
+  assert.deepEqual(
+    gap.events.map((e) => e.type),
+    ['pose', 'gap', 'finish'],
+  )
+  assert.equal(await page.textContent('#moves'), '0 logged moves')
+  assert.match(await page.textContent('#possibleTitle'), /2 possible turns/)
+  assert.match(await page.textContent('#mediaMetrics'), /two readable grids/)
+  assert.match(await page.textContent('#mediaMetrics'), /later frames/)
+  await click('possibleTitle')
+  await page.locator('#ranges button').last().click()
+  await click('markMove')
+  await click('undoMove')
+  await click('markMove')
+  assert.deepEqual(readLog(JSON.parse(await save())), gap)
+  await click('editMoves')
+  assert.match(await page.inputValue('#actions'), /^\d+ R\n\d+ \?$/)
+  await page.click('#moveForm .primary')
+  const marked = readLog(JSON.parse(await save()))
+  assert.equal(marked.events[1].source, 'manual')
+  assert.equal(marked.events[2].type, 'gap')
+  assert.equal(await page.isVisible('#possible'), false)
+  const copy = await download('saveVideo')
+  assert.match(copy.suggestedFilename(), /\.(webm|mp4)$/)
+  assert.equal((await readFile(await copy.path())).length, await page.evaluate(() => window.generated.size))
+  await click('newSolve')
+  await click('closeCam')
+  await show({ size: 135 })
+  // Clear a temporary recording on navigation, including all borrowed
+  // camera tracks. No camera request should happen on return.
+  await click('edit')
+  await page.fill('#state', state)
+  await page.check('#verified')
+  await click('applyState')
+  await click('openCam')
+  await click('prepare')
+  await click('record')
+  await wait('markTimer')
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')))
+  assert.equal(await live(), 'ended')
+  assert.equal(await page.isVisible('#openCam'), true)
+  assert.equal(await page.getAttribute('#clip', 'src'), null)
+  assert.equal(await page.isVisible('#timeStatus'), false)
+  assert.deepEqual(errors, [])
+  console.log(
+    'Passed automatic timing, callback skip, review, cancel, correction, JSON round trip, manual timing, four turns, file input, missed-lift recovery, gap suggestions and video download.',
+  )
+} catch (error) {
+  console.error(await page.locator('main').innerText(), errors)
+  throw error
+} finally {
+  await browser.close()
+  server.close()
+}
