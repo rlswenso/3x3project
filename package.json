@@ -1,0 +1,31 @@
+{
+  "name": "webcam-cube-tracker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/*.test.js operator/*.test.mjs",
+    "coverage": "node --test --experimental-test-coverage tests/*.test.js operator/*.test.mjs",
+    "lint": "eslint src tests operator/*.mjs server.js eslint.config.js",
+    "browser": "node tests/browser.mjs",
+    "synthetic": "node tests/synthetic.mjs",
+    "format": "prettier --write src tests index.html style.css server.js operator/*.mjs eslint.config.js package.json",
+    "format:check": "prettier --check src tests index.html style.css server.js operator/*.mjs eslint.config.js package.json",
+    "lighting": "node tests/lighting-sweep.mjs",
+    "scan:stress": "node tests/scan-stress.mjs",
+    "speed": "CUBE_SPEED_SWEEP=1 node --test tests/continuous.test.js",
+    "obstructions": "node tests/obstructions.mjs",
+    "cadence": "CADENCE=20 node tests/browser.mjs",
+    "check": "npm run lint && npm run format:check && npm test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
+    "playwright": "^1.66.1",
+    "prettier": "^3.10.3"
+  }
+}

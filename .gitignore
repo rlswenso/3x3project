@@ -1,0 +1,26 @@
+# Local dependencies and test output
+node_modules/
+coverage/
+test-results/
+playwright-report/
+*.log
+.DS_Store
+
+# Keep credentials, notes and old design references local
+.env
+.env.*
+.local/
+.impeccable/
+.plans/
+
+# Camera media, trial exports and completed observer sheets
+*.[mM][oO][vV]
+*.[mM][pP]4
+*.webm
+*.heic
+*.png
+*.jpg
+*.jpeg
+trial*.json
+*.csv
+!operator/trials.csv

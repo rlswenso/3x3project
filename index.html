@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>localhost</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="src/app.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <span class="prompt" aria-hidden="true">%</span>
+        <span id="timeStatus" hidden>Idle</span>
+        <span id="timer" role="timer" hidden></span>
+        <span id="trackStatus" role="status">Standby</span>
+        <span id="scanCount" hidden></span>
+        <nav aria-label="Controls">
+          <button id="run" disabled hidden>Start trial</button>
+          <button id="checkpoint" hidden>Manual checkpoint</button>
+          <button id="rescan" hidden>Restart scan</button>
+          <button id="closeCam" hidden>Close camera</button>
+          <button id="help">Help</button>
+        </nav>
+      </header>
+      <div id="notice" role="status" hidden></div>
+      <div class="pair">
+        <section aria-label="Camera and replay">
+          <div id="screen">
+            <div id="openArea">
+              <p id="camMessage">Show all six sides in any order.</p>
+              <p class="muted">Keep the layers fixed while you rotate the cube.</p>
+              <div class="line" id="launch">
+                <button class="primary" id="openCam">Open camera</button>
+                <button id="edit">Manual entry</button>
+              </div>
+            </div>
+            <video muted playsinline hidden aria-label="Unmirrored live camera"></video>
+            <canvas id="overlay" aria-hidden="true" hidden></canvas>
+            <div id="centers" hidden></div>
+            <div id="timeline" hidden>
+              <div class="line">
+                <span class="good" id="moves"></span><span id="poses"></span
+                ><span class="warn" id="gaps"></span>
+              </div>
+              <canvas
+                width="1200"
+                height="110"
+                id="rail"
+                role="img"
+                aria-label="Coverage timeline"
+              ></canvas>
+              <div class="ends"><span>00:00.000</span><span id="total"></span></div>
+              <p id="eventLabel"></p>
+              <div class="line" id="review">
+                <button id="prev" aria-label="Previous event">← Back</button>
+                <span id="position"></span>
+                <button id="next" aria-label="Next event">Next →</button>
+              </div>
+            </div>
+          </div>
+          <div class="caption" id="tools" hidden>
+            <span id="detection"></span>
+            <span id="glare" class="warn" hidden>Glare</span>
+          </div>
+          <div id="scanBar" hidden><div id="tiles"></div></div>
+        </section>
+        <section class="model" aria-label="Cube state">
+          <canvas id="cube" width="840" height="680" role="img" aria-label="Cube model"></canvas>
+          <div class="caption"><span id="origin"></span><button id="follow">Reset view</button></div>
+          <div id="orientation"></div>
+          <div id="warmup" hidden></div>
+        </section>
+      </div>
+      <ol id="events" aria-label="Trial event timeline" hidden></ol>
+      <footer>
+        <details id="details">
+          <summary>Diagnostics</summary>
+          <div class="line" id="settings">
+            <span id="camStatus">Offline</span>
+            <span>Delivered <b id="delivered">—</b> fps</span>
+            <span>Processed <b id="processed">—</b> fps</span>
+            <span>Skipped <b id="skipped">—</b></span>
+            <span>p95 <b id="latency">—</b> ms</span>
+            <button id="drop" hidden>Simulate 500 ms stall</button>
+          </div>
+          <p id="poseMetrics" hidden></p>
+          <p id="losses" hidden></p>
+          <p id="diagnostics" hidden></p>
+          <div id="scanReport" hidden>
+            <div id="source"></div>
+            <output id="facelets" aria-label="Scanned facelets in URFDLB order"></output>
+            <div id="references"></div>
+          </div>
+        </details>
+        <button id="save" hidden>Save log</button>
+        <span id="privacy">Local only. No video saved.</span>
+      </footer>
+    </main>
+    <dialog id="colorDialog" aria-labelledby="colorHeading">
+      <div class="dialogHead">
+        <h2 id="colorHeading">What color is this center?</h2>
+        <button class="small dismiss" aria-label="Close">Close</button>
+      </div>
+      <p>
+        Choose the physical center color. This adjusts the color reference for this scan. Show the face
+        again after choosing.
+      </p>
+      <div id="choices"></div>
+      <p role="status" class="warn" id="colorError" hidden></p>
+    </dialog>
+    <dialog id="stateDialog" aria-labelledby="stateHeading">
+      <form id="entry">
+        <div class="dialogHead">
+          <h2 id="stateHeading">Manual starting state</h2>
+          <button type="button" class="small dismiss" aria-label="Close">Close</button>
+        </div>
+        <p>
+          Read all six faces in <b>U R F D L B</b> order. Use each sticker’s matching center letter, row by
+          row. Face U has B above it, D has F above it, and each side has U above it.
+        </p>
+        <div class="field">
+          <label for="state">54 facelets</label
+          ><button type="button" class="small" id="solved">Use solved</button>
+        </div>
+        <textarea
+          id="state"
+          rows="3"
+          spellcheck="false"
+          autocomplete="off"
+          autocapitalize="characters"
+          required
+        ></textarea>
+        <div class="choose">
+          <label>Up<select id="up"></select></label><label>Front<select id="front"></select></label
+          ><label>Right<output id="right"></output></label>
+        </div>
+        <p id="validation" role="alert"></p>
+        <label class="check"
+          ><input type="checkbox" id="verified" required />I independently checked all six faces and the
+          viewing orientation.</label
+        >
+        <button class="primary" id="applyState">Confirm starting state</button>
+      </form>
+    </dialog>
+    <dialog id="helpDialog" aria-labelledby="guideHeading">
+      <div class="dialogHead">
+        <h2 id="guideHeading">Setup guide</h2>
+        <button class="small dismiss" aria-label="Close">Close</button>
+      </div>
+      <ol>
+        <li>
+          Show the cube anywhere in the frame. Turn it slowly with the layers fixed. Let each side come into
+          focus as you go. You can reveal covered stickers on a second pass.
+        </li>
+        <li>
+          A small × means glare. Tip the cube until the reflection moves. Click a center in the video to
+          correct its color, or click a face below the video to reread it.
+        </li>
+        <li>
+          Use white up, green front and red right for notation. The opposite centers are yellow, blue and
+          orange. R means a clockwise turn looking at red, R′ counterclockwise and R2 a half turn.
+        </li>
+        <li>
+          Drag to inspect the model. Double-click it to follow again. Check all six faces before turning.
+          Show two adjacent sides to start tracking. Try a turn when Ready.
+        </li>
+        <li>
+          Start trial records confirmed events. Timing continues through gaps. Rescan to set a checkpoint,
+          or finish with missing moves marked unknown.
+        </li>
+      </ol>
+      <p>Camera frames stay on this device and are discarded. Close camera releases the webcam.</p>
+    </dialog>
+  </body>
+</html>
