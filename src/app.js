@@ -47,6 +47,7 @@ initTiles(rescan)
 
 function resetLock(reason) {
   previewFrame = null
+  scanner.model.reset()
   flow.reset()
   practice.reset(reason)
   ready = false
@@ -87,7 +88,10 @@ function onStatus(status, detail) {
   message = detail
   render()
 }
-function onLoss(reason) {
+function onLoss(reason, cause) {
+  // Keep the triggering decision with its gap even if another skipped
+  // frame later replaces the rolling diagnostic. Timings stay in the UI.
+  if (cause) reason += ' · ' + cause
   resetLock(reason)
   holdLiveView()
   view = seenAt = null
@@ -109,9 +113,10 @@ function onFrame(video, now, meta) {
   pixels.clearRect(0, 0, width, height)
   const faces = detect(data, width, height)
   const frame = { data, width, height, faces }
-  meta.checkContinuity?.(
-    (trial?.running && !trial.gap ? trial.tracker : practice.tracker)?.canBridge(frame),
-  )
+  if (meta.checkContinuity) {
+    const previous = trial?.running && !trial.gap ? trial.tracker : practice.tracker
+    meta.checkContinuity(previous?.canBridge(frame), previous?.bridgeReason)
+  }
   lastFrame = now
   const prevMove = practice.history
   const n = trial?.record.events.length
@@ -119,8 +124,15 @@ function onFrame(video, now, meta) {
   detected = faces.length
   glare = faces.some((face) => face.glare?.some(Boolean))
   if (scanning && !$('colorDialog').open) {
-    const result = scanner.read(faces, now)
-    visibleCenters = faces
+    const result = scanner.read(faces, now, data)
+    // Keep a rejected cross-seam candidate out of the pose and center UI.
+    // Unidentified colors remain available for manual calibration.
+    if (!result && scanner.model.rejected) {
+      frame.faces = faces.filter((face) => !scanner.model.excluded.has(face.points))
+      frame.faces.blobs = faces.blobs
+      detected = frame.faces.length
+    }
+    visibleCenters = frame.faces
       .map((face) => (face.observed[4] ? (names[scanner.identify(face.rgb[4])] ?? '?') : '?'))
       .join(' / ')
     if (result) {
@@ -148,7 +160,7 @@ function onFrame(video, now, meta) {
     ? (rgb) => scanner.identify(rgb)
     : (tracker?.classify ?? classifier(target?.colors ?? colors))
   if (state && !practice.blocked && !tracker?.motion)
-    frame.surface = surfaces(frame, classify, state, view?.sparse ? null : view)
+    frame.surface ??= surfaces(frame, classify, state, view?.sparse ? null : view)
   if (target) {
     practice.observe(frame, target, now, !trial)
     ready = practice.ready
@@ -161,15 +173,22 @@ function onFrame(video, now, meta) {
     holdLiveView()
   } else {
     const current = active ? active.tracker.camera : practice.fit?.camera
-    const fresh = current !== prior && tracker?.missing == null ? current : null
+    const fresh = scanning
+      ? !$('colorDialog').open && scanner.model.view
+      : current !== prior && tracker?.missing == null
+        ? current
+        : null
     const measured = measuredView(frame, classify, state, view, fresh, flow, now)
     if (!scanning && measured) detected = Math.max(detected, measured.count)
-    const accepted = measured && setLiveView(measured)
-    meta.pose(!accepted || measured.sparse ? 'none' : measured.count >= 2 ? 'paired' : 'partial')
+    const stamp = meta.presentationTime
+    const sourceTime = Number.isFinite(stamp) && stamp >= 0 && stamp <= now ? stamp : now
+    const accepted = measured && setLiveView(measured, sourceTime)
+    const hasAngle = accepted && !accepted.sparse && !accepted.translationOnly
+    meta.pose(!hasAngle ? 'none' : measured.count >= 2 ? 'paired' : 'partial')
     if (accepted) {
-      view = measured
-      if (!trial && !scanning && !practice.tracker?.motion)
-        previewFrame = closestPose(accepted, previewFrame)
+      view = accepted
+      if (hasAngle && !trial && !scanning && !practice.tracker?.motion)
+        previewFrame = closestPose(measured, previewFrame)
       seenAt = now
     } else if (view && now - seenAt > 210) {
       view = null
@@ -344,6 +363,7 @@ $('run').onclick = () => {
       new FreeTracker(state, pose, colors, practice.fit.camera),
       source,
     )
+    trial.tracker.inheritQuiet(practice.tracker, performance.now())
     resetView()
     practice = new Preview()
     ready = false

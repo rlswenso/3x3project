@@ -29,6 +29,13 @@ export function warmPair(red, orange) {
     if (!isWarm(c)) return -1
     const value = coordinate(c, weight)
     if (value < low - 21 || value > high + 18) return -1
+    // On adjacent planes the same sticker pigment can differ by a stop.
+    // Keep exposure as a tie-breaker when hues overlap, but do not let it
+    // reverse a saturated sample very close to a well-separated center.
+    if (weight && difference >= 14 && c.sat >= 0.55) {
+      if (Math.abs(warmAngle(c) - warmAngle(red)) < difference / 4) return 0
+      if (Math.abs(warmAngle(c) - warmAngle(orange)) < difference / 4) return 1
+    }
     if (value < mid - margin && warmAngle(c) < warmAngle(orange) - 2) return 0
     if (value > mid + margin && warmAngle(c) > warmAngle(red) + 1) return 1
     return -1

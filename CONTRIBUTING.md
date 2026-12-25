@@ -8,12 +8,12 @@ Use Node 22 or newer. Runtime uses built-in Node modules and native browser APIs
 
 ```sh
 npm ci
-npx playwright install webkit
 npm run check
-npm run browser
+npm run chrome
+CADENCE=20 npm run chrome
 ```
 
-The check command runs lint, formatting checks and the Node test suite. The browser script uses installed Chrome and Playwright WebKit. It starts an ephemeral loopback server, injects a synthetic media stream at the permission boundary and closes the browsers afterward. The workstation needs Chrome for the chrome channel. WebKit automation does not replace a Safari hardware trial.
+The check command runs lint, formatting checks and the Node test suite. The Chrome test starts an ephemeral loopback server, injects a synthetic stream at the permission boundary and closes its browser afterward. The cadence option adds a moving preview for 20 seconds. To run the cross-browser suite, use `npx playwright install webkit` followed by `npm run browser`. A Safari hardware trial is separate.
 
 Use ESLint's recommended rules and the repository Prettier settings. Run `npm run format` after edits. Use named functions for decisions, keep hot loops small, document units and thresholds, and isolate renderer interpolation from recognition. Synthetic fixtures live only in tests. Keep reference states, expected sequences, scores and observer decisions out of src.
 
@@ -25,8 +25,8 @@ The entry point is [src/app.js](src/app.js). A frame enters through the camera c
 |---|---|
 | [src/](src/) | Session coordination, camera ownership, frame timing, cube permutations, geometry and the trial event log. |
 | [src/vision/](src/vision/) | `detect.js` combines regions, projected lattices, sticker samples and faint junctions. Color and lighting modules classify measurements. |
-| [src/scan/](src/scan/) | Aggregate repeated readings, resolve face orientations and check reachability. |
-| [src/tracking/](src/tracking/) | Estimate pose, acquire a known state, compare layer trajectories and run untimed practice. Sparse flow only affects the display. |
+| [src/scan/](src/scan/) | `model.js` checks face geometry and maps visible stickers to cubie coordinates. The scanner combines repeated readings, resolves face orientations and checks reachability. |
+| [src/tracking/](src/tracking/) | Estimate pose, acquire a known state, compare layer trajectories and run untimed practice. `seams.js` checks sticker detail on projected faces. `continuity.js` checks the evidence around skipped callbacks. Sparse flow only affects the display. |
 | [src/view/](src/view/) | Project and animate the 3D cube, filter the displayed pose and handle inspection. |
 | [src/ui/](src/ui/) | Browser controls, camera annotations, scan progress, manual entry, diagnostics and replay navigation. |
 | [tests/](tests/) | Node regressions, browser integration and synthetic sweeps. `fixtures/` contains generated inputs. `fixed/` preserves the retired fixed-guide baseline for comparison tests. |

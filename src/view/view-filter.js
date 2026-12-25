@@ -26,31 +26,51 @@ function rotateToward(a, b, degrees) {
   return { r: rotate(a.r), d: rotate(a.d), z: rotate(a.z) }
 }
 
+function interpolate(a, b, position, scale, degrees) {
+  return {
+    x: mix(a.x, b.x, position),
+    y: mix(a.y, b.y, position),
+    s: mix(a.s, b.s, scale),
+    ...rotateToward(a, b, degrees),
+  }
+}
+
 export class ViewFilter {
   current = null
   target = null
   candidate = null
+  seen = -Infinity
   cadence = 1000 / 30
 
   // On a declared gap, stop at the displayed pose immediately. A checkpoint
   // begins a new segment and must never animate through the unknown interval.
   hold() {
-    this.target = this.candidate = this.previous = null
+    this.target = this.candidate = this.reference = null
     this.cadence = 1000 / 30
   }
 
-  observe(camera, now) {
+  // The source time is in performance.now() milliseconds. Use it for
+  // spacing and freshness, independent of variable detector runtime.
+  observe(camera, now, sampleTime = now) {
+    const at = Math.min(now, sampleTime)
+    if (!Number.isFinite(at) || now - at > 100 || at <= (this.candidate?.at ?? this.seen)) return false
     const prev = this.target
     let next = camera
-    const weak = camera.count === 1 || camera.provisional
+    const weak = camera.count === 1 || camera.provisional || camera.translationOnly
     const fresh = !prev || prev.w !== camera.w || prev.h !== camera.h
     // A lone face cannot resolve which edge is up. Keep the last angle
     // for short absences too, while accepting measured position and scale.
     // Checkpoints, new centers and asymmetric sticker patterns can reset it.
-    const lone = camera.provisional && camera.faceId != null
-    const last = fresh && lone && now - this.seen < 800 ? this.current : prev
+    const lone = !camera.translationOnly && camera.provisional && camera.faceId != null
+    const last = fresh && lone && at - this.seen < 800 ? this.current : prev
     const newFace = last && lone && surfaceFacing(last, normals[camera.faceId]) < 0.12
-    if (
+    if (camera.translationOnly) {
+      // No angle was measured. Freeze exactly where the previous tick
+      // left the model, even if an earlier rotation was still settling.
+      const held = this.current
+      if (!held || fresh) return false
+      next = { ...camera, r: held.r, d: held.d, z: held.z }
+    } else if (
       last &&
       last.w === camera.w &&
       last.h === camera.h &&
@@ -59,54 +79,58 @@ export class ViewFilter {
       !newFace &&
       angularDistance(last, camera) > 30
     )
-      next = { ...camera, r: last.r, d: last.d, z: last.z }
+      next = { ...camera, r: last.r, d: last.d, z: last.z, translationOnly: true }
     if (!fresh) {
       const jump =
         newFace ||
-        angularDistance(prev, next) > 42 ||
+        (!camera.translationOnly && angularDistance(prev, next) > 42) ||
         distance(prev, next) > 1.6 ||
         scaleChange(prev, next) > 0.32
       if (jump) {
         const other = this.candidate
         if (
           !other ||
-          now - other.at > 140 ||
+          at - other.at > 140 ||
           angularDistance(other.view, next) > 24 ||
           distance(other.view, next) > 0.9 ||
           scaleChange(other.view, next) > 0.2
         ) {
-          this.candidate = { view: next, at: now }
+          this.candidate = { view: next, at }
           return false
         }
       }
     }
     this.candidate = null
     // Never spin through a long absence or an ambiguous half rotation.
-    if (fresh || now - this.seen > 280 || angularDistance(this.current, next) > 125) {
+    if (fresh || at - this.seen > 280 || angularDistance(this.current, next) > 125) {
       this.current = next
       this.last = null
-      this.previous = null
+      this.reference = null
     } else {
-      const interval = now - this.seen
+      const interval = at - this.seen
       if (interval >= 12 && interval <= 70) this.cadence = mix(this.cadence, interval, 0.2)
-      const a = this.current
-      const earlier = this.previous && now - this.previous.at < 140 ? this.previous.view : null
-      // Small residuals and back-and-forth jitter need more damping than
-      // a clear displacement over two samples. Smooth the delay itself
-      // on a log scale so noisy measurements don't modulate frame speed.
-      function damping(metric, noise, prior) {
-        const travel = Math.max(metric(a, next), earlier ? metric(earlier, next) : 0)
-        const delay = (weak ? 12 : 5) + (weak ? 120 : 80) / (1 + (travel / noise) ** 3)
-        return earlier ? Math.sqrt(prior * delay) : delay
+      // Dampen around a slowly moving reference. Small consistent steps
+      // accumulate across frames, while jitter around a fixed pose does not.
+      // The reference only chooses damping. The destination is always the
+      // latest measurement, including after a sudden change of direction.
+      const reference = interval < 100 && this.reference
+      const anchor = reference || prev
+      const gain = -Math.expm1(-interval / 180)
+      const delay = (metric, noise) => {
+        // A reversal can pass through the reference. Count half the
+        // remaining displacement to react to it without doubling jitter.
+        const travel = Math.max(metric(this.current, next) * 0.5, metric(anchor, next))
+        const floor = !reference ? 5 : weak ? 4 : 1
+        return floor + (weak ? 140 : 98) / (1 + (travel / noise) ** 5)
       }
-      this.positionMs = damping(distance, 0.09, this.positionMs)
-      this.zoomMs = damping(scaleChange, 0.05, this.zoomMs)
-      this.angleMs = damping(angularDistance, 2.8, this.angleMs)
-      this.previous = { view: prev, at: this.seen }
+      this.positionMs = delay(distance, 0.09) // cubies
+      this.zoomMs = delay(scaleChange, 0.05) // log scale
+      this.angleMs = delay(angularDistance, 3.2) // degrees
+      this.reference = interpolate(anchor, next, gain, gain, angularDistance(anchor, next) * gain)
     }
     this.elapsed = 0
     this.target = next
-    this.seen = now
+    this.seen = at
     return true
   }
 
@@ -120,7 +144,7 @@ export class ViewFilter {
     // make alternating frames appear to last much longer or shorter.
     const dt = this.last === null ? 1000 / 60 : displayTime - this.last
     if (dt <= 0) return false
-    const ms = Math.min(32, dt, Math.max(0, now - this.seen) + 1000 / 60)
+    const ms = Math.min(32, dt, Math.max(0, displayTime - this.seen) + 1000 / 60)
     this.last = displayTime
     if (a === b) return false
     const turn = angularDistance(a, b),
@@ -141,13 +165,7 @@ export class ViewFilter {
     this.elapsed += ms
     const pos = gain(this.positionMs)
     const angle = Math.min(ms * 0.9, turn * gain(this.angleMs))
-    this.current = {
-      ...b,
-      x: mix(a.x, b.x, pos),
-      y: mix(a.y, b.y, pos),
-      s: mix(a.s, b.s, gain(this.zoomMs)),
-      ...rotateToward(a, b, angle),
-    }
+    this.current = { ...b, ...interpolate(a, b, pos, gain(this.zoomMs), angle) }
     return true
   }
 }

@@ -67,7 +67,7 @@ function trial(state, palette, size, seam, phase) {
         seam,
         shadow: seam < 0.03 ? 0.56 : 0.9,
       })
-      const result = scanner.read(detect(data, 640, 360), i * 33.33)
+      const result = scanner.read(detect(data, 640, 360), i * 33.33, data)
       if (result) return result.state === state ? 'exact' : 'wrong'
     }
   }

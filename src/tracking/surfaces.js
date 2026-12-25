@@ -169,6 +169,7 @@ const outlines = normals.map((_, id) => {
 
 function align(p, read, solid) {
   const pairs = [],
+    rim = [],
     sides = []
   const limit = Math.min(14, Math.ceil(p.s * 0.42))
   for (let id = 0; id < 6; id++) {
@@ -181,7 +182,8 @@ function align(p, read, solid) {
       if (len < 7) continue
       const dx = (v - y) / len,
         dy = (x - u) / len
-      const hits = []
+      const hits = [],
+        edge = []
       for (const world of points) {
         const [sx, sy] = pixel(p, world)
         const at = (d) => read(sx + dx * d, sy + dy * d)
@@ -193,8 +195,11 @@ function align(p, read, solid) {
             break
           }
         }
-        if (offset != null) hits.push([world, [sx + dx * offset, sy + dy * offset]])
+        const hit = offset == null ? null : [world, [sx + dx * offset, sy + dy * offset]]
+        edge.push(hit)
+        if (hit) hits.push(hit)
       }
+      rim.push(edge)
       if (hits.length >= 3) {
         pairs.push(...hits)
         edges++
@@ -205,7 +210,7 @@ function align(p, read, solid) {
   if (!sides.length || pairs.length < 13) return null
   const fit = refine(p, pairs, 2, sides.length > 1 ? 0.25 : 1)
   if (!fit || !(fit.error < 0.21) || angularDistance(p, fit) > 13) return null
-  return { ...fit, sides, count: sides.length, provisional: true }
+  return { ...fit, sides, count: sides.length, provisional: true, rim }
 }
 
 export function surfaces(frame, classify, state, previous) {

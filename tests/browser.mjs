@@ -423,7 +423,7 @@ async function verify(engine, options) {
 }
 try {
   await verify(chromium, { channel: 'chrome' })
-  await verify(webkit, {})
+  if (!process.argv.includes('--chrome-only')) await verify(webkit, {})
 } finally {
   server.close()
 }

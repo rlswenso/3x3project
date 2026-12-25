@@ -10,40 +10,17 @@ import {
   follow,
   locate,
   pixel,
+  register,
   rotationBetween,
   surfaceFacing,
 } from './pose.js'
 
 import { paths, symbols, rest, restThreshold, sampler, measure, clear } from './evidence.js'
+import { continuityIssue, MAX_QUIET_AGE, stationaryEvidence } from './continuity.js'
 import { lockFromContours } from './acquire.js'
 export { acquire } from './acquire.js'
 
 const MAX_UNCERTAIN = 180
-
-// Much stricter than ordinary acquisition. Only a stable, complete view
-// with an independently fitted pair of faces may bracket an isolated
-// missed display callback. Never substitute the predicted camera pose.
-function quiet(frame, p, prev, reading) {
-  if (p?.count !== 2 || p.w !== prev.w || p.h !== prev.h) return false
-  if (
-    !clear(reading) ||
-    reading.error > 0.045 ||
-    reading.seen !== 9 * reading.centers ||
-    frame.faces.some((f) => f.partial || f.glare?.some(Boolean)) ||
-    angularDistance(p, prev) > 3 ||
-    Math.abs(p.s - prev.s) > prev.s * 0.04 ||
-    Math.hypot(p.x - prev.x, p.y - prev.y) > prev.s * 0.16
-  )
-    return false
-  // Even a uniformly colored turning face must still be on its grid.
-  const blobs = frame.faces.blobs ?? []
-  for (const sticker of stickers) {
-    if (surfaceFacing(p, sticker.normal) < 0.14) continue
-    const [x, y] = pixel(p, sticker.center)
-    if (!blobs.some(([u, v]) => (x - u) ** 2 + (y - v) ** 2 < (p.s * 0.095) ** 2)) return false
-  }
-  return true
-}
 
 // A broad color patch can look "finished" for several frames as a half
 // turn passes 90°. Check that the turning pieces themselves have returned
@@ -59,6 +36,54 @@ function aligned(p, blobs, layer) {
     if (blobs.some(([u, v]) => (u - x) ** 2 + (v - y) ** 2 < (p.s * 0.063) ** 2)) aligned++
   }
   return aligned >= 2 && aligned >= seen * 0.4
+}
+
+// During a twist the face pointing along the turn axis rotates with the
+// layer. A different, adjacent face can re-form a grid at the detent.
+// Trust that pose only if the entire transported strip and the stationary
+// body are measured together and the moving corners are independently aligned.
+function stripFit(motion, fit, frame, sample, canonical) {
+  if (!motion || fit?.count !== 1 || fit.error > 0.045 || fit.provisional) return null
+  const { path, progress, witness } = motion
+  const step = progress > 6 ? 12 : 6
+  if (progress < step - 3 || witness[step / 6 - 1].size < 2) return null
+  const axis = normals[FACES.indexOf(path.name)]
+  if (dot(axis, normals[fit.faceId]) !== 0) return null
+  const endpoint = turn(canonical, notation(path, step))
+  const labels = symbols(endpoint)
+  for (const face of frame.faces) {
+    const registration = register(fit, { ...face, id: fit.faceId })
+    if (!registration || registration.pairs.length < 7) continue
+    let moving = 0,
+      changed = 0,
+      corners = 0
+    for (const [center, point, i] of registration.pairs) {
+      if (
+        dot(center, axis) < 0.5 ||
+        sample(...point) !== labels[i] ||
+        sample.hidden(...point, fit.s * 0.18)
+      )
+        continue
+      moving++
+      if (canonical[i] !== endpoint[i]) changed++
+      if ((i % 9) % 2 !== 0) continue
+      const [x, y] = pixel(fit, center)
+      if (frame.faces.blobs?.some(([u, v]) => Math.hypot(x - u, y - v) < fit.s * 0.063)) corners++
+    }
+    if (moving === 3 && changed >= 2 && corners === 2 && clear(measure(fit, sample, labels)(rest, true)))
+      return step
+  }
+  return null
+}
+
+// The turning strip must stand on its own. Only explicit masks on the
+// stationary part may explain residual error at a measured detent.
+function clearEndpoint(end, p, sample, endpoint, layer) {
+  if (clear(end)) return true
+  if (end.conflicts || end.centers < 2 || end.seen < 13 || end.slab >= restThreshold) return false
+  const check = measure(p, sample, symbols(endpoint))(rest, true)
+  const axis = normals[FACES.indexOf(layer)]
+  return check.supportedGrip && check.covered.every((i) => dot(stickers[i].center, axis) < 0.5)
 }
 
 function analyze(cost) {
@@ -88,6 +113,11 @@ function ambiguousRotation(tracker, faces, fit, base, rigid, [best, rival]) {
     faces.length < 2 &&
     (!fit || tracker.missing != null || base.centers < 2 || (best.step === 1 && base.seen >= 8))
   if (!tracker.partialRotation && !weakBody) return false
+
+  // A near-frontal regrip can match the first few degrees of an outer
+  // turn and its wide variant equally well. Keep the onset unconfirmed
+  // while the unturned cube also explains the visible sticker colors.
+  if (faces.length < 2 && best.step === 1 && clear(base) && rival.error - best.error < 0.025) return true
 
   const distinct =
     (faces.length >= 2 || (base.centers >= 2 && base.conflicts > 0)) &&
@@ -180,6 +210,7 @@ function transition(m, p, blobs, sample, now, previousError) {
 
 export class FreeTracker {
   constructor(state, pose, colors, camera) {
+    this.colors = colors
     this.classify = classifier(colors)
     this.camera = this.anchor = camera
     this.rebase(state, pose)
@@ -192,17 +223,53 @@ export class FreeTracker {
     this.following = null
     this.regrip = null
     this.missing = null
+    this.uncertainty = null
     this.partialRotation = false
     this.lost = null
-    this.quietFrames = 0
+    this.quiet = null
+    this.bridgeReason = null
+  }
+  // Acquisition is separate from move recognition. Keep only the measured
+  // grid offsets and their timing, never pixels or a pending action.
+  primeQuiet(frame, camera, now) {
+    const sample = sampler(frame, this.classify)
+    const reading = measure(camera, sample, this.state)(rest, true)
+    this.quiet = stationaryEvidence(
+      frame,
+      camera,
+      this.camera,
+      reading,
+      sample,
+      this.state,
+      this.quiet,
+      now,
+    )
+    this.camera = camera
+  }
+  inheritQuiet(previous, now) {
+    if (
+      (!previous?.quiet?.offsets && !previous?.quiet?.repeated) ||
+      previous.motion ||
+      previous.regrip ||
+      previous.lost ||
+      previous.missing != null
+    )
+      return false
+    if (
+      previous.canonical !== this.canonical ||
+      previous.pose !== this.pose ||
+      previous.camera !== this.camera ||
+      previous.colors !== this.colors
+    )
+      return false
+    const age = now - previous.quiet.at
+    if (!(age >= 0 && age <= MAX_QUIET_AGE)) return false
+    this.quiet = previous.quiet
+    return true
   }
   canBridge(frame) {
-    if (this.quietFrames < 2 || this.motion || this.regrip || this.missing != null || this.lost)
-      return false
-    const fit = locate(frame.faces, this.classify, frame.width, frame.height)
-    if (!fit || closestPose(fit, this.pose) !== this.pose) return false
-    const reading = measure(fit, sampler(frame, this.classify), this.state)(rest, true)
-    return quiet(frame, fit, this.camera, reading)
+    this.bridgeReason = continuityIssue(this, frame)
+    return this.bridgeReason === null
   }
   commit(move) {
     // Preserve the observed half-turn arc only for live rendering.
@@ -218,6 +285,7 @@ export class FreeTracker {
   // projected model, then allow only brief, bounded geometry interruptions.
   uncertain(reason, now, ms = MAX_UNCERTAIN) {
     this.missing ??= now
+    this.uncertainty = reason
     if (now - this.missing >= ms) return this.gap(reason, now)
     return null
   }
@@ -225,15 +293,15 @@ export class FreeTracker {
   read(frame, now) {
     if (this.lost) return this.lost
     if (this.missing == null) this.partialRotation = false
-    const before = this.quietFrames
-    this.quietFrames = 0
+    const before = this.quiet
+    this.quiet = null
     const { faces, width, height } = frame
     const sample = sampler(frame, this.classify)
     const prev = this.camera
     let fit = locate(faces, this.classify, width, height, prev)
     // Use an independent contour fit only for a rigid observation of
     // the current state. Never use it as evidence of a turning layer,
-    // a turn endpoint, or continuity across a missing camera frame.
+    // or a turn endpoint. Short skips have a separate visibility check.
     const surface = frame.surface
     const rigid = surface && !this.motion && measure(surface, sample, this.state)(rest, true)
     const outlineAgrees =
@@ -245,7 +313,19 @@ export class FreeTracker {
     let cost = measure(p, sample, this.state)
     let base = cost(rest, true)
     const angular = angularDistance(p, prev)
-    const stationary = base.centers >= 1 && base.seen >= 8 && !base.conflicts && base.error < restThreshold
+    // A layer leaving the lattice can itself create a partial grid. Compare
+    // the raw pixels first so a finger mask cannot swallow the first arc.
+    let options
+    if (!this.motion && base.error >= restThreshold && (base.supportedGrip || base.hiddenTurn))
+      options = analyze(cost)
+    const possibleMotion = options && options[0].error < base.error - 0.018
+    if (!this.motion && base.hiddenTurn && !possibleMotion)
+      return this.uncertain('Covered stickers cannot rule out ' + base.hiddenTurn, now)
+    const stationary =
+      base.centers >= 1 &&
+      base.seen >= 8 &&
+      !base.conflicts &&
+      (base.error < restThreshold || (base.supportedGrip && !possibleMotion))
     if (
       stationary &&
       !this.motion &&
@@ -270,7 +350,7 @@ export class FreeTracker {
     }
     if (stationary && (!fit || fit === p) && !this.motion) {
       if (p === prev && !fit) return this.uncertain('Waiting for a fresh pose measurement', now)
-      if (!clear(base)) {
+      if (!clear(base) && !base.supportedGrip) {
         this.camera = p
         return this.uncertain('Only one face visible. Hidden turns are unverified', now, 360)
       }
@@ -282,8 +362,8 @@ export class FreeTracker {
       const pose = closestPose(p, this.pose)
       const travel = angularDistance(this.anchor, p)
       if (pose === this.pose || travel < 55) {
-        if (fit === p && !p.contour && pose === this.pose && quiet(frame, p, prev, base))
-          this.quietFrames = before + 1
+        if (fit === p && pose === this.pose)
+          this.quiet = stationaryEvidence(frame, p, prev, base, sample, this.state, before, now)
         this.regrip = null
         return null
       }
@@ -300,13 +380,15 @@ export class FreeTracker {
 
     // A twisted front layer can itself form a beautiful 3×3 grid. Do not
     // interpret its axes as those of the rigid cube during the twist.
-    const anchored = fit && fit.count >= 2 && angular < 22
+    const strip = angular < 12 && stripFit(this.motion, fit, frame, sample, this.canonical)
+    const anchored = strip || (fit && fit.count >= 2 && angular < 22)
     if (!anchored) {
       p = advance
       cost = measure(p, sample, this.state)
       base = cost(rest, true)
+      options = null
     }
-    let options = analyze(cost)
+    options ??= analyze(cost)
     if (fit && p !== advance && options[0].error > 0.07) {
       const other = measure(advance, sample, this.state)
       const alternatives = analyze(other)
@@ -395,7 +477,13 @@ export class FreeTracker {
     )
       return this.gap('Too little distinguishing motion', now)
     const end = cost(path.steps[step - 1], true)
-    if (!clear(end) || !fit || !aligned(p, faces.blobs ?? [], path.name)) {
+    const move = notation(path, step)
+    const endpoint = turn(this.canonical, move)
+    if (
+      !fit ||
+      !clearEndpoint(end, p, sample, endpoint, path.name) ||
+      (!(strip === step && p === fit) && !aligned(p, faces.blobs ?? [], path.name))
+    ) {
       m.hold = null
       return null
     }
@@ -411,8 +499,7 @@ export class FreeTracker {
     )
       return this.gap('More than one turn fits the visible stickers', now)
     if (m.hold?.step !== step) m.hold = { step, start: now, count: 0 }
-    const move = notation(path, step)
-    m.crossing = { move, endpoint: turn(this.canonical, move), view: p, at: now }
+    m.crossing = { move, endpoint, view: p, at: now }
     if (++m.hold.count < 4 || now - m.hold.start < 95) return null
     return this.commit(move)
   }

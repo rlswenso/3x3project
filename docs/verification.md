@@ -2,16 +2,49 @@
 
 **Hardware decision pending.** The observer template contains 41 planned trials. No physical sequences, full solves, accepted scans or reference-timer endpoints have been independently scored. All counts below come from software checks unless explicitly labeled as observations.
 
-## Known limits of the current build
+## Chrome desk trial
 
-- **Scanning across a seam.** In a screen capture the detector grouped one row from the top and two from the front into a false white face. The same result occurred when processing the cropped preview. A repeated view can reinforce this error. Check single-plane geometry before accepting a face.
-- **Printed centers.** A synthetic blue logo on white can cause a glare rejection or a blue center read. The rim check used when tracking at rest does not protect the initial scan. Compare the same cube across different lighting and repeat with a plain center.
-- **Early gaps.** One observed trial logged a missed presented frame 161 ms after starting while the cube was on the desk. The open gap prevented evaluation of subsequent actions. The counter alone cannot identify the cause of a skip. First repeat with a stationary cube, then test one slow visible turn.
-- **Orientation delay.** The model reached the midpoint of one regrip roughly 67 ms after the preview. This compares two images on screen. Camera-to-display latency and the rate of fresh rotation measurements remain unverified.
+The screen recording showed a completed six-face scan by 19 s, intermittent Ready indications, and a trial starting around 60.26 s. At trial +0.709 s the app reported one missed presented frame. The cube remained stationary on the desk. The first turn began around 63.9 s of the recording, after the gap had already frozen the model. The recording did not expose the browser timing intervals or the internal reason for rejecting the skip.
 
-Earlier playback of a screen capture showed a median of 30 processed frames and 30 accepted poses per second in two runs, yet untimed tracking lost its lock 15 and 14 times. A timed playback opened a gap at 3.168 s while delivering and processing all 125 observed frames. The timer continued to a manual finish. Screen captures include compression, repeated frames and interface marks, and cannot establish move accuracy. No footage is included.
+A local replay of the cropped preview reproduced a specific failure. The calibrated surface fit saw three centers and 27 matching stickers, yet only one side produced a complete grid. The original skip check rejected the preceding view. At the first turn the previous alignment test also expected more distinct components than the moving strip provided.
 
-## Repository checkpoint
+A second pass ran the revised app in Chrome with the supplied screen pixels resized to 640×360, a simulated monotonic clock and deterministic frame callbacks. It started with the scan, then ran through practice and the timed trial. One callback at 60.917 s was withheld, leaving 67 ms between processed observations. No reference sequence or initial state was injected.
+
+| Recording time | Trial time | Revised replay |
+|---|---|---|
+| 60.258 s | 0 | Scanned start with L up and F front |
+| 60.950 s | +0.692 s | Stationary evidence accepted after one withheld callback |
+| 64.267 s | +4.009 s | Confirmed `L'` after observing the orange layer turn and yellow strip arrive on green |
+| 64.375 s | +4.117 s | Coverage lost during the next turn. The earlier event remained in the log |
+
+The event log showed the gap at 64.533 s and backdated its start to the first uncertain view. Ready still fluctuated while the cube was being repositioned. This replay isolates how the app handles specific input. It cannot measure real delivery rate, original browser scheduling, sensor latency or independent solve accuracy. The preview contains screen compression and repeated images. The local analysis retained no frames.
+
+An offline timing sensitivity check replayed just the desk interval with the same scan. Four spacings (31–34 ms) and eight starting offsets produced 32 schedules. In the 31 schedules within the 85 ms skip limit the tracker accepted the stationary views, confirmed the same first turn and lost coverage during the next turn. One interval was 92 ms, which the browser guard would reject. These are repeated measurements of one clip. None count toward the observer trials.
+
+Generated desk views with faint seams passed the stationary check at all 15 tested size and seam combinations. With grids withheld, no simulated outer turn of ±5°, ±15°, ±90° or 180° bridged the skip in 630 checks. A separate boundary probe accepted some 1–2° changes as stationary. A skip decision cannot prove that no sub-frame motion occurred. Further tests should include unobserved scrambles, different grip positions and rapid consecutive turns. See the [desk protocol](usage.md#reproduce-the-desk-test).
+
+## Earlier recording and scanner comparison
+
+A local comparison used the cropped preview in a supplied screen recording. The crop was resized to 640×360 and discarded after processing. It includes screen compression, repeated pictures and UI overlays. The 1,233 composited frames from 4.1 to 28.5 s are one example with no independent sticker or turn history. No footage is included.
+
+| Check | Earlier build | Revised build |
+|---|---|---|
+| Folded edge at 4.70–5.30 s | A false white face became stable at 4.862 s | All 11 candidate grids with the spurious white center were rejected |
+| White logo at 26.42–27.20 s | White center observed in 0/33 frames | White center observed in 33/33 frames |
+| Six-face assembly at full screen sampling | No passed scan by 28.5 s | A reachable state at 18.170 s of the recording |
+| Isolated callback removed near a stationary start | Gap at trial +166 ms | Stationary check passed, then a separate gap at +2.333 s |
+
+Repeating the scan with minimum sample spacings of 0, 16, 20, 24, 27, 30, 32, 35, 43 and 48 ms produced the same 54 labels in all ten passes. The first acceptance ranged from 18.170 to 18.287 s on the recording timeline. Exposure weighting had made a bright red sticker ambiguous in some passes. The revised classifier preserves close hue matches to well-separated centers. These repeated samples of a single scene cannot establish physical scan accuracy.
+
+The observed original trial reported a missed frame at +161 ms. For a controlled offline check both builds used the same starting state from the revised scan and a fresh practice lock. The trial began at 38.837 s of the recording. With a minimum 24 ms sampling interval, withholding the 38.970 s sample left about 66 ms between observations. This exercises the continuity decision. It cannot reproduce browser scheduling or establish why the original frame was missed.
+
+An additional continuous offline pass at the 24 ms spacing started with the scan and ran through practice and the timed start. It reported three untimed lock interruptions, reached Ready again before the trial, and passed the same skip check. At 41.170 s the tracker lost the layer and direction during pickup. It had just one distinct intermediate angle, followed by loss of fitted faces. **No turn was confirmed from that interval.** The next physical experiment compares one slow visible R while already holding the cube with the same action after lifting it from the desk. Check the visible strips, skip reason, pose age and timestamp of any gap before changing camera or speed.
+
+## Display checks
+
+One older recording showed about 67 ms between the preview and model reaching the midpoint of a regrip. A separate filter simulation at 30 Hz input, 60 Hz display and 90°/s yaw reduced mean angular lag from 29.1 to 17.7 ms. This isolates the filter and cannot predict glass-to-glass delay. A generated mixed cube with a 24 px vertical occluder and all detected grids withheld for five frames stayed within 0.81° of the unobstructed fitted views. Its sparse estimate expired by 198 ms. Wider cover can cause larger errors. Sparse estimates never confirm turns or update the measured pose rate.
+
+## Earlier organization checkpoint
 
 The detector was separated into region extraction, lattice fitting, sticker sampling, junction recovery and candidate selection. Its full output matched the preceding implementation on 240 generated frames, including 48 with partial faces. The observer scorer matched the previous output and error behavior across 5,194 generated cases. These one-time comparisons check the refactor against the prior build. They cannot validate the underlying recognition rules.
 
@@ -20,11 +53,8 @@ The detector was separated into region extraction, lattice fitting, sticker samp
 From the project folder on Node 26.3.1, after [developer setup](../CONTRIBUTING.md), run the commands separately.
 
 ```sh
-npm run format:check
-npm run lint
-npm run coverage
-npm run browser
-npm run cadence
+npm run check
+CADENCE=20 npm run chrome
 npm run lighting
 npm run scan:stress
 SCAN_SEED=84203 npm run scan:stress
@@ -35,7 +65,7 @@ CUBE_FPS=60 npm run speed
 node operator/score.mjs operator/trials.csv
 ```
 
-Formatting and lint passed. Node ran 149 tests with zero failures, including both observed half-turn directions with a canonical event. The tests exercise color ambiguity, clipped reflections, thin seams, dark borders, logo occlusion, small defocused cubes, separated partial readings, arbitrary face rotations, invalid pieces, twist and flip sums, parity, 24 frames, signed turns, half turns, regrips, same-state recovery, reverse replay, an unfinished gap, simulated frame failures, server isolation and observer scoring. Layer projection tests compare the moving surfaces against a separate ray caster. The display loop tests cover reduced motion, replacement and cancellation.
+Formatting and lint passed. Node ran 187 tests with zero failures, including both observed half-turn directions with a canonical event. The tests exercise color ambiguity, clipped reflections, thin seams, dark borders, logo occlusion, small defocused cubes, separated partial readings, arbitrary face rotations, invalid pieces, twist and flip sums, parity, 24 frames, signed turns, half turns, regrips, same-state recovery, reverse replay, an unfinished gap, simulated frame failures, server isolation and observer scoring. Layer projection tests compare the moving surfaces against a separate ray caster. The display loop tests cover reduced motion, replacement and cancellation.
 
 The browser harness substitutes a generated stream at getUserMedia. It checks no pre-permission capture, denial, late grants after cancellation, close and reopen, disconnection, pagehide, released tracks, manual entry, glare, center correction, scanning opposite corners, freely translating and tilting, direct model inspection, an untimed R, a timed R, animation count, a separate y regrip, a withheld interval, checkpoint confirmation, jumps in both directions, finish with an open gap, replay time, log-only export and local-only requests. It also presents a 73-pixel mixed cube with muted colors, one isolated side at a time, then verifies the model and scan transcription. This exercises browser behavior with synthetic inputs. It does not test the macOS permission dialog, webcam optics or Safari itself.
 
@@ -69,21 +99,20 @@ The continuous sweep generates ten five-action sequences at each speed with vary
 
 | Simulated sampling | 3 turns/s | 4 turns/s | 5 turns/s | 6 turns/s |
 |---|---:|---:|---:|---:|
-| 30 fps | 8 | 9 | 9 | 4 |
-| 60 fps | 8 | 10 | 10 | 8 |
+| 30 fps | 9 | 10 | 9 | 4 |
+| 60 fps | 10 | 10 | 10 | 9 |
 
-At 30 fps and six actions per second, only five samples span a typical action. A half turn can have fewer than two useful intermediate samples per quarter arc. Five of the six failures there lacked distinguishing motion. At 60 fps two failures still had uncertain layer or direction. The browser requests a higher rate when available. Neither browser is assumed to deliver it.
+At 30 fps and six actions per second, only five samples span a typical action. A half turn can have fewer than two useful intermediate samples per quarter arc. Five of the six failures there lacked distinguishing motion. At 60 fps one failure still had uncertain layer or direction. The browser requests a higher rate when available. Neither browser is assumed to deliver it.
 
 ### Sustained moving preview
 
-The cadence command requests a generated 640×360 stream at 30 fps. A mixed cube moves and changes pose over about 20 seconds per browser while tracking runs, with the live preview, timer and renderer active. It makes no layer turns during the measurement window. The sample timestamps run from browser presentation to synchronous model update. Animation completion, physical exposure, device latency and the time to gather evidence for a turn are excluded.
+The cadence command requests a generated 640×360 stream at 30 fps. A mixed cube moves and changes pose over about 20 seconds in Chrome while tracking runs, with the live preview, timer and renderer active. It makes no layer turns during the measurement window. The sample timestamps run from browser presentation to synchronous model update. Animation completion, physical exposure, device latency and the time to gather evidence for a turn are excluded.
 
 | Browser | Frames delivered / processed | Delivered / processed fps | Skipped | p95 ms |
 |---|---:|---:|---:|---:|
-| Chrome 159.0.8154.113 | 601 / 601 | 30.0 / 30.0 | 0 | 18.0 |
-| Playwright WebKit 27.2 | 557 / 557 | 27.8 / 27.8 | 0 | 19.0 |
+| Chrome 159.0.8154.113 | 601 / 601 | 30.0 / 30.0 | 0 | 18.1 |
 
-Both runs reported presentation timing, zero stalls and all processed frames within 150 ms. The last diagnostic windows showed 31 processed frames and 31 fresh poses in Chrome, and 28 of each in WebKit. Those one-second windows fluctuate with presentation timing. These are software measurements on a generated stream. The WebKit engine and Safari on a real MacBook webcam are distinct tests.
+The final Chrome run reported presentation timing, zero stalls and all 601 frames within 150 ms. The last one-second window showed 30 processed frames and 30 fresh orientation measurements. Chrome used generated input for both tests. Safari and Chrome with the physical webcam remain unmeasured for this build.
 
 ## Physical handoff and decision rule
 

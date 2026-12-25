@@ -216,7 +216,7 @@ export function holdLiveView() {
   if (canvas.dataset.following !== 'false') canvas.dataset.following = 'false'
 }
 
-export function setLiveView(camera) {
+export function setLiveView(camera, sampleTime) {
   if (!camera) {
     if (!filter.current && !twist) return
     holdLiveView()
@@ -227,7 +227,7 @@ export function setLiveView(camera) {
   }
   if (!filter.current) home()
   const previous = filter.current
-  if (!filter.observe(camera, performance.now())) return false
+  if (!filter.observe(camera, performance.now(), sampleTime)) return false
   if (!inspection && (filter.current !== previous || canvas.dataset.following !== 'true')) render()
   if (animation === null) animation = requestAnimationFrame(animate)
   return filter.target

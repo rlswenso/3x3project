@@ -98,24 +98,26 @@ function readFace({ grid, points, corners, project }, data, width, height) {
   const glare = samples.map((s) => s.glare)
   const rgb = samples.map((s) => s.rgb)
   const observed = grid.map((id, i) => id >= 0 && !glare[i] && samples[i].consistent >= 9)
+  const bounded = Array(9).fill(false)
   const support = observed.filter(Boolean).length
   if (support >= 6) {
     for (let i = 0; i < 9; i++) {
       if (grid[i] >= 0 || glare[i] || samples[i].consistent < (i === 4 ? 12 : 19)) continue
-      if (i === 4 && support < 7) continue
-      observed[i] = boundedSticker(data, width, height, project, i, rgb[i])
+      if (i === 4 && support < 7 && !samples[i].perimeter) continue
+      bounded[i] = boundedSticker(data, width, height, project, i, rgb[i])
+      observed[i] = bounded[i]
     }
   }
   // A weak five-cell arrangement on a textured background has many
   // accidental alignments. Demand two independently bounded stickers.
   if (support <= 5) {
-    let bounded = 0
-    for (let i = 0; i < 9 && bounded < 2; i++) {
-      if (observed[i] && boundedSticker(data, width, height, project, i, rgb[i])) bounded++
+    let verified = 0
+    for (let i = 0; i < 9 && verified < 2; i++) {
+      if (observed[i] && boundedSticker(data, width, height, project, i, rgb[i])) verified++
     }
-    if (bounded < 2) return null
+    if (verified < 2) return null
   }
-  return { points, corners, observed, rgb, glare, partial: observed.includes(false) }
+  return { points, corners, observed, bounded, rgb, glare, partial: observed.includes(false) }
 }
 
 function detectFrame(data, width, height, work) {
@@ -169,6 +171,8 @@ function detectFrame(data, width, height, work) {
         if (match) blobs.push([match.x, match.y])
       })
   }
+  faces.width = width
+  faces.height = height
   faces.blobs = blobs
   return faces
 }

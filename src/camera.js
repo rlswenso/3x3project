@@ -4,6 +4,25 @@ export const STALL_MS = 120
 // Two 30 fps frame periods plus one display refresh of scheduling jitter.
 const SINGLE_SKIP_MS = 85
 
+// A single compositor skip may be checked against the next real pixels.
+// Keep the trial event stable, but say which prerequisite failed in stats.
+function skipBlocker(session, missed, gapMs, mediaGapMs, enabled, stalled) {
+  if (stalled) return 'Frame interval exceeded ' + STALL_MS + ' ms'
+  if (missed !== 1) return missed + ' consecutive frames missed'
+  if (!enabled) return 'Stationary check disabled'
+  if (!session.native) return 'No compositor timing'
+  if (session.cleanFrames < 2) return 'Fewer than two uninterrupted callbacks before the skip'
+  if (!(mediaGapMs > 0)) return 'Missing or non-advancing video timestamp'
+  if (gapMs > SINGLE_SKIP_MS) return 'Callback interval exceeded ' + SINGLE_SKIP_MS + ' ms'
+  if (mediaGapMs > SINGLE_SKIP_MS) return 'Video interval exceeded ' + SINGLE_SKIP_MS + ' ms'
+  return null
+}
+
+function skipDetail(reason, gapMs, mediaGapMs) {
+  const video = Number.isFinite(mediaGapMs) ? mediaGapMs.toFixed(1) + ' ms' : 'unavailable'
+  return `${reason} (callback ${gapMs.toFixed(1)} ms, video ${video})`
+}
+
 function stopTracks(stream) {
   for (const track of stream?.getTracks() ?? []) track.stop()
 }
@@ -28,6 +47,8 @@ class Metrics {
   constructor(start) {
     this.start = start
     this.delivered = this.callbacks = this.processed = this.within150 = this.stalls = 0
+    this.bridgedSkips = 0
+    this.lastSkipReason = null
     this.latencies = new Map()
     this.latencyOrigin = this.method = 'pending'
     this.clearRecent()
@@ -89,6 +110,8 @@ class Metrics {
       callbacks,
       processed,
       skipped: delivered - processed,
+      bridgedSkips: this.bridgedSkips,
+      lastSkipReason: this.lastSkipReason,
       stalls,
       within150,
       p95Ms: this.p95(),
@@ -314,17 +337,12 @@ export class Camera {
     // is never eligible. The skipped frame always stays in the counters.
     const meta = { ...frame, gapMs, missed }
     const stalled = session.stalled || gapMs > STALL_MS || mediaGapMs > STALL_MS
-    const canCheck =
-      this.verifySingleSkip &&
-      session.native &&
-      missed === 1 &&
-      session.cleanFrames >= 2 &&
-      gapMs <= SINGLE_SKIP_MS &&
-      mediaGapMs > 0 &&
-      mediaGapMs <= SINGLE_SKIP_MS
     const reason = 'Missed ' + missed + ' presented frame(s)'
+    const blocker =
+      missed && skipBlocker(session, missed, gapMs, mediaGapMs, this.verifySingleSkip, stalled)
+    if (missed) metrics.lastSkipReason = skipDetail(blocker || 'Frame withheld', gapMs, mediaGapMs)
     if (stalled) this.stall(session)
-    else if (missed && !canCheck) this.onLoss(reason)
+    else if (blocker) this.onLoss(reason, blocker)
     session.cleanFrames = stalled || missed ? 0 : session.cleanFrames + 1
     session.stalled = false
     if (begin < session.dropUntil) {
@@ -338,14 +356,21 @@ export class Camera {
       return
     }
     if (session !== this.session) return
-    if (canCheck && !stalled) {
+    if (missed && !blocker) {
       let checked = false
       // The app calls this after extraction, before mutating any model.
       // Keep a strict default for missing, asynchronous or uncertain answers.
-      meta.checkContinuity = (stationary) => {
+      meta.checkContinuity = (stationary, detail) => {
         if (checked) return
         checked = true
-        if (stationary !== true) this.onLoss(reason)
+        if (stationary === true) {
+          metrics.bridgedSkips++
+          metrics.lastSkipReason = skipDetail('Stationary views before and after', gapMs, mediaGapMs)
+        } else {
+          const issue = typeof detail === 'string' && detail ? detail : 'No confirmed stationary views'
+          metrics.lastSkipReason = skipDetail(issue, gapMs, mediaGapMs)
+          this.onLoss(reason, issue)
+        }
       }
     }
     // A missing report, frozen view or late callback cannot make an old
@@ -355,7 +380,7 @@ export class Camera {
       pose = kind === 'paired' || kind === 'partial' ? kind : 'none'
     }
     this.onFrame(this.video, begin, meta)
-    meta.checkContinuity?.(false)
+    meta.checkContinuity?.(false, 'No synchronous stationary check')
     if (session === this.session) metrics.record(this.host.performance.now(), begin, presentationTime, pose)
   }
 }

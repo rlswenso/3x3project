@@ -1,3 +1,4 @@
+import { ScanModel } from './model.js'
 import { Lighting, isWarm } from '../vision/lighting.js'
 import { FACES, validate } from '../cube.js'
 import { names as labels, checkPalette, classifier, distance, feature, neutral } from '../vision/colors.js'
@@ -40,7 +41,7 @@ function hint(rgb) {
 
 function observeFaces(detections, scanner) {
   const seen = []
-  for (const { rgb, points, observed, partial, glare } of detections) {
+  for (const { rgb, points, observed, partial, glare, turn, neighbors } of detections) {
     if (rgb?.length !== 9 || rgb.some((c) => !c || c.length !== 3 || !c.every(Number.isFinite))) continue
     // The detector fits a grid even under a finger. Predicted locations are
     // useful for finding a seam but the pixels there are not sticker evidence.
@@ -84,7 +85,14 @@ function observeFaces(detections, scanner) {
       ].some((ids) => ids.every((i) => !measured[i]))
     )
       continue
-    seen.push({ key, rgb: measured, points, seams: seams(points), links: [], turns: new Set() })
+    seen.push({
+      key,
+      rgb: measured,
+      points,
+      seams: neighbors ? [] : seams(points),
+      links: neighbors ?? [],
+      turns: new Set(neighbors ? [turn] : []),
+    })
   }
   const unique = seen.filter((a) => !seen.some((b) => a !== b && a.key === b.key))
   function orient(a, b, side) {
@@ -106,6 +114,7 @@ function observeFaces(detections, scanner) {
 
 export class Scanner {
   constructor() {
+    this.model = new ScanModel()
     this.references = new Map()
     this.light = new Lighting()
     this.faces = {}
@@ -172,6 +181,7 @@ export class Scanner {
   rescan(key) {
     if (!faces.includes(key)) throw new RangeError('Unknown face')
     this.result = null
+    this.model.reset()
     delete this.captures[key]
     delete this.visits[key]
     this.partial = {}
@@ -207,7 +217,7 @@ export class Scanner {
     }
   }
 
-  read(detections, now) {
+  read(detections, now, data) {
     if (this.result) return this.result
     if (detections.length) this.firstSeen ??= now
     this.partial = {}
@@ -217,9 +227,19 @@ export class Scanner {
       if (now - this.streaks[key].last > 200) delete this.streaks[key]
     }
     this.calibrate(detections)
+    const readings = this.model.observe(detections, (rgb) => this.identify(rgb), now, data)
+    if (!readings.length && detections.length) {
+      if (detections.some((f) => f.glare?.some(Boolean)))
+        this.feedback = 'Glare on a sticker. Tilt the cube slightly away from the light.'
+      else if (this.model.rejected)
+        this.feedback = 'Show the adjacent center or tilt this side toward the camera.'
+      else if (detections[0].observed?.[4] === false)
+        this.feedback = 'Keep the center clear of your fingers.'
+      else if (detections[0].rgb?.[4]?.length === 3) this.feedback = hint(detections[0].rgb[4])
+    }
     for (const [key, saved] of Object.entries(this.visits))
       this.partial[key] = saved.map((c) => (c ? (FACES[this.identify(c)] ?? '?') : '?')).join('')
-    for (const reading of observeFaces(detections, this)) {
+    for (const reading of observeFaces(readings, this)) {
       const key = reading.key
       const old = this.streaks[key]
       const streak = accumulate(old, reading, now)

@@ -81,7 +81,7 @@ function run() {
             4 * (640 * Math.round(y + size * 0.4 + j) + Math.round(x + size * 0.22 + k)),
           )
         }
-      const result = scanner.read(detect(data, 640, 360), (i * 1000) / 30)
+      const result = scanner.read(detect(data, 640, 360), (i * 1000) / 30, data)
       if (result) return result.state === state ? (i < 48 ? 'first' : 'second') : 'wrong'
     }
   }

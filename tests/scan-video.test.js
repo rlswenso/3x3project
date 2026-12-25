@@ -45,7 +45,7 @@ test('scrambled cube scans during a free camera sweep, in both directions, then 
         const data = renderFree(state, { ...view, noise: 3, seed: i + 1 })
         const start = performance.now()
         const faces = detect(data, width, height)
-        const result = scanner.read(faces, 33 * i)
+        const result = scanner.read(faces, 33 * i, data)
         timings.push(performance.now() - start)
         if (!result) continue
         assert.equal(result.state, state, 'Accepted scan differs from the physical fixture')
@@ -79,12 +79,12 @@ test('a moving scrambled cube cannot finish with only the near corner or under c
         data.fill(0, (row * width + 160) * 4, (row * width + 600) * 4)
       }
     }
-    assert.equal(scanner.read(detect(data, width, height), 33 * i), null)
+    assert.equal(scanner.read(detect(data, width, height), 33 * i, data), null)
   }
   assert.deepEqual(Object.keys(scanner.faces).sort(), [...'FRU'])
   for (let i = 0; i < 8; i++) {
     const data = renderFree(state, { ...sweep(1 - i / 220), noise: 5, seed: i + 31 })
-    scanner.read(detect(data, width, height), 33 * (24 + i))
+    scanner.read(detect(data, width, height), 33 * (24 + i), data)
   }
   assert.equal(scanner.result?.state, state)
 })
@@ -103,7 +103,7 @@ test('center calibration survives different colors, narrow seams, and a moving o
   for (let i = 0; i < 42 && !scanner.result; i++) {
     const view = sweep(Math.min(i / 36, 1))
     const data = renderFree(state, { ...view, palette, noise: 4, seed: i + 1, seam: 0.025 })
-    scanner.read(detect(data, width, height), 33 * i)
+    scanner.read(detect(data, width, height), 33 * i, data)
   }
   assert.equal(scanner.result?.state, state)
   for (const [i, center] of scanner.result.colors.entries()) {
@@ -117,10 +117,10 @@ test('a clipped white highlight blocks the center until clean colored pixels ret
   const image = renderFree(state, { size: 120, yaw: 0, pitch: 0 })
   const shine = image.slice()
   for (let y = 164; y < 196; y++) shine.fill(255, 4 * (y * width + 304), 4 * (y * width + 336))
-  for (let i = 0; i < 5; i++) scanner.read(detect(shine, width, height), i * 35)
+  for (let i = 0; i < 5; i++) scanner.read(detect(shine, width, height), i * 35, shine)
   assert.deepEqual(scanner.faces, {})
   assert.match(scanner.feedback, /glare/i)
-  for (let i = 5; i < 10; i++) scanner.read(detect(image, width, height), i * 35)
+  for (let i = 5; i < 10; i++) scanner.read(detect(image, width, height), i * 35, image)
   assert.deepEqual(Object.keys(scanner.faces), ['F'])
   assert.equal(scanner.feedback, '')
 })

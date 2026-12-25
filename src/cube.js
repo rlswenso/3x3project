@@ -63,6 +63,15 @@ export function turn(state, move) {
   return apply(state, turns.get(move))
 }
 
+// A matching subset is inconclusive if a whole turn can leave every
+// observed sticker unchanged. Works with face names or palette indices.
+export function indistinguishableTurn(state, observed) {
+  for (const [move, perm] of turns) {
+    if (observed.every((i) => state[i] === state[perm[i]])) return move
+  }
+  return null
+}
+
 // A pose is the six canonical centers in view order URFDLB. Walking the
 // rotation group excludes reflections and preserves in-plane rotations.
 const projections = new Map([[FACES, identity]])

@@ -83,6 +83,7 @@ test('a lone face cannot flip the model by a quarter turn but can still translat
   const lone = { ...front, x: 340, r: front.d, d: [-1, 0, 0], count: 1, provisional: true }
   for (let i = 1; i < 6; i++) {
     filter.observe(lone, 30 * i)
+    assert.equal(filter.target.translationOnly, true)
     filter.step(30 * i + 4)
   }
   assert.ok(filter.current.x > 335)
@@ -134,9 +135,9 @@ function displayMotion(hz, delayed = false) {
     const t = (i * 1000) / hz
     const sample = i % ticksPerSample === 0
     // The RAF timestamp is unaffected when the video callback runs first.
-    const now = t + (delayed && sample ? 600 / hz : 0)
+    const now = t + (delayed && sample ? (i % (2 * ticksPerSample) === 0 ? 6 : 1) : 0)
     const target = path(t)
-    if (sample) filter.observe(target, now)
+    if (sample) filter.observe(target, now, t)
     filter.step(now, t)
     const p = filter.current
     if (t >= 200) {
@@ -154,11 +155,96 @@ function displayMotion(hz, delayed = false) {
 test('30 Hz motion follows at a steady 60 or 120 Hz even when the video callback runs first', () => {
   for (const hz of [60, 120]) {
     const metrics = displayMotion(hz)
-    assert.ok(metrics.lagX < (hz === 60 ? 30 : 39), JSON.stringify(metrics))
-    assert.ok(metrics.lagYaw < (hz === 60 ? 35 : 44), JSON.stringify(metrics))
+    const limit = hz === 60 ? 20 : 28
+    assert.ok(metrics.lagX < limit && metrics.lagYaw < limit, JSON.stringify(metrics))
     assert.ok(metrics.variationX < 2 && metrics.variationYaw < 2, JSON.stringify(metrics))
     assert.deepEqual(displayMotion(hz, true), metrics)
   }
+})
+
+const rms = (series) => Math.sqrt(series.reduce((sum, n) => sum + n * n, 0) / series.length)
+
+function rotated(yaw, pitch, roll) {
+  const p = orbitView(front, yaw, pitch)
+  const c = Math.cos((roll * Math.PI) / 180)
+  const s = Math.sin((roll * Math.PI) / 180)
+  const r = p.r.map((v, i) => v * c + p.d[i] * s)
+  const d = p.d.map((v, i) => v * c - p.r[i] * s)
+  return { ...p, r, d }
+}
+
+test('mixed translation, scale and rotation track the measured arc without extrapolating', () => {
+  const filter = new ViewFilter()
+  const errors = []
+  for (let i = 0; i <= 120; i++) {
+    const t = i / 60
+    const camera = {
+      ...rotated(40 * Math.sin(t * 4), 32 * Math.cos(t * 2), 20 * Math.sin(t * 5)),
+      x: 320 + 60 * Math.sin(t * 3),
+      y: 180 + 27 * Math.cos(t * 4),
+      s: 42 + 6 * Math.cos(t * 6),
+    }
+    if (i % 2 === 0) {
+      assert.ok(filter.observe(camera, t * 1000))
+      assert.equal(filter.target, camera)
+    }
+    const { current: start, target } = filter
+    filter.step(t * 1000)
+    const end = filter.current
+    for (const key of ['x', 'y', 's']) assert.ok((end[key] - start[key]) * (end[key] - target[key]) <= 0)
+    const arc = angularDistance(start, end) + angularDistance(end, target)
+    assert.ok(arc <= angularDistance(start, target) + 1e-4)
+    if (t >= 0.3) errors.push(angularDistance(end, camera))
+  }
+  assert.ok(rms(errors) < 2.6, 'RMS angular error ' + rms(errors))
+})
+
+test('irregular stationary jitter stays quiet and a sudden 24° rotation settles within two ticks', () => {
+  const filter = new ViewFilter()
+  const errors = []
+  for (let i = 0; i < 120; i++) {
+    const t = i / 60
+    if (i % 2 === 0)
+      filter.observe(rotated(1.5 * Math.sin(t * 30), Math.sin(t * 34), 0.4 * Math.cos(t * 50)), t * 1000)
+    filter.step(t * 1000)
+    if (t >= 0.3) errors.push(angularDistance(front, filter.current))
+  }
+  assert.ok(rms(errors) < 0.45)
+  const next = rotated(24, 0, 0)
+  filter.observe(next, 2000)
+  filter.step(2000)
+  filter.step(2000 + 1000 / 60)
+  assert.ok(angularDistance(next, filter.current) < 1)
+})
+
+test('translation-only updates freeze the displayed angle and cannot initialize a new view', () => {
+  const filter = new ViewFilter()
+  const shift = { ...rotated(-90, 0, 0), x: 344, translationOnly: true }
+  assert.equal(filter.observe(shift, 0), false)
+  filter.observe(front, 10)
+  filter.observe(rotated(24, 0, 0), 43)
+  filter.step(45)
+  const held = filter.current
+  assert.ok(angularDistance(front, held) > 1)
+  assert.ok(filter.observe(shift, 76))
+  filter.step(80)
+  assert.ok(filter.current.x > held.x)
+  assert.equal(filter.current.r, held.r)
+  assert.equal(filter.current.d, held.d)
+  assert.equal(filter.current.z, held.z)
+  filter.hold()
+  assert.equal(filter.observe(shift, 110), false)
+})
+
+test('duplicate and stale presentation timestamps cannot confirm a jump', () => {
+  const filter = new ViewFilter()
+  const jump = rotated(90, 0, 0)
+  filter.observe(front, 8, 0)
+  assert.equal(filter.observe(jump, 40, 33), false)
+  assert.equal(filter.observe(jump, 72, 33), false)
+  assert.equal(filter.observe(jump, 180, 66), false)
+  assert.equal(filter.current, front)
+  assert.equal(filter.target, front)
 })
 
 test('an unconfirmed jump stops a moving display and stale frames cannot advance it', () => {

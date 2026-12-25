@@ -1,3 +1,62 @@
+function median(samples) {
+  return [0, 1, 2].map(
+    (c) => samples.map((value) => value[c]).sort((a, b) => a - b)[samples.length >> 1] ?? 0,
+  )
+}
+
+// A center logo can occupy most of the central sampling square. Check
+// separate strips of plastic inside its four edges. A finger crossing
+// an edge or an unresolved narrow side must not count as a printed mark.
+function perimeter(data, width, height, project) {
+  const pixels = new Set()
+  const sides = [[], [], [], []]
+  for (const [side, [a, b]] of [
+    [1, 0],
+    [0, 1],
+    [-1, 0],
+    [0, -1],
+  ].entries()) {
+    for (const r of [0.345, 0.39]) {
+      for (const d of [-0.27, -0.135, 0, 0.135, 0.27]) {
+        const [x, y] = project(a * r - b * d, b * r + a * d)
+        if (x < 0 || y < 0 || x >= width || y >= height) return null
+        const i = 4 * (Math.floor(x) + Math.floor(y) * width)
+        // Several projected probes can fall on the same camera pixel.
+        if (pixels.has(i)) continue
+        pixels.add(i)
+        sides[side].push([data[i], data[i + 1], data[i + 2]])
+      }
+    }
+  }
+  const rgb = median(sides.flat())
+  const hi = Math.max(...rgb)
+  if (hi < 65) return null
+  let consistent = 0,
+    sidesAgree = true,
+    neutral = 0,
+    colored = 0
+  for (const side of sides) {
+    let hits = 0
+    for (const value of side) {
+      const peak = Math.max(...value),
+        low = Math.min(...value)
+      if (low >= 249 && peak >= 253) continue
+      if (peak >= 75 && low > peak * 0.78) neutral++
+      if (peak >= 65 && low < peak * 0.62) colored++
+      if (value.every((v, i) => Math.abs(v - rgb[i]) < 38)) hits++
+    }
+    if (hits < 3 || hits < side.length * 0.6) sidesAgree = false
+    consistent += hits
+  }
+  if (!sidesAgree || consistent < 17 || consistent < pixels.size * 0.8) {
+    // Mixed edges can mean the mark is too large or reaches an edge.
+    // Do not fall back to the solid color of the logo in that case.
+    if (neutral >= 4 && colored >= 4) return { rgb, glare: false, consistent: 0 }
+    return null
+  }
+  return { rgb, consistent: Math.min(25, consistent), perimeter: true, glare: false }
+}
+
 // Specular reflection adds neutral light to a colored patch and can
 // overwhelm its median. Use the chromatic pixels when enough survive,
 // and never treat a clipped highlight as a measurement of white.
@@ -26,10 +85,17 @@ export function sample(data, width, height, project, k) {
       if (lo < hi * 0.67) chromatic.push(rgb)
     }
   const colors = chromatic.length >= 9 && bright >= 4 ? chromatic : valid
-  const glare = clipped >= 17 || (bright >= 12 && chromatic.length >= 3 && chromatic.length < 9)
-  const rgb = [0, 1, 2].map(
-    (c) => colors.map((value) => value[c]).sort((a, b) => a - b)[colors.length >> 1] ?? 0,
-  )
+  const clippedOut = clipped >= (k === 4 ? 12 : 17)
+  const glare = clippedOut || (bright >= 12 && chromatic.length >= 3 && chromatic.length < 9)
+  if (k === 4 && !clippedOut) {
+    const rim = perimeter(data, width, height, project)
+    // Colored ink surrounded by bright neutral plastic can otherwise
+    // trip the reflection test or outweigh the actual center color.
+    if (rim && (!glare || (!clipped && Math.min(...rim.rgb) > 0.72 * Math.max(...rim.rgb)))) return rim
+    if (bright - clipped >= 4 && chromatic.length >= 3)
+      return { rgb: median(valid), glare: true, consistent: 0 }
+  }
+  const rgb = median(colors)
   const consistent = colors.filter((color) =>
     color.every((channel, c) => Math.abs(channel - rgb[c]) < 42),
   ).length
@@ -71,7 +137,8 @@ export function boundedSticker(data, width, height, project, k, rgb) {
       grooves = 0
     for (const d of [-0.27, -0.14, 0, 0.14, 0.27]) {
       const at = (r) => index(a * r - b * d, b * r + a * d)
-      const inner = at(0.29)
+      let inner = at(0.29)
+      if (k === 4 && inner >= 0 && contrast(inner) > 34) inner = at(0.36)
       if (inner < 0 || contrast(inner) > 34) continue
       let edge = 0,
         min = Infinity

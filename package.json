@@ -8,6 +8,7 @@
     "coverage": "node --test --experimental-test-coverage tests/*.test.js operator/*.test.mjs",
     "lint": "eslint src tests operator/*.mjs server.js eslint.config.js",
     "browser": "node tests/browser.mjs",
+    "chrome": "node tests/browser.mjs --chrome-only",
     "synthetic": "node tests/synthetic.mjs",
     "format": "prettier --write src tests index.html style.css server.js operator/*.mjs eslint.config.js package.json",
     "format:check": "prettier --check src tests index.html style.css server.js operator/*.mjs eslint.config.js package.json",

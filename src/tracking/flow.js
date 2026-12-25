@@ -1,9 +1,9 @@
 // Only for the display preview. A measured grid supplies the anchor. While
-// that grid is interrupted we can observe image translation, scale and roll,
-// but never infer a turn, a newly visible face or the cube's notation frame.
+// that grid is interrupted, observed points spanning two faces can still
+// support a 3D estimate. These points never confirm turns or notation.
 import { distance, feature } from '../vision/colors.js'
 import { stickers } from '../geometry.js'
-import { pixel, surfaceFacing } from './pose.js'
+import { angularDistance, pixel, refine, surfaceFacing } from './pose.js'
 
 const lifetime = 180
 const squared = (x, y) => x * x + y * y
@@ -69,6 +69,19 @@ function anchor(frame, view) {
   }
   // On a uniform face, a one-sticker shift can leave six out of nine
   // blobs in perfect agreement with the wrong direction. Demand more.
+  // Bind a measured, unambiguous landmark to the original 3D sticker.
+  // Repeated uniform rows alone cannot distinguish a shift by one cubie.
+  if (varied && view.count >= 2) {
+    const world = stickers
+      .filter((tile) => surfaceFacing(view, tile.normal) > 0.2)
+      .map((tile) => ({ tile, xy: pixel(view, tile.center) }))
+    for (const point of result) {
+      const near = world.filter(
+        ({ xy }) => squared(xy[0] - point.x - view.x, xy[1] - point.y - view.y) < (0.16 * view.s) ** 2,
+      )
+      if (near.length === 1) point.tile = near[0].tile
+    }
+  }
   const required = Math.max(5, Math.ceil((varied ? 0.35 : 0.75) * result.length))
   return { reference: result, required }
 }
@@ -173,6 +186,48 @@ function consensus(pairs, prev, s, required) {
   return rival && rival.score > best.score * 0.89 ? null : best
 }
 
+// Match each landmark directly from the last real grid, using the last
+// display pose only as a starting guess. Outliers lose their vote before
+// the final fit. A partial layer cannot steer the view by itself.
+function rigid(reference, current, previous) {
+  const candidates = []
+  for (const { tile, color } of reference) {
+    if (!tile || surfaceFacing(previous, tile.normal) < 0.14) continue
+    const [x, y] = pixel(previous, tile.center)
+    let best = (0.57 * previous.s) ** 2
+    let runner = Infinity,
+      hit
+    for (const q of current) {
+      const d = squared(q.x - x, q.y - y)
+      if (d >= runner || distance(color, q.color) >= 15) continue
+      if (d < best) {
+        runner = best
+        best = d
+        hit = q
+      } else runner = d
+    }
+    if (hit && best < 0.68 * runner) candidates.push({ tile, hit })
+  }
+  let matches = candidates.filter((a) => !candidates.some((b) => a !== b && a.hit === b.hit))
+  const need = Math.max(8, Math.ceil(reference.length * 0.48))
+  let fit = previous
+  for (const radius of [0.16, 0.09]) {
+    if (matches.length < need) return
+    const pairs = matches.map(({ tile, hit }) => [tile.center, [hit.x, hit.y]])
+    fit = refine(fit, pairs, 3, 0.12)
+    if (!fit || angularDistance(previous, fit) > 14 || Math.abs(fit.s / previous.s - 1) > 0.12) return
+    matches = matches.filter(({ tile, hit }) => {
+      const [x, y] = pixel(fit, tile.center)
+      return squared(x - hit.x, y - hit.y) < (radius * fit.s + 0.45) ** 2
+    })
+  }
+  if (matches.length < need || fit.error > 0.085) return
+  const sides = new Map()
+  for (const { tile } of matches) sides.set(tile.normal, (sides.get(tile.normal) ?? 0) + 1)
+  if ([...sides.values()].filter((n) => n >= 3).length < 2) return
+  return { ...fit, count: 0, provisional: true, sparse: true, rigid: true }
+}
+
 function transform(p, t) {
   const scale = Math.hypot(t.a, t.b)
   return {
@@ -207,6 +262,7 @@ export class ScanFlow {
     )
       this.reset()
     this.time = now
+    if (measured?.translationOnly) return measured
     if (measured?.count > 0) {
       // Single-plane refinement may have inherited the preview marker
       // from its starting pose. A sparse prediction itself has count zero.
@@ -222,6 +278,13 @@ export class ScanFlow {
     const { reference, required } = this.anchor
     if (reference.length < required) return this.reset()
     const current = points(frame, this.display)
+    const body = rigid(reference, current, this.display)
+    if (body) {
+      this.display = body
+      return body
+    }
+    // Do not jump back to the original tilt after a 3D continuation.
+    if (this.display.rigid) return this.reset()
     const pairs = candidates(reference, current, this.last, this.display.s)
     const t = consensus(pairs, this.last, this.base.s, required)
     if (!t) return this.reset()

@@ -1,7 +1,8 @@
 // Project multiple surface samples per sticker into the live image.
 // This module scores hypotheses only. It never commits an event.
-import { FACES } from '../cube.js'
+import { FACES, indistinguishableTurn } from '../cube.js'
 import { stickers, normals, cross } from '../geometry.js'
+import { sample } from '../vision/patches.js'
 import { dot, pixel } from './pose.js'
 
 const names = [...FACES, ...'MES', ...[...FACES].map((f) => f + 'w'), ...'xyz']
@@ -29,6 +30,9 @@ function generate(id, angle) {
     return v.map((n, i) => cos * n + sin * c[i] + (1 - cos) * axis[i] * z)
   }
   const probes = new Float32Array(54 * 19)
+  // Only at rest and at an outer-layer detent are the center tiles
+  // guaranteed to coincide with their unrotated squares.
+  probes.fixedCenters = id < 6 && Math.abs(Math.sin(2 * angle)) < 1e-6
   for (let i = 0; i < 54; i++) {
     const s = stickers[i],
       z = dot(axis, s.center)
@@ -72,31 +76,6 @@ const paths = names.flatMap((name, id) =>
 const symbols = (s) => [...s].map((c) => FACES.indexOf(c))
 const restThreshold = 0.105
 
-// A printed logo can hide the middle of a center tile. Only retry at
-// rest and require measured color on the rim, including all four corners.
-const rims = normals.map((_, id) => {
-  const { center, right, down } = stickers[9 * id + 4]
-  return [
-    [-1, -1],
-    [1, -1],
-    [1, 1],
-    [-1, 1],
-    [1, 0],
-    [0, 1],
-    [-1, 0],
-    [0, -1],
-  ].map(([a, b]) => center.map((v, i) => v + 0.355 * (right[i] * a + down[i] * b)))
-})
-
-function visibleRim(p, read, id) {
-  let matches = 0
-  for (const [i, point] of rims[id].entries()) {
-    if (read(...pixel(p, point)) === id) matches++
-    else if (i < 4) return false
-  }
-  return matches >= 7
-}
-
 function sampler({ data, width, height, faces }, classify) {
   // Classification table is local to this frame. Colors are quantized only
   // for reuse of the color decision, never persisted as a video or bitmap.
@@ -120,6 +99,19 @@ function sampler({ data, width, height, faces }, classify) {
     for (const [i, point] of face.points.entries())
       if (!face.observed[i] || face.glare?.[i]) hidden.push(point)
   read.hidden = (x, y, radius) => hidden.some(([u, v]) => (x - u) ** 2 + (y - v) ** 2 < radius ** 2)
+  // Project the same four perimeter regions used by the scanner. Use
+  // raw RGB here so a colored logo cannot dictate the calibrated label.
+  read.center = (p, id) => {
+    const { center, right, down } = stickers[9 * id + 4]
+    if (read.hidden(...pixel(p, center), 0.18 * p.s)) return false
+    const project = (u, v) =>
+      pixel(
+        p,
+        center.map((n, i) => n + right[i] * u + down[i] * v),
+      )
+    const patch = sample(data, width, height, project, 4)
+    return !!patch.perimeter && classify(patch.rgb) === id
+  }
   return read
 }
 
@@ -131,6 +123,9 @@ function measure(p, read, state) {
   const eye = [(ex * f) / s, (ey * f) / s, (ez * f) / s]
   return function (probes, detail = false) {
     const cut = probes.cut
+    const matched = detail && probes === rest && p.count === 2 && !p.provisional && !p.contour ? [] : null
+    const covered = matched ? [] : null
+    let maskedMisses = 0
     let samples = 0,
       wrong = 0,
       moving = 0,
@@ -177,23 +172,42 @@ function measure(p, read, state) {
         moving += visible
         miss += visible - correct
       }
+      if (matched && obscured) {
+        covered.push(i)
+        maskedMisses += visible - correct
+      }
       if (detail && !obscured) {
         if (correct >= 3) {
+          matched?.push(i)
           seen++
           if (i % 9 === 4) centers++
         } else if (
-          probes === rest &&
-          state[i] >= 0 &&
+          probes.fixedCenters &&
           i % 9 === 4 &&
-          (known < 4 || correct > 0) &&
-          visibleRim(p, read, state[i])
+          state[i] === Math.floor(i / 9) &&
+          read.center(p, state[i])
         ) {
+          // Confirm the center identity only. Preserve every disagreement
+          // in the error and trajectory scores above.
           centers++
           seen++
         } else if (known >= 4 && correct < 2) conflicts++
       }
     }
+    // Discount explicit occlusion only to decide whether the body is at
+    // rest. Keep the raw costs for every motion comparison and endpoint.
+    const masked = covered ? covered.length * 5 : 0
+    const grip = masked > 0 && !conflicts && centers >= 2 && seen >= 13
+    const hiddenTurn = grip ? indistinguishableTurn(state, matched) : null
+    const supportedGrip =
+      !!grip &&
+      !hiddenTurn &&
+      masked <= samples * 0.2 &&
+      (wrong - maskedMisses) / (samples - masked) < restThreshold
     return {
+      covered,
+      hiddenTurn,
+      supportedGrip,
       error: samples ? wrong / samples : 1,
       slab: moving ? miss / moving : 1,
       moving,

@@ -31,6 +31,7 @@ export class Preview {
     if (this.tracker?.motion)
       this.blocked = 'The camera lost a turn. Scan again or verify all six faces manually.'
     this.tracker = null
+    this.quietTracker = null
     this.fit = null
     this.since = null
     this.ready = false
@@ -40,6 +41,7 @@ export class Preview {
     if (!this.tracker) {
       this.fit = acquire(frame, target.state, target.colors, this.fit?.camera)
       if (!this.fit) {
+        this.quietTracker = null
         this.since = null
         this.ready = false
         return
@@ -47,8 +49,18 @@ export class Preview {
       this.since ??= now
       target.pose = this.fit.pose
       this.ready = now - this.since >= 90
-      if (warmup && this.ready)
-        this.tracker = new FreeTracker(target.state, target.pose, target.colors, this.fit.camera)
+      if (warmup) {
+        // Collect stationary evidence during the dwell. A trial may start
+        // on the first Ready frame, before the first practice action.
+        if (this.quietTracker?.pose !== this.fit.pose)
+          this.quietTracker = new FreeTracker(target.state, target.pose, target.colors, this.fit.camera)
+        this.quietTracker.primeQuiet(frame, this.fit.camera, now)
+        if (this.ready) {
+          this.tracker = new FreeTracker(target.state, target.pose, target.colors, this.fit.camera)
+          this.tracker.inheritQuiet(this.quietTracker, now)
+          this.quietTracker = null
+        }
+      }
       return
     }
     const t = this.tracker

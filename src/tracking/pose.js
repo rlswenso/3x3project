@@ -156,7 +156,7 @@ export function fitContours(a, b, i, j, w, h) {
   return { ...p, count: 2, sides: [a.id, b.id], provisional: true }
 }
 
-function pair(a, b, w, h) {
+function pair(a, b, w, h, varyFocal) {
   if (dot(normals[a.id], normals[b.id]) !== 0) return null
   let best = Infinity,
     sideA,
@@ -179,7 +179,17 @@ function pair(a, b, w, h) {
     ...correspondence(a, rotation(a.id, b.id, sideA)),
     ...correspondence(b, rotation(b.id, a.id, sideB)),
   ]
-  const p = refine(guess(pairs, w, h), pairs)
+  const initial = guess(pairs, w, h)
+  let p = refine(initial, pairs)
+  // A cropped or narrow-angle camera can have a longer apparent focal
+  // length. A scan has fixed layers, so compare plausible intrinsics on
+  // the same 3D correspondences when the default leaves large residuals.
+  if (varyFocal && initial && (!p || p.error > 0.065)) {
+    for (const factor of [1.55, 3]) {
+      const candidate = refine({ ...initial, f: w * factor }, pairs)
+      if (candidate && (!p || candidate.error < p.error)) p = candidate
+    }
+  }
   if (
     !p ||
     !(p.error < 0.19) ||
@@ -190,6 +200,35 @@ function pair(a, b, w, h) {
   return { ...p, count: 2 }
 }
 
+// Resolve a detected grid against one rigid 3D cube. Pose.count === 2
+// denotes support by at least two sides throughout the recognizer.
+export function register(pose, face) {
+  if (surfaceFacing(pose, normals[face.id]) < 0.14) return null
+  const start = face.id * 9
+  const error = (id, point) => distance(pixel(pose, stickers[start + id].center), point) / pose.s
+  if (error(4, face.points[4]) > 0.2) return null
+  for (let turn = 0; turn < 4; turn++) {
+    if (error(indexed[0][turn], face.points[0]) > 0.35) continue
+    const pairs = correspondence(face, turn)
+    const sum = pairs.reduce((total, [v, xy]) => total + distance(pixel(pose, v), xy) ** 2, 0)
+    if (pairs.length >= 5 && sum < pairs.length * (0.16 * pose.s) ** 2) return { face, turn, pairs }
+  }
+  return null
+}
+
+function jointPose(best, faces) {
+  // Minimize error across the whole corner. A third grid straddling
+  // a seam or turning independently must not pull the rigid estimate.
+  const aligned = faces.map((f) => register(best, f))
+  if (!aligned.every(Boolean) || new Set(faces.map((f) => f.id)).size !== 3) return best
+  const joint = refine(
+    best,
+    aligned.flatMap((r) => r.pairs),
+    3,
+  )
+  return joint && joint.error < 0.08 && angularDistance(joint, best) < 4 ? { ...joint, count: 2 } : best
+}
+
 export function angularDistance(p, q) {
   const cos = (dot(p.r, q.r) + dot(p.d, q.d) + dot(p.z, q.z) - 1) / 2
   return (Math.acos(Math.max(-1, Math.min(1, cos))) * 180) / Math.PI
@@ -197,16 +236,17 @@ export function angularDistance(p, q) {
 
 // Continue across partial views using the last frame to disambiguate
 // rotationally symmetric stickers. A single unanchored face is insufficient.
-export function locate(faces, classify, w, h, prev = null) {
+export function locate(faces, classify, w, h, prev = null, varyFocal = false) {
   const known = faces
     .map((f) => ({ ...f, id: classify(f.rgb[4]) }))
     .filter((f) => f.id >= 0 && f.observed?.[4] !== false)
   let best = null
   for (let i = 0; i < known.length; i++)
     for (let j = i + 1; j < known.length; j++) {
-      const p = pair(known[i], known[j], w, h)
+      const p = pair(known[i], known[j], w, h, varyFocal)
       if (p && (!best || p.error < best.error)) best = p
     }
+  if (best && known.length === 3) return jointPose(best, known)
   if (best || !prev) return best
   for (const face of known) {
     if (surfaceFacing(prev, normals[face.id]) < -0.12) continue
@@ -253,7 +293,7 @@ export function follow(p, blobs = [], layer) {
   const init = { ...p, x: p.x + dx, y: p.y + dy }
   const result = refine(init, fixed, 2, 3)
   const view = result && result.error < 0.1 && angularDistance(p, result) < 8 ? result : init
-  return { ...view, count: 1, provisional: true }
+  return { ...view, count: 1, provisional: true, translationOnly: view === init }
 }
 
 const frames = POSES.map((pose) => ({
@@ -284,7 +324,7 @@ export function rotationBetween(from, to) {
 // grid midlines determine a plane homography. Their foreshortening gives
 // the change of depth in each direction. One face leaves a quarter-turn
 // ambiguity, so this fit must never arm a trial or establish notation.
-function singlePlane(face, id, w, h) {
+export function singlePlane(face, id, w, h) {
   const f = 0.9 * w
   const c = face.points[4]
   const axis = (i, j) => {

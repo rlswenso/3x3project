@@ -43,6 +43,7 @@ export function updateMetrics(camera, initial, finalStats) {
     s.method,
     `latency origin ${s.latencyOrigin}`,
   ]
+  if (s.lastSkipReason) details.push(`${s.bridgedSkips} bridged`, `Last skip · ${s.lastSkipReason}`)
   if (initial?.source === 'scan')
     details.push(
       `Scan ${(initial.scanMs / 1000).toFixed(2)} s`,
@@ -143,9 +144,9 @@ function practiceStatus(live, { practice, scanner, initial, scanning, ready, det
   const label = detected >= 2 ? 'Checking pose' : 'Finding pose'
   if (glare) return show(label, 'Tilt the cube to move the reflection off the highlighted stickers.')
   if (detected >= 2)
-    return show(label, 'Checking sticker detail on both sides. Wait for Ready before turning.')
+    return show(label, 'Hold a corner in view. Keep the centers and sticker seams on two sides clear.')
   if (!detected) return show(label, 'Show the cube anywhere in the camera view.')
-  show(label, 'Show an adjacent side to confirm the orientation.')
+  show(label, 'Tilt toward a corner so two centers and their sticker seams are visible.')
 }
 
 export function controls(screen) {

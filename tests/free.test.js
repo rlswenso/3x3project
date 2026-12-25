@@ -179,3 +179,40 @@ test('a localized obstruction away from the turning strip leaves usable evidence
     ['R'],
   )
 })
+
+test('a moving strip that leaves a partial grid still supplies a turn onset', () => {
+  const view = (i) => ({ x: 320 + 3 * i, y: 208, size: 120, yaw: 29, pitch: 27, roll: 0.37 * i })
+  const first = frame(SOLVED, { ...view(1), action: 'D', degrees: -30 })
+  assert.ok(first.faces.some((face) => face.partial))
+  const trial = perform(SOLVED, 'D', -90, view, 30)
+  assert.deepEqual(
+    trial.record.events.slice(1).map((e) => e.move ?? e.reason),
+    ["D'"],
+  )
+})
+
+test('a steady grip over the stationary side can persist before and through a visible turn', () => {
+  const state = "R F' U L B2 D' R2 U".split(' ').reduce(turn, SOLVED)
+  const view = { size: 122, yaw: 30, pitch: 25 }
+  const trial = start(state, view)
+  for (let i = 1; i <= 22; i++) {
+    const degrees = Math.min(90, Math.max(0, i - 10) * 15)
+    const data = renderFree(state, { ...view, action: 'R', degrees })
+    for (let y = 178; y <= 262; y++)
+      for (let x = 223; x <= 307; x++)
+        if ((x - 265) ** 2 + (y - 220) ** 2 < 42 ** 2) data.set([177, 126, 91, 255], 4 * (y * 640 + x))
+    const frame = detectedFrame(data)
+    trial.observe(frame, i * 33)
+    if (i <= 10) {
+      assert.ok(frame.faces.some((f) => f.partial))
+      assert.equal(trial.tracker.missing, null)
+      assert.equal(trial.tracker.motion, null)
+    }
+    if (i <= 15) assert.equal(trial.record.events.length, 1)
+  }
+  assert.deepEqual(
+    trial.record.events.slice(1).map((e) => e.move ?? e.reason),
+    ['R'],
+  )
+  assert.equal(trial.state, turn(state, 'R'))
+})

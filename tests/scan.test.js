@@ -344,6 +344,16 @@ test('close reds and oranges separate when both hue and relative exposure suppor
   assert.equal(read([121, 140, 166]), -1)
 })
 
+test('strongly separated warm hues survive a bright red sticker and a shaded orange one', () => {
+  const palette = DEFAULT.slice()
+  palette[1] = [151, 31, 36]
+  palette[4] = [254, 98, 46]
+  const read = classifier(palette)
+  assert.equal(read([254, 84, 83]), 1)
+  assert.equal(read([135, 52, 25]), 4)
+  assert.equal(read([198, 58, 39]), -1)
+})
+
 test('cool white tint and a cyan green learn from repeated readings', () => {
   const colors = [
     [172, 193, 214],

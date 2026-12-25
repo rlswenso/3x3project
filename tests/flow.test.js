@@ -10,9 +10,8 @@ import { renderFree } from './fixtures/free-fixture.js'
 
 const scramble = "R F' U L B2 D' R2 U".split(' ').reduce(turn, SOLVED)
 const classify = classifier(DEFAULT)
-function observation(view = {}, state = scramble, cover = 0) {
+function observation(view = {}, state = scramble, cover = 0, mid = view.x ?? 320) {
   const data = renderFree(state, view)
-  const mid = view.x ?? 320
   if (cover)
     for (let y = 0; y < 360; y++)
       for (let x = mid - cover; x < mid + cover; x++) {
@@ -71,6 +70,40 @@ test('synthetic translation, scale and roll remain anchored over five withheld g
       assert.ok(angularDistance(out, measured) < 1)
     }
   }
+})
+
+test('sparse 3D tilt follows a partially covered cube for five frames without renewing the anchor', () => {
+  const view = (k) => ({
+    size: 114,
+    yaw: 28 + 3 * k,
+    pitch: 22 + 2 * k,
+    x: 312 + 3 * k,
+    y: 170 - k,
+    roll: k,
+  })
+  const start = observation(view(0))
+  const base = previewView(start, classify)
+  const flow = new ScanFlow()
+  flow.update(start, base, 0)
+  function covered(k, radius = 12) {
+    const frame = observation(view(k), scramble, radius, 320)
+    frame.faces.length = 0 // Withhold grids, retain only detected blobs.
+    return frame
+  }
+  for (let k = 1; k <= 5; k++) {
+    const out = flow.update(covered(k), null, k * 33)
+    assert.ok(out?.rigid && out.sparse && out.provisional)
+    assert.equal(out.count, 0)
+    const reference = previewView(observation(view(k)), classify)
+    assert.ok(angularDistance(out, reference) < 2)
+  }
+  assert.equal(flow.update(covered(6), null, 198), null)
+
+  // Losing the two-sided fit must stop the preview before its deadline.
+  flow.update(start, base, 200)
+  assert.ok(flow.update(covered(1), null, 233)?.rigid)
+  assert.equal(flow.update(covered(2, 48), null, 266), null)
+  assert.equal(flow.update(covered(3), null, 299), null)
 })
 
 test('no guess under complete cover, insufficient points, contradictory color, or camera reset', () => {
