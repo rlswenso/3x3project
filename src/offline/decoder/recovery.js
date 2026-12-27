@@ -98,6 +98,19 @@ export function checkpoints(frames, backward = false) {
     : list
 }
 
+// A sustained different state after the confirmed motion vetoes a clear
+// finish. It says nothing about which turn produced that state.
+export function conflictingRest(checks, state, from, to) {
+  for (const side of checks)
+    for (const [candidate, runs] of side)
+      if (
+        candidate !== state &&
+        runs.some((r) => r.count >= 3 && Math.min(r.to, to) - Math.max(r.from, from) >= CLEAR_MS)
+      )
+        return true
+  return false
+}
+
 // Require overlapping evidence *after* the loss and just before the new
 // turn. A pre-cover view of the same state cannot justify a recovery.
 export function recoveryTime(checks, one, after) {

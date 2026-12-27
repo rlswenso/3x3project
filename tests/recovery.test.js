@@ -253,3 +253,45 @@ test('a first reader with more moves cannot override a known cover', () => {
   assert.deepEqual(moves(result.log), ['R'])
   assert.equal(result.stats.moves, 1)
 })
+
+test('a late contradictory checkpoint from either direction vetoes a previously joined finish', () => {
+  for (const backward of [false, true]) {
+    const r = new Readings(options)
+    const clear = reading({ blind: [], checks: [] })
+    r.add(clear, false)
+    r.add(clear, true)
+    assert.equal(r.complete(), true)
+    const other = turn(SOLVED, 'B')
+    const evidence = (times) => checkpoints(times.map((ms) => view(ms, other)))
+    r.add({ ...clear, checks: evidence([900, 900, 910]) }, backward)
+    assert.equal(r.complete(), true)
+    r.add({ ...clear, checks: evidence([900, 930, 960]) }, backward)
+    r.add(clear, !backward)
+    assert.equal(r.complete(), false)
+    const log = read(r)
+    assert.deepEqual(moves(log), ['R', 'F'])
+    assert.deepEqual(
+      log.events.slice(-2).map((e) => [e.type, e.atMs]),
+      [
+        ['gap', 850],
+        ['finish', 1000],
+      ],
+    )
+    assert.equal(replay(log).verified, false)
+  }
+})
+
+test('a missing interval after the final turn remains a gap on either clock', () => {
+  for (const backward of [false, true]) {
+    const r = new Readings(options)
+    const clear = reading({ blind: [], checks: [] })
+    r.add(clear, false)
+    r.add(clear, true)
+    const blind = blindSpans([850, 990, 1005, 1020].map((atMs) => ({ atMs, seen: 12 })))
+    r.add({ ...clear, blind }, backward)
+    const log = read(r)
+    assert.equal(replay(log).verified, false)
+    assert.equal(log.events.at(-2).atMs, 850)
+    assert.equal(log.elapsedMs, 1000)
+  }
+})

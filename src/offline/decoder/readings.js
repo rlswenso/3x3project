@@ -7,7 +7,7 @@
 import { FACES, SOLVED, turn } from '../../cube.js'
 import { rotationBetween } from '../../tracking/pose.js'
 import { disputed, rejoin } from './bridge.js'
-import { CLEAR_MS, MAX_INTERVAL_MS, recoveryTime } from './recovery.js'
+import { CLEAR_MS, MAX_INTERVAL_MS, conflictingRest, recoveryTime } from './recovery.js'
 import { layers, moves, runs } from './turns.js'
 
 // Successive turns may overlap a little because their boundaries are blurred.
@@ -199,6 +199,8 @@ export class Readings {
       hidden(this.losses, from, to)
     )
       return 'visibility-loss'
+    if (last && !one && conflictingRest(this.checks, last.after, Math.max(last.to, last.reverseTo), to))
+      return 'conflicting-rest'
     return 'joined'
   }
 

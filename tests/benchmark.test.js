@@ -297,3 +297,21 @@ test('a solved endpoint cannot erase a final cover, even with the verification f
   assert.equal(missing.safe, true)
   assert.equal(missing.endingPass, false)
 })
+
+test('a real late turn must be timed or covered by an explicit gap', () => {
+  for (const fps of [30, 60]) {
+    const { clip, events, log, finish } = ending('late-' + fps)
+    const last = clip.truth.at(-1)
+    assert.equal(clip.script, 'U2 R2 F')
+    assert.ok(last.from - clip.truth[1].to >= 1000)
+    assert.equal(scoreEnding(log, clip, 0).endingPass, true)
+    events.splice(-2, 1)
+    assert.equal(scoreEnding(log, clip, 0).safe, false)
+    finish.verified = false
+    events.splice(-1, 0, { type: 'gap', atMs: events[2].atMs, lastConfirmedIndex: 2, reason: 'Lost' })
+    const unresolved = scoreEnding(log, clip, 0)
+    assert.equal(unresolved.safe, true)
+    assert.equal(unresolved.endingPass, false)
+    assert.equal(unresolved.lastGap.to, Math.round(clip.endMs))
+  }
+})

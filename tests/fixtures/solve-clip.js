@@ -192,7 +192,8 @@ export function solveClip(options = {}) {
     const m = mechanics(move)
     const half = move.endsWith('2') ? 1.55 : 1
     const duration = ((ROTATE[m.letter] ? range(220, 380) : range(95, 185)) * half) / speed
-    const from = t + pause / speed + range(0, 28) + holds[i]
+    const extra = i === steps.length - 1 ? (options.beforeLastMs ?? 0) : 0
+    const from = t + pause / speed + range(0, 28) + holds[i] + extra
     const segment = { ...m, from, to: from + duration, core }
     centerTurns(m, core).forEach((turn) => truth.push({ move: turn, from, to: from + duration }))
     if (m.layers.includes(0)) {
