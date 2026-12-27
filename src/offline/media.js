@@ -233,3 +233,37 @@ export async function decode(blob, onFrame, startMs = 0) {
     return { ...info, decodedFromMs, frames, lastMs, maxGapMs, duplicatePts, fps }
   })
 }
+
+// Read a stretch of the clip, by default from its end to its start. Pictures
+// only decode forward, so each short piece is prepared in full and then handed
+// over in order. The callback for prepare owns the frame only during the call.
+export async function decodeRange(blob, { fromMs, toMs, pieceMs = 500, backward = true }, prepare, use) {
+  return withVideo(blob, async (info, sink) => {
+    const { firstPtsMs } = info
+    const last = Math.min(toMs, info.durationMs + 1)
+    const pieces = Math.max(0, Math.ceil((last - fromMs) / pieceMs))
+    for (let n = 0; n < pieces; n++) {
+      const end = last - pieceMs * (backward ? n : pieces - 1 - n)
+      const start = Math.max(fromMs, end - pieceMs)
+      const piece = []
+      for await (const sample of sink.samples((start + firstPtsMs) / 1000, (end + firstPtsMs) / 1000)) {
+        let frame
+        try {
+          const ptsMs = Math.round(sample.microsecondTimestamp - firstPtsMs * 1000) / 1000
+          // The first sample may begin before the piece. It belongs to the next one.
+          if (ptsMs < start || ptsMs >= end || ptsMs <= piece.at(-1)?.ptsMs) continue
+          frame = displayFrame(sample)
+          piece.push({ ptsMs, picture: prepare(frame, ptsMs) })
+        } finally {
+          frame?.close()
+          sample.close()
+        }
+      }
+      while (piece.length) {
+        const { ptsMs, picture } = backward ? piece.pop() : piece.shift()
+        if (picture) await use(picture, ptsMs)
+      }
+    }
+    return info
+  })
+}

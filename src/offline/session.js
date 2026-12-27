@@ -10,6 +10,13 @@ import { AttemptMetrics } from './diagnostics.js'
 import { DeskTimer } from './timing.js'
 import { deskEvidence } from './desk-match.js'
 import { draftLog, readLog } from './record.js'
+import { Analysis } from './analysis.js'
+
+const STAGE = {
+  search: 'Searching from both ends · ',
+  span: 'Rechecking an unclear moment · ',
+  deeper: 'Searching more broadly · ',
+}
 
 // The camera stays owned by the page. Each attempt owns exactly one
 // temporary clip and at most one recorder or background analysis job.
@@ -319,14 +326,15 @@ export class Solve {
     this.checkpoints = checkpoints
     this.update('analysis', 'Analyzing locally…')
     try {
-      const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })
+      const worker = new Analysis()
       this.worker = worker
       worker.onmessage = ({ data }) => {
         if (this.worker !== worker) return
         if (data.progress != null)
           return this.update(
             'analysis',
-            (data.maxSide > 640 ? 'Rechecking at higher resolution · ' : 'Analyzing locally · ') +
+            (STAGE[data.stage] ??
+              (data.maxSide > 640 ? 'Rechecking at higher resolution · ' : 'Analyzing locally · ')) +
               data.progress +
               '%',
           )
@@ -366,6 +374,10 @@ export class Solve {
   stopWorker() {
     this.worker?.terminate()
     this.worker = null
+  }
+  // A late cancel keeps the turns already confirmed.
+  cancelAnalysis() {
+    if (!this.worker?.settle()) this.unresolved('Analysis canceled')
   }
   unresolved(reason) {
     this.stopWorker()

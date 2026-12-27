@@ -1,0 +1,128 @@
+// Run one search over a recorded clip inside a worker.
+import { detect } from '../../vision/detect.js'
+import { SOLVED } from '../../cube.js'
+import { decode, decodeRange } from '../media.js'
+import { Decoder } from './decoder.js'
+import { restingCamera } from './resting.js'
+import { trace } from './trace.js'
+
+const SIDE = 1280
+const LOCATE = 640
+// Skip only repeats. Dropping unevenly spaced pictures loses fast turns.
+const SPACING_MS = 7
+const AFTER_MS = 300
+// The cube rests uncovered for a moment after the hands leave it.
+const REST_MS = 2500
+// How far into the solve a cube missed at rest may still be located.
+const LATE_MS = 600
+const REPORT_MS = 1500
+
+function surface(maxSide) {
+  const canvas = new OffscreenCanvas(1, 1)
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  return (frame, rect) => {
+    const w = rect?.[2] ?? frame.displayWidth
+    const h = rect?.[3] ?? frame.displayHeight
+    const scale = Math.min(1, maxSide / Math.max(w, h))
+    const width = Math.max(2, 2 * Math.round((w * scale) / 2))
+    const height = Math.max(2, 2 * Math.round((h * scale) / 2))
+    if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height })
+    if (rect) ctx.drawImage(frame, ...rect, 0, 0, width, height)
+    else ctx.drawImage(frame, 0, 0, width, height)
+    return { data: ctx.getImageData(0, 0, width, height).data, width, height }
+  }
+}
+
+// Follow one search from its resting end. Forward starts at the scan. Backward
+// starts from the resting cube after set-down and reads the clip in reverse, with
+// negative times so that its own clock still increases.
+export async function decodeSolve(blob, options, settings, crop, report = () => {}) {
+  const began = performance.now()
+  const { initialState, colors, startMs, endMs } = options
+  const { backward = false, finalState = SOLVED, ...rest } = settings
+  const origin = backward ? finalState : initialState
+  const decoder = new Decoder({ initialState: origin, colors, options: rest })
+  const large = surface(SIDE)
+  const small = surface(LOCATE)
+  const [first, last] = backward ? [-endMs, -startMs] : [startMs, endMs]
+  let before = -Infinity
+  let reported = performance.now()
+  let frames = 0
+
+  const prepare = (frame, pts) => {
+    const at = backward ? -pts : pts
+    const rect = crop?.(pts, frame)
+    const picture = { large: large(frame, rect) }
+    if (at < first + LATE_MS) picture.small = small(frame, rect)
+    return picture
+  }
+  const use = (picture, pts) => {
+    const at = backward ? -pts : pts
+    if (at > last + AFTER_MS || at - before < SPACING_MS) return
+    before = at
+    if (at < first || !decoder.camera) {
+      const view = picture.small
+      if (!view) throw new Error('The resting cube was never located')
+      view.faces = detect(view.data, view.width, view.height)
+      const camera = restingCamera(view, origin, colors)
+      if (!camera) return
+      const { width: w, height: h } = picture.large
+      const k = w / view.width
+      const { x, y, s, f } = camera
+      decoder.learn(picture.large, { ...camera, x: x * k, y: y * k, s: s * k, f: f * k, w, h })
+      return
+    }
+    if (!decoder.search) decoder.begin(Math.max(first, at - 17))
+    decoder.step(picture.large, at)
+    frames++
+    if (performance.now() - reported < REPORT_MS) return
+    reported = performance.now()
+    const covered = Math.max(0, Math.min(1, (at - first) / (last - first)))
+    report({ covered, frames, trace: trace(decoder.search, backward) })
+  }
+
+  if (backward) {
+    const range = { fromMs: Math.max(0, startMs - AFTER_MS), toMs: endMs + REST_MS }
+    await decodeRange(blob, range, prepare, use)
+  } else
+    await decode(
+      blob,
+      (frame, pts) => {
+        if (pts <= endMs + AFTER_MS && pts - before >= SPACING_MS) use(prepare(frame, pts), pts)
+      },
+      startMs,
+    )
+  if (!decoder.search) throw new Error('The resting cube was never located')
+  const { learned } = decoder
+  return { trace: trace(decoder.search, backward), learned, frames, wallMs: performance.now() - began }
+}
+
+/** Search one short span again, starting from what an earlier search knew. */
+export async function decodeSpan(blob, options, settings, crop, report = () => {}) {
+  const began = performance.now()
+  const { backward = false, span, ...rest } = settings
+  const { state, camera, learned, fromMs, toMs } = span
+  const decoder = new Decoder({ initialState: state, colors: options.colors, options: rest })
+  const large = surface(SIDE)
+  let before = backward ? -camera.atMs : camera.atMs
+  decoder.resume(learned, camera.camera, before)
+  let reported = began
+  let frames = 0
+  await decodeRange(
+    blob,
+    { fromMs, toMs, backward },
+    (frame, pts) => large(frame, crop?.(pts, frame)),
+    (picture, pts) => {
+      const at = backward ? -pts : pts
+      if (at - before < SPACING_MS) return
+      before = at
+      decoder.step(picture, at)
+      frames++
+      if (performance.now() - reported < REPORT_MS) return
+      reported = performance.now()
+      const done = (pts - fromMs) / (toMs - fromMs)
+      report({ covered: backward ? 1 - done : done, frames })
+    },
+  )
+  return { trace: trace(decoder.search, backward), frames, wallMs: performance.now() - began }
+}

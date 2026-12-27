@@ -23,14 +23,19 @@ export function describe(e) {
     case 'recovery':
       return [
         'Jump to state',
-        (e.source === 'scan' ? 'Rescanned checkpoint · ' : 'Manual checkpoint · ') +
+        (e.source === 'scan'
+          ? 'Rescanned checkpoint · '
+          : e.source === 'offline'
+            ? 'Read both ways from here · '
+            : 'Manual checkpoint · ') +
           poseLabel(e.pose) +
           ' · Missing moves unknown',
       ]
     case 'finish':
       return [
         'Finish',
-        (e.source === 'automatic' ? 'Automatic set-down' : 'Manual stop') + ' · Final state unverified',
+        (e.source === 'automatic' ? 'Automatic set-down' : 'Manual stop') +
+          (e.verified ? ' · Read the same both ways' : ' · Final state unverified'),
       ]
   }
 }
