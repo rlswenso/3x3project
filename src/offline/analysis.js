@@ -45,8 +45,26 @@ export function merge(base, readings, searches, stopped = false, bridged = 0) {
       firstGap.atMs <= Math.round(b.from - options.startMs) &&
       !base.log.events.some((e) => e.type === 'recovery' && e.atMs >= firstGap.atMs),
   )
-  if (coversLoss && count(base.log.events, 'move') >= Math.max(1, confirmed) && !verified)
+  if (coversLoss && count(base.log.events, 'move') >= Math.max(1, confirmed) && !verified) {
+    // On identical timed prefixes keep the first reader's original gap and
+    // append only the independently supported terminal checkpoint.
+    const recovery = events.at(-2)
+    const first = base.log.events
+    const prefix = first.filter((e) => e.type === 'move')
+    if (
+      recovery.type === 'recovery' &&
+      first.at(-2) === firstGap &&
+      firstGap.atMs < recovery.atMs &&
+      prefix.length === confirmed &&
+      events
+        .filter((e) => e.type === 'move')
+        .every((e, i) => e.move === prefix[i].move && e.atMs === prefix[i].atMs)
+    ) {
+      const log = readLog({ ...base.log, events: [...first.slice(0, -1), recovery, events.at(-1)] })
+      return { ...result, log, stats: { ...base.stats, recoveries: 1, decoder } }
+    }
     return { ...result, stats: { ...base.stats, decoder } }
+  }
   const log = readLog({ initialState: options.initialState, elapsedMs, events })
   const list = suggestions.length || confirmed ? suggestions : (earlier ?? [])
   if (deskView && list === earlier) stats.deskView = deskView

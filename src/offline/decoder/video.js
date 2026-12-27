@@ -4,7 +4,7 @@ import { SOLVED } from '../../cube.js'
 import { decode, decodeRange } from '../media.js'
 import { Decoder } from './decoder.js'
 import { restingCamera } from './resting.js'
-import { MAX_INTERVAL_MS } from './recovery.js'
+import { MAX_INTERVAL_MS, terminalRuns } from './recovery.js'
 import { measure, rest, sampler, symbols } from '../../tracking/evidence.js'
 import { classifier } from '../../vision/colors.js'
 import { trace } from './trace.js'
@@ -119,7 +119,10 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
     )
   if (!decoder.search) throw new Error('The resting cube was never located')
   const { learned } = decoder
-  return { trace: reading(), learned, frames, wallMs: performance.now() - began }
+  const result = reading()
+  const loss = result.blind.findLast((b) => b.from < endMs && b.to > startMs)
+  if (loss) result.terminal = terminalRuns(decoder.search.frames, backward, loss.to, endMs)
+  return { trace: result, learned, frames, wallMs: performance.now() - began }
 }
 
 /** Search one short span again, starting from what an earlier search knew. */

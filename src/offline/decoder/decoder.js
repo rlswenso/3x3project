@@ -2,12 +2,12 @@
 // scanned cube is still resting, then follows every legal explanation.
 import { Appearance, quantize } from './appearance.js'
 import { SeamModel, grooves } from './seams.js'
-import { observeCube, obscured } from './recovery.js'
+import { observeCube, obscured, restSample } from './recovery.js'
 import { Search } from './search.js'
 import { PROBES, probes, visibleStickers } from './project.js'
 import { stickers } from '../../geometry.js'
 import { apart } from './camera.js'
-import { pixel } from '../../tracking/pose.js'
+import { closestPose, pixel } from '../../tracking/pose.js'
 
 const place = new Map(stickers.map((s, i) => [s, i]))
 
@@ -149,9 +149,16 @@ export class Decoder {
     const leader = current.leaders[0]
     const camera = current.cameras[leader.camera].camera
     const state = this.search.states[leader.id]
-    const { seen, checkpoint } = observeCube(camera, state, view, box)
+    const observed = []
+    const { seen, checkpoint } = observeCube(camera, state, view, box, observed)
     current.seen = seen
     current.checkpoint = leader.slot ? null : checkpoint
+    // Pruning can replace or remove the frame's leader later. Keep the
+    // pose from the very observation that distinguished this checkpoint.
+    if (current.checkpoint) {
+      current.restPose = closestPose(camera)
+      current.sample = restSample(state, observed, this.search)
+    }
     if (!this.settings.adapt) return
     this.remember(box)
     this.revise()

@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { reference } from '../operator/scan.mjs'
+import { score } from '../bench/score.mjs'
 import { SOLVED, turn } from '../src/cube.js'
 import { merge } from '../src/offline/analysis.js'
 import { Decoder } from '../src/offline/decoder/decoder.js'
 import { Readings, turnsOf } from '../src/offline/decoder/readings.js'
-import { checkpoints, observeCube, obscured } from '../src/offline/decoder/recovery.js'
+import {
+  checkpoints,
+  observeCube,
+  obscured,
+  restSample,
+  terminalRuns,
+  uniqueRest,
+} from '../src/offline/decoder/recovery.js'
 import { Search } from '../src/offline/decoder/search.js'
 import { slotOf } from '../src/offline/decoder/project.js'
 import { blindSpans, trace } from '../src/offline/decoder/trace.js'
@@ -294,4 +303,193 @@ test('a missing interval after the final turn remains a gap on either clock', ()
     assert.equal(log.events.at(-2).atMs, 850)
     assert.equal(log.elapsedMs, 1000)
   }
+})
+
+// Independent strip-cycle truth. Only these artificial observations and
+// the initial scan go to the reader. Parentheses remain with the scorer.
+function terminalExample(hidden = [], change = () => {}) {
+  const actual = ['R', ...hidden]
+  const initialState = reference(
+    actual
+      .toReversed()
+      .map((m) => (m.endsWith("'") ? m[0] : m + "'"))
+      .join(' '),
+  )
+  const clock = { ...options, initialState }
+  const truth = actual.map((move, i) => ({ move, from: 80 + 200 * i, to: 190 + 200 * i }))
+  const steps = truth.map(({ move, from, to }) => ({
+    face: pose.indexOf(move[0]),
+    prime: +move.endsWith("'"),
+    from,
+    to,
+  }))
+  const r = new Readings(clock)
+  for (const backward of [false, true]) {
+    const frames = [700, 730, 760, 790].map((ms) => ({
+      atMs: backward ? -ms : ms,
+      checkpoint: SOLVED,
+      restPose: pose,
+      sample: { observed: Array.from({ length: 27 }, (_, i) => i), rivals: [] },
+      leaders: [], // An earlier leader can be pruned before the final trace.
+    }))
+    const obs = {
+      frames,
+      trace: { steps, poses: [{ pose, atMs: 0 }], blind: [gap], checks: [], endView: 'matched' },
+    }
+    change(obs, backward)
+    const t = obs.trace
+    if (backward) obs.frames.reverse()
+    t.terminal = terminalRuns(obs.frames, backward, gap.to, clock.endMs)
+    t.checks.push(...checkpoints(obs.frames, backward))
+    r.add(t, backward)
+    r.finish(t, backward)
+  }
+  const log = readLog({ initialState, ...r.events(clock) })
+  return { log, r, clock, key: { initialState, truth, covers: [gap], fps: 30, transitionMs: null } }
+}
+
+test('terminal recovery restores a unique resting state without reconstructing empty, inverse or single covers', () => {
+  for (const hidden of [[], ['B', "B'"], ['B']]) {
+    const { log, key } = terminalExample(hidden)
+    const restored = readLog(JSON.parse(JSON.stringify(log)))
+    assert.deepEqual(restored, log)
+    assert.deepEqual(moves(log), ['R'])
+    assert.deepEqual(
+      log.events.slice(2).map((e) => [e.type, e.atMs]),
+      [
+        ['gap', 190],
+        ['recovery', 790],
+        ['finish', 1000],
+      ],
+    )
+    const scored = score(restored, key)
+    assert.equal(scored.coverPass, true)
+    assert.equal(scored.ordered.withheld, hidden.length)
+    assert.equal(scored.spans[0].stateRight, true)
+    assert.equal(replay(restored, 2).gap, true)
+    assert.equal(replay(restored, 3).jump, true)
+    assert.equal(replay(restored).state, reference(''))
+    assert.equal(replay(restored).verified, false)
+    assert.equal(replay(restored).complete, false)
+  }
+})
+
+test('terminal recovery rejects a missing or ambiguous return, contradictory rest, renewed motion and late loss', () => {
+  for (const change of [
+    (obs) => {
+      obs.frames = []
+    },
+    (obs) => {
+      obs.frames[1].restPose = null
+    },
+    (obs) => {
+      obs.frames.forEach((f) => (f.restPose = 'ULBDRF'))
+    },
+    (obs) => {
+      obs.frames.forEach((f) => (f.checkpoint = state))
+    },
+    (obs) => {
+      obs.frames.forEach((f) => (f.atMs -= 75))
+    },
+    (obs) => {
+      obs.frames.forEach((f) => (f.atMs = -720))
+    },
+    (obs) => {
+      obs.frames.forEach((f) => (f.atMs += 500))
+    },
+    (obs) => {
+      obs.trace.endView = 'conflict'
+    },
+    (obs) => {
+      obs.trace.endView = 'unknown'
+    },
+    (obs) => {
+      obs.trace.blind = [gap, { from: 850, to: 1000 }]
+    },
+    (obs) => {
+      obs.trace.steps = [...obs.trace.steps, { face: 1, prime: 0, from: 810, to: 930 }]
+    },
+  ]) {
+    const { log } = terminalExample([], (obs, backward) => {
+      if (backward) change(obs)
+    })
+    assert.equal(replay(log).gap, true, String(change))
+    assert.equal(
+      log.events.some((e) => e.type === 'recovery'),
+      false,
+    )
+  }
+})
+
+test('terminal uniqueness vetoes a hidden turn and a retained state indistinguishable on sampled stickers', () => {
+  const encode = (text) => ({ text, cells: Uint8Array.from(text, (c) => pose.indexOf(c)) })
+  const solved = encode(SOLVED)
+  const candidate = encode(reference("R U R' U'"))
+  const shared = [...SOLVED].flatMap((c, i) => (candidate.text[i] === c ? [i] : []))
+  const search = { states: [solved, candidate], rows: [{ id: 0 }] }
+  const face = restSample(solved, [0, 1, 2, 4, 6, 7, 8], search)
+  assert.equal(uniqueRest(SOLVED, face, face), false)
+  const forward = restSample(solved, shared, search)
+  assert.equal(uniqueRest(SOLVED, forward, forward), true)
+  search.rows.push({ id: 1 })
+  const reverse = restSample(solved, shared, search)
+  assert.equal(uniqueRest(SOLVED, forward, reverse), false)
+  const index = candidate.cells.findIndex((v, i) => v !== solved.cells[i])
+  const extra = restSample(solved, [...shared, index], search)
+  assert.equal(uniqueRest(SOLVED, extra, reverse), true)
+  assert.equal(uniqueRest(SOLVED, reverse, extra), true)
+})
+
+test('both directions must exclude rivals at three shared timestamps before recovery', () => {
+  const rival = reference("R U R' U'")
+  const shared = [...SOLVED].flatMap((c, i) => (rival[i] === c ? [i] : []))
+  const extra = [...SOLVED].findIndex((c, i) => rival[i] !== c)
+  const trial = (count) =>
+    terminalExample([], ({ frames }, backward) => {
+      for (const [i, frame] of frames.entries()) {
+        const distinguished = !backward && i < count
+        frame.sample = {
+          observed: distinguished ? [...shared, extra] : shared,
+          rivals: backward ? [rival] : [],
+        }
+      }
+    })
+  assert.equal(replay(trial(2).log).gap, true)
+  assert.equal(trial(3).log.events.at(-2).atMs, 760)
+  const shifted = terminalExample([], ({ frames }, backward) => {
+    if (backward) frames.forEach((frame) => frame.atMs++)
+  })
+  assert.equal(replay(shifted.log).gap, true)
+})
+
+test('a crowded search keeps all rivals or withholds the entire sample', () => {
+  const state = { text: SOLVED, cells: SOLVED }
+  const states = []
+  for (const first of pose)
+    for (const second of pose)
+      for (const suffix of ['', '2']) {
+        const text = reference(first + ' ' + second + suffix)
+        if (text !== SOLVED && !states.some((r) => r.text === text)) states.push({ text, cells: text })
+      }
+  const sample = (n) =>
+    restSample(state, [4, 13, 22], { states, rows: states.slice(0, n).map((_, id) => ({ id })) })
+  assert.equal(sample(42).rivals.length, 42)
+  assert.equal(sample(64).rivals.length, 64)
+  assert.equal(sample(65), null)
+})
+
+test('a tied first reading preserves its open boundary and accepts only the supported terminal jump', () => {
+  const { r, log, clock } = terminalExample()
+  const first = structuredClone(log)
+  first.events.splice(-2, 1)
+  first.events[2].reason = 'First reader loss'
+  const base = { options: clock, log: first, stats: { moves: 1, gaps: 1, recoveries: 0 } }
+  const result = merge(base, r, 2)
+  assert.equal(result.stats.recoveries, 1)
+  assert.equal(result.log.events[2].reason, 'First reader loss')
+  assert.equal(result.log.events.at(-2).type, 'recovery')
+  assert.equal(replay(result.log).verified, false)
+  assert.equal(replay(first).gap, true)
+  first.events[1].atMs--
+  assert.equal(replay(merge(base, r, 2).log).gap, true)
 })

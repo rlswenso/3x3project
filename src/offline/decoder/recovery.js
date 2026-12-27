@@ -2,6 +2,7 @@
 // for boundaries at projected sticker edges. A single-color view needs
 // stronger geometry and cannot establish a new recovery state on its own.
 import { stickers } from '../../geometry.js'
+import { indistinguishableTurn } from '../../cube.js'
 import { pixel } from '../../tracking/pose.js'
 import { edgeProbes, probes, PROBES, visibleStickers } from './project.js'
 
@@ -25,7 +26,7 @@ export function obscured({ x, y, s, w, h }, grooves, holding) {
   return true
 }
 
-export function observeCube(camera, state, { cells, table, grooves }, box) {
+export function observeCube(camera, state, { cells, table, grooves }, box, observed) {
   const { w, h } = camera
   // The decoder reuses buffers. Outside the current crop the cells are stale.
   const x0 = Math.max(1, Math.floor(box[0]) + 1),
@@ -55,6 +56,7 @@ export function observeCube(camera, state, { cells, table, grooves }, box) {
     }
     const color = votes.findIndex((n) => n > PROBES / 2)
     if (color < 0) continue
+    observed?.push(i)
     seen++
     colors[color]++
     faces[Math.floor(i / 9)]++
@@ -71,6 +73,29 @@ export function observeCube(camera, state, { cells, table, grooves }, box) {
         ? state.text
         : null,
   }
+}
+
+// Keep rivals that this view alone cannot eliminate. When too many
+// survive, withhold the sample instead of truncating the candidate set.
+// Bound the worker payload to 64 × 54 sticker symbols per checkpoint.
+const MAX_RIVALS = 64
+export function restSample(state, observed, { rows, states }) {
+  const rivals = []
+  for (const { id } of rows) {
+    const other = states[id]
+    if (other.text === state.text || observed.some((i) => other.cells[i] !== state.cells[i])) continue
+    if (rivals.length === MAX_RIVALS) return null
+    rivals.push(other.text)
+  }
+  return { observed, rivals }
+}
+
+// Both directions must independently pass the checkpoint test. A sticker
+// read by either at this exact time can distinguish a retained alternative.
+export function uniqueRest(state, a, b) {
+  const observed = [...a.observed, ...b.observed]
+  if (indistinguishableTurn(state, observed)) return false
+  return ![...a.rivals, ...b.rivals].some((other) => observed.every((i) => other[i] === state[i]))
 }
 
 // Each direction must observe a resting state repeatedly. Store intervals,
@@ -109,6 +134,66 @@ export function conflictingRest(checks, state, from, to) {
       )
         return true
   return false
+}
+
+// Only finished full searches contribute. Keep the distinct sample times
+// so the overlap itself, not just each individual run, must be sustained.
+export function terminalRuns(frames, backward, after, endMs) {
+  const runs = []
+  let run
+  for (const frame of backward ? frames.toReversed() : frames) {
+    const at = backward ? -frame.atMs : frame.atMs
+    if (at < after || at > endMs) continue
+    const { restPose: pose, sample, checkpoint } = frame
+    if (!sample || !pose || !checkpoint) {
+      run = null
+      continue
+    }
+    if (!run || run.state !== checkpoint || run.pose !== pose || at - run.to > MAX_INTERVAL_MS)
+      run = { state: checkpoint, pose, from: at, to: at, samples: new Map([[at, sample]]) }
+    else if (at > run.to) {
+      run.to = at
+      run.samples.set(at, sample)
+      if (run.samples.size >= 3 && at - run.from >= CLEAR_MS && runs.at(-1) !== run) runs.push(run)
+    }
+  }
+  return runs
+}
+
+// A return to rest can resume replay, never verify the missing path.
+export function terminalRecovery(readings, lastMs) {
+  const { checks, endMs, endEvidence, finalState, losses, traces } = readings
+  if (endEvidence.view !== 'matched') return null
+  const loss = losses.filter((b) => b.from >= lastMs && b.from < endMs).sort((a, b) => b.to - a.to)[0]
+  if (!loss || loss.to <= loss.from || loss.to >= endMs) return null
+  const after = loss.to
+  if (conflictingRest(checks, finalState, after, endMs)) return null
+  const sides = traces.map((side) => side.flatMap(({ trace }) => trace.terminal ?? []))
+  // No later layer motion may be absorbed by a terminal jump.
+  for (const { trace } of traces.flat())
+    if (trace.steps.some((step) => step.to > after && step.from < endMs)) return null
+  let best = null
+  for (const a of sides[0])
+    for (const b of sides[1]) {
+      if (a.state !== finalState || b.state !== a.state || a.pose !== b.pose) continue
+      const from = Math.max(after, a.from, b.from)
+      const to = Math.min(endMs, a.to, b.to)
+      if (to - from < CLEAR_MS || (best && to <= best.atMs)) continue
+      let first,
+        count = 0
+      for (const [at, sample] of a.samples) {
+        if (at < from || at > to) continue
+        const reverse = b.samples.get(at)
+        if (!reverse || !uniqueRest(a.state, sample, reverse)) {
+          count = 0
+          continue
+        }
+        if (count++ === 0) first = at
+        if (count >= 3 && at - first >= CLEAR_MS && (!best || at > best.atMs))
+          best = { state: a.state, pose: a.pose, atMs: at }
+      }
+    }
+  return best
 }
 
 // Require overlapping evidence *after* the loss and just before the new

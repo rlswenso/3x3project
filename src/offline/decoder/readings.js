@@ -7,7 +7,7 @@
 import { FACES, SOLVED, turn } from '../../cube.js'
 import { rotationBetween } from '../../tracking/pose.js'
 import { disputed, rejoin } from './bridge.js'
-import { CLEAR_MS, MAX_INTERVAL_MS, conflictingRest, recoveryTime } from './recovery.js'
+import { CLEAR_MS, MAX_INTERVAL_MS, conflictingRest, recoveryTime, terminalRecovery } from './recovery.js'
 import { layers, moves, runs } from './turns.js'
 
 // Successive turns may overlap a little because their boundaries are blurred.
@@ -355,7 +355,14 @@ export class Readings {
     }
     const join = this.explain(chain)
     const verified = join.firstRejected === null
-    if (join.final.reason !== 'joined') open(chain.at(-1))
+    if (join.final.reason !== 'joined') {
+      open(chain.at(-1))
+      const recovery = terminalRecovery(this, this.startMs + latest)
+      if (recovery) {
+        const { atMs, state, pose } = recovery
+        add('recovery', atMs, { source: 'offline', state, pose })
+      }
+    }
     events.push({ type: 'finish', atMs: elapsedMs, source, verified })
     return { events, suggestions, elapsedMs, join }
   }
