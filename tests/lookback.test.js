@@ -1,3 +1,4 @@
+import { BlankTail } from '../src/offline/decoder/video.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { SOLVED, turn } from '../src/cube.js'
@@ -84,5 +85,26 @@ test('lookback clips withhold the obstruction schedule and cover all post-roll',
       const pixels = clip.render(index)
       assert.ok(pixels.every((v, j) => j % 4 === 3 || v === 96))
     }
+  }
+})
+
+test('a single structured return anywhere in a held picture prevents a blank-tail stop', () => {
+  const frame = { data: new Uint8ClampedArray(100 * 80 * 4).fill(96) }
+  const changed = { data: frame.data.slice() }
+  changed.data[changed.data.length - 2] = 140
+  const end = () => new BlankTail()
+  for (const kind of ['blank', 'changed', 'missing', 'returned', 'short']) {
+    const tail = end()
+    tail.observe(frame, 1900, { at: 1900 })
+    for (let t = 1950; t <= 2400; t += 50) {
+      if (kind === 'missing' && t === 2100) continue
+      if (kind === 'short' && t > 2250) break
+      const returned = kind === 'returned' && t === 2400
+      tail.observe(kind === 'changed' && t === 2100 ? changed : frame, t, {
+        at: returned ? t : 1900,
+        heldUntil: returned ? null : t,
+      })
+    }
+    assert.equal(tail.finish(2400), kind === 'blank' ? 1900 : undefined, kind)
   }
 })

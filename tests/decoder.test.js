@@ -584,6 +584,87 @@ test('a clip that ends unsolved is checked back from where the forward search en
   assert.ok(replay(results[0].log).verified)
 })
 
+function coveredEnd() {
+  const forward = {
+    ...reading('R U'),
+    blankFrom: 2250,
+    blind: [{ from: 2250, to: 3150 }],
+    checks: [{ from: 2090, to: 2250, count: 6, state: SOLVED }],
+  }
+  const reverse = { ...reading('R U'), to: 2200, blind: [{ from: 2200, to: 3000 }] }
+  return { forward, reverse }
+}
+
+test('only two finished readings with the same prefix and a blank suffix stop after one pair', () => {
+  for (const first of [1, 2]) {
+    const options = clip('R U')
+    const { forward, reverse } = coveredEnd()
+    const { opened, results, send } = race(options)
+    const traces = [null, forward, reverse]
+    send(0, gapped(options))
+    send(first, { trace: traces[first] })
+    send(3 - first, { covered: 1, trace: traces[3 - first] })
+    assert.equal(results.length, 0)
+    assert.equal(opened.length, 3)
+    send(3 - first, { trace: traces[3 - first] })
+    assert.equal(opened.length, 3)
+    const { log, stats } = results[0]
+    assert.equal(stats.decoder.stopReason, 'blank-tail')
+    assert.equal(stats.decoder.interruption, null)
+    assert.equal(stats.decoder.stopped, false)
+    assert.equal(stats.decoder.searches, 2)
+    assert.deepEqual(
+      log.events.map((e) => [e.move ?? e.type, e.atMs]),
+      [
+        ['pose', 0],
+        ['R', 200],
+        ['U', 400],
+        ['gap', 400],
+        ['finish', 3000],
+      ],
+    )
+    assert.equal(replay(log).verified, false)
+    assert.equal(replay(log).gap, true)
+  }
+})
+
+test('a returning view, stale checkpoint, extra motion or mismatched timings keep wider search available', () => {
+  for (const change of [
+    (f) => delete f.blankFrom,
+    (f) => (f.checks = []),
+    (f) => (f.checks[0].to = 2120),
+    (f) => (f.blind[0].to = 2600),
+    (f, b) => (b.to = 2100),
+    (f, b) => (b.steps[1].to += 120),
+    (f) => f.steps.push(...reading("F F'", { at: 650 }).steps),
+    (f) => f.checks.push({ state: turn(SOLVED, 'F'), from: 1200, to: 1500, count: 5 }),
+  ]) {
+    const options = clip('R U')
+    const { forward, reverse } = coveredEnd()
+    change(forward, reverse)
+    const { opened, send, analysis } = race(options)
+    send(0, gapped(options))
+    send(1, { trace: forward })
+    send(2, { trace: reverse })
+    analysis.terminate()
+    assert.equal(opened.length, 5)
+  }
+})
+
+test('an unresolved visible turn can still be confirmed only by a deeper pass', () => {
+  const options = clip('R U')
+  const { opened, results, send } = race(options)
+  send(0, gapped(options))
+  send(1, { trace: reading('R F') })
+  send(2, { trace: reading('R U') })
+  assert.equal(opened.length, 5)
+  send(4, { trace: reading('R U') })
+  send(3, { trace: reading('R U') })
+  assert.equal(results[0].stats.decoder.searches, 4)
+  assert.equal(results[0].stats.decoder.stopReason, undefined)
+  assert.equal(replay(results[0].log).verified, true)
+})
+
 function profileFor(steps) {
   return {
     steps,
@@ -679,6 +760,7 @@ test('only the disputed span is searched again before the broader searches', () 
   assert.equal(opened.length, 5)
   assert.ok(replay(results[0].log).verified)
   assert.equal(results[0].stats.decoder.bridged, 1)
+  assert.equal(results[0].stats.decoder.stopReason, undefined)
   assert.deepEqual(
     results[0].stats.decoder.runs.map((r) => r.span),
     [false, false, true, true],

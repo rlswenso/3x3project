@@ -20,6 +20,45 @@ const AFTER_MS = 300
 const REST_MS = 2500
 const REPORT_MS = 1500
 
+// A local failure to find the cube can be a tracking mistake. Only a
+// featureless *entire* picture rules out a different camera location.
+// Allow two RGB levels of codec variation. Never retain the picture.
+export function featureless({ data }) {
+  if (data.length < 4) return false
+  for (let i = 4; i < data.length; i += 4) {
+    if (
+      Math.abs(data[i] - data[0]) > 2 ||
+      Math.abs(data[i + 1] - data[1]) > 2 ||
+      Math.abs(data[i + 2] - data[2]) > 2
+    )
+      return false
+  }
+  return true
+}
+
+export class BlankTail {
+  observe(frame, pts, search) {
+    const previous = this.previous
+    this.previous = pts
+    if (
+      search.heldUntil == null ||
+      previous == null ||
+      pts <= previous ||
+      pts - previous > MAX_INTERVAL_MS ||
+      (this.from == null && previous !== search.at) ||
+      !featureless(frame)
+    ) {
+      this.from = undefined
+      return
+    }
+    this.from ??= previous
+  }
+
+  finish(endMs) {
+    return this.previous >= endMs - MAX_INTERVAL_MS && this.from < endMs ? this.from : undefined
+  }
+}
+
 // Hold out the last timed picture from camera acquisition for this check.
 // Reproject the post-roll pose without fitting it to the test picture.
 export function endView(frame, postRoll, pts, state, colors) {
@@ -64,6 +103,7 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
   let before = -Infinity
   let reported = performance.now()
   let frames = 0
+  const blank = backward ? null : new BlankTail()
   const retry = backward && allowLookback ? new ReverseLookback(options) : null
   const missing = () =>
     Object.assign(new Error('The resting cube was never located'), { lookback: retry?.summary })
@@ -112,6 +152,7 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
       if (profile) decoder.search.measurePhase = profile
     }
     decoder.step(picture.large, at)
+    blank?.observe(picture.large, at, decoder.search)
     frames++
     if (performance.now() - reported < REPORT_MS) return
     reported = performance.now()
@@ -139,6 +180,7 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
   if (!decoder.search) throw missing()
   const { learned } = decoder
   const result = reading()
+  if (blank?.finish(endMs) != null) result.blankFrom = blank.from
   const loss = result.blind.findLast((b) => b.from < endMs && b.to > startMs)
   if (loss) result.terminal = terminalRuns(decoder.search.frames, backward, loss.to, endMs)
   return {

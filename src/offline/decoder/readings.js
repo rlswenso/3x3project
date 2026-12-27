@@ -148,6 +148,51 @@ export class Readings {
     this.traces[+backward].push({ trace, list })
   }
 
+  // Both original workers must agree about every visible step. A
+  // guessed endpoint, a shorter partial path or a failed retry is not
+  // evidence that a wider beam cannot add anything.
+  onlyBlankTail() {
+    if (
+      this.losses.length !== 1 ||
+      this.losses[0].to < this.endMs ||
+      this.traces.some((side) => side.length !== 1)
+    )
+      return false
+    const [{ trace: f, list: forward }, { trace: b, list: backward }] = this.traces.map((side) => side[0])
+    if (
+      !Number.isFinite(f.blankFrom) ||
+      !Number.isFinite(b.to) ||
+      b.to > f.blankFrom ||
+      f.blankFrom - b.to > MAX_INTERVAL_MS
+    )
+      return false
+    if (
+      !f.checks?.some(
+        (c) => c.state === this.finalState && c.to >= f.blankFrom - MAX_INTERVAL_MS && c.to <= f.blankFrom,
+      )
+    )
+      return false
+    if (!b.blind?.some((loss) => loss.from === b.to && loss.to >= this.endMs)) return false
+    if (!f.blind?.some((loss) => loss.from === f.blankFrom && loss.to >= this.endMs)) return false
+    const chain = this.chain()
+    if (!chain.length || forward.length !== chain.length || backward.length !== chain.length) return false
+    if (chain.at(-1).after !== this.finalState || this.joinReason(chain.at(-1)) !== 'visibility-loss')
+      return false
+    if (conflictingRest(this.checks, this.finalState, chain.at(-1).to, this.endMs)) return false
+    const quarters = chain.reduce(
+      (n, turn) => n + turn.moves.reduce((k, m) => k + (m.move.endsWith('2') ? 2 : 1), 0),
+      0,
+    )
+    if (f.steps.length !== quarters || b.steps.length !== quarters) return false
+    return chain.every(
+      (one, i) =>
+        this.joined(chain[i - 1], one) &&
+        [forward[i], backward[i]].every(
+          (t) => alike(t, one) && Math.abs(t.to - one.to) <= MAX_INTERVAL_MS && t.to < b.to,
+        ),
+    )
+  }
+
   /** The shortest span in dispute between finished readings, once each. */
   dispute() {
     const spans = this.traces[0].flatMap((forward) =>

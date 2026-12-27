@@ -134,7 +134,7 @@ export class Analysis {
     return this.#finish(stopped ? 'timeout' : 'cancelled')
   }
 
-  #finish(interruption = null) {
+  #finish(interruption = null, stopReason = null) {
     if (this.closed || !this.readings) return false
     // The UI's existing stopped flag means the time limit specifically.
     const stopped = interruption === 'timeout'
@@ -147,6 +147,7 @@ export class Analysis {
     }
     result.stats.decoder.runs = this.runs
     result.stats.decoder.interruption = interruption
+    if (stopReason) result.stats.decoder.stopReason = stopReason
     this.terminate()
     this.onmessage({ data: { ...result, wallMs: performance.now() - this.began } })
     return true
@@ -280,6 +281,10 @@ export class Analysis {
   bridge() {
     const { readings } = this
     const span = readings.dispute()
+    // This is the first point after both complete reports and the
+    // bridge check. Partial agreement, failure and timeouts cannot stop it.
+    if (!span && this.stage === 0 && !this.bridged && readings.onlyBlankTail())
+      return this.#finish(null, 'blank-tail')
     if (!span) return this.deepen()
     const traces = [null, null]
     const covered = [0, 0]

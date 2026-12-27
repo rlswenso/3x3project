@@ -70,6 +70,7 @@ async function run() {
       join: stats.decoder?.join ?? null,
       endEvidence: endEvidence(stats.decoder),
       interruption: stats.decoder?.interruption ?? null,
+      stopReason: stats.decoder?.stopReason ?? null,
       suggested: stats.suggestions?.flatMap((s) => s.moves).length ?? 0,
       log,
     }
