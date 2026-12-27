@@ -103,25 +103,34 @@ test('a bright strip that could hide a different outer turn is never support for
   assert.equal(deskEvidence(frame(data), camera, classify, symbols(state), colors), false)
 })
 
-test('only repeated exposed desk measurements before lift can establish a missing initial view', () => {
+test('only repeated exposed desk measurements before lift can support a visible pickup', () => {
   const lit = wash(image.slice())
   const dark = new Uint8ClampedArray(lit.length)
-  function run(lead) {
+  function run(lead, first = lit) {
     const engine = new Reconstructor({ initialState: state, colors, startMs: 200, endMs: 340 })
     for (const [t, data] of lead) engine.push(data, 640, 360, t)
-    for (const t of [210, 260, 310, 340]) engine.push(dark, 640, 360, t)
+    engine.push(first, 640, 360, 210)
+    for (const t of [260, 310, 340]) engine.push(dark, 640, 360, t)
     return engine.finish()
   }
-  const result = run([
+  const repeated = [
     [132, lit],
     [165, lit],
-  ])
+  ]
+  const result = run(repeated)
   assert.equal(result.stats.exposureStart, true)
   assert.equal(result.stats.initialVerified, true)
   assert.deepEqual(
     result.log.events.map((e) => e.type),
     ['pose', 'gap', 'finish'],
   )
+  // The same bright lead-in cannot verify a completely hidden pickup.
+  const hidden = run(repeated, dark)
+  assert.equal(hidden.stats.initialVerified, false)
+  assert.equal(hidden.stats.moves, 0)
+  assert.equal(hidden.log.events[0].source, 'unknown')
+  assert.equal(hidden.log.events[1].type, 'gap')
+  assert.equal(hidden.log.events[1].atMs, 0)
   for (const lead of [
     [[165, lit]],
     [
@@ -137,7 +146,7 @@ test('only repeated exposed desk measurements before lift can establish a missin
       [135, dark],
       [165, lit],
     ],
-    [[210, lit]],
+    [],
   ]) {
     const attempt = run(lead)
     assert.equal(attempt.stats.initialVerified, false)
