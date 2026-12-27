@@ -98,3 +98,34 @@ export function score(log, { initialState, truth, covers, fps, seconds, transiti
     coverPass,
   }
 }
+
+// Chrome controls only. A truthful open tail can satisfy the covered
+// ending without proving recovery (coverPass) or a continuous path.
+export function scoreEnding(log, clip, suggested) {
+  const result = score(log, clip)
+  const { confirmed, spans, windows, unmatched, safe, exact } = result
+  const { truth, covers } = clip
+  const covered = covers.length > 0
+  const expectedMs = Math.round(clip.endMs - clip.startMs)
+  const finish = log.events.at(-1)
+  const lastGap = spans.at(-1) ?? null
+  const checks = {
+    moves: confirmed.length === truth.length && truth.every((t, i) => confirmed[i].move === t.move),
+    times: !unmatched.length && confirmed.length === truth.length,
+    gap: covered ? spans.length === 1 && windows[0].spanned : !lastGap,
+    elapsed: log.elapsedMs === expectedMs && finish.atMs === expectedMs,
+    verification: finish.type === 'finish' && finish.verified === !covered,
+    safe,
+  }
+  return {
+    ...result,
+    expected: truth,
+    expectedMs,
+    elapsedMs: log.elapsedMs,
+    verified: finish.verified,
+    suggested,
+    lastGap,
+    checks,
+    endingPass: Object.values(checks).every(Boolean) && (covered || exact),
+  }
+}

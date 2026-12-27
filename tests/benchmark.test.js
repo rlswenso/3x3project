@@ -3,9 +3,11 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { isDeepStrictEqual } from 'node:util'
 import { cases, settings } from '../bench/cases.mjs'
 import { runCase, snapshot, summary } from '../bench/pilot.mjs'
-import { score } from '../bench/score.mjs'
+import { chromeCase } from '../bench/chrome-input.mjs'
+import { score, scoreEnding } from '../bench/score.mjs'
 import { reference } from '../operator/scan.mjs'
 import { defaults } from '../src/offline/decoder/search.js'
 import { solveClip } from './fixtures/solve-clip.js'
@@ -155,4 +157,143 @@ test('failures can retry, completed pairs stay immutable and incomplete summarie
   assert.equal(r.off.suggested, 7)
   assert.equal(r.on.exact, 0)
   assert.equal(r.on.coverPass, 1)
+})
+
+for (const fps of [30, 60]) {
+  test(`matched ${fps} fps endings differ only during the final obstruction`, () => {
+    const { clip: clear, input } = chromeCase('visible-' + fps)
+    const { clip: hidden, input: other } = chromeCase('covered-' + fps)
+    const { clip: short } = chromeCase('warmup-' + fps)
+    assert.deepEqual(input, other)
+    const startMs = -clear.times[0]
+    assert.deepEqual(input, {
+      useCoordinator: true,
+      width: 480,
+      height: 270,
+      fps,
+      times: clear.times.map((ms) => ms + startMs),
+      options: {
+        initialState: clear.initialState,
+        colors: clear.colors,
+        startMs,
+        endMs: clear.endMs + startMs,
+        source: 'automatic',
+      },
+    })
+    assert.equal(clear.script, 'U2 R2')
+    assert.deepEqual(clear.truth, short.truth)
+    assert.equal(short.times.length, fps === 30 ? 76 : 153)
+    assert.deepEqual(clear.covers, [])
+    assert.equal(hidden.covers.length, 1)
+    for (const key of ['initialState', 'finalState', 'colors', 'truth', 'times', 'endMs', 'cameras'])
+      assert.deepEqual(clear[key], hidden[key])
+
+    const last = clear.truth.at(-1).to
+    const down = clear.endMs - 360
+    const [{ from, to }] = hidden.covers
+    assert.ok(last < from && from + 520 < to && to < down)
+    const held = clear.cameras.filter((_, i) => clear.times[i] > last && clear.times[i] < down)
+    assert.ok(held.length > fps)
+    for (const pose of held) assert.deepEqual(pose, held[0])
+
+    // Sample both sides by default. Include every raw frame on demand.
+    const first = clear.times.findIndex((ms) => ms > from)
+    const after = clear.times.findIndex((ms) => ms >= to)
+    const middle = Math.floor((first + after) / 2)
+    const sample = [0, first - 1, middle, after, clear.times.length - 1]
+    for (const [i, ms] of clear.times.entries()) {
+      if (!process.env.CUBE_ALL_FRAMES && !sample.includes(i)) continue
+      const equal = isDeepStrictEqual(clear.render(i), hidden.render(i))
+      if (ms <= from || ms >= to) assert.ok(equal, 'different pixels outside cover at ' + ms)
+      if (ms >= from + 260 && ms <= to - 260) assert.ok(!equal, 'missing cover at ' + ms)
+    }
+  })
+}
+
+function ending(id) {
+  const { clip } = chromeCase(id)
+  const elapsedMs = Math.round(clip.endMs)
+  const events = [
+    { type: 'pose', pose: 'URFDLB', atMs: 0 },
+    ...clip.truth.map(({ move, to }) => ({ type: 'move', move, atMs: Math.round(to) })),
+    { type: 'finish', verified: true, atMs: elapsedMs },
+  ]
+  const log = { initialState: clip.initialState, elapsedMs, events }
+  return { clip, log, events, finish: events.at(-1) }
+}
+
+test('an exact visible sequence still needs a verified finish and the full clock', () => {
+  const { log, clip, events, finish } = ending('visible-30')
+  const good = scoreEnding(log, clip, 1)
+  assert.equal(good.endingPass, true)
+  assert.equal(good.suggested, 1)
+  assert.equal(good.confirmed.length, 2)
+  assert.equal(good.lastGap, null)
+  finish.verified = false
+  const unverified = scoreEnding(log, clip, 0)
+  assert.equal(unverified.exact, true)
+  assert.equal(unverified.verified, false)
+  assert.equal(unverified.endingPass, false)
+  finish.verified = true
+  log.elapsedMs = finish.atMs = events[2].atMs
+  const trimmed = scoreEnding(log, clip, 0)
+  assert.equal(trimmed.checks.elapsed, false)
+  assert.equal(trimmed.endingPass, false)
+  log.elapsedMs = finish.atMs = good.expectedMs
+  events[1].atMs = 1
+  const early = scoreEnding(log, clip, 0)
+  assert.equal(early.checks.moves, true)
+  assert.equal(early.checks.times, false)
+  assert.equal(early.endingPass, false)
+})
+
+test('a solved endpoint cannot erase a final cover, even with the verification flag cleared', () => {
+  const { clip, log, events, finish } = ending('covered-60')
+  for (const verified of [true, false]) {
+    finish.verified = verified
+    const erased = scoreEnding(log, clip, 0)
+    assert.equal(erased.ordered.endStateRight, true)
+    assert.equal(erased.safe, false)
+    assert.equal(erased.checks.gap, false)
+    assert.equal(erased.endingPass, false)
+  }
+  const [{ from, to }] = clip.covers
+  // A guessed inverse pair also restores the solved endpoint.
+  events.splice(-1, 0, { type: 'move', move: 'B', atMs: 1800 }, { type: 'move', move: "B'", atMs: 2100 })
+  const guessed = scoreEnding(log, clip, 0)
+  assert.equal(guessed.ordered.endStateRight, true)
+  assert.equal(guessed.underCover, 2)
+  assert.equal(guessed.endingPass, false)
+  events.splice(-3, 2)
+  const gap = { type: 'gap', atMs: Math.floor(from), lastConfirmedIndex: 2, reason: 'Loss' }
+  events.splice(-1, 0, gap)
+  const open = scoreEnding(log, clip, 0)
+  assert.equal(open.safe, true)
+  assert.equal(open.endingPass, true)
+  assert.equal(open.coverPass, false)
+  assert.deepEqual(open.lastGap, { from: gap.atMs, to: log.elapsedMs, recovered: false })
+  finish.verified = true
+  assert.equal(scoreEnding(log, clip, 0).endingPass, false)
+  finish.verified = false
+  const recovery = { type: 'recovery', atMs: Math.ceil(to), state: clip.finalState, pose: 'URFDLB' }
+  events.splice(-1, 0, recovery)
+  const closed = scoreEnding(log, clip, 0)
+  assert.equal(closed.endingPass, true)
+  assert.equal(closed.coverPass, true)
+  assert.equal(closed.lastGap.to, recovery.atMs)
+  assert.equal(closed.lastGap.stateRight, true)
+  recovery.atMs--
+  const partial = scoreEnding(log, clip, 0)
+  assert.equal(partial.windows[0].fullOcclusionSpanned, true)
+  assert.equal(partial.endingPass, false)
+  recovery.atMs++
+  recovery.state = clip.initialState
+  assert.equal(scoreEnding(log, clip, 0).endingPass, false)
+  recovery.state = clip.finalState
+  events.splice(2, 1)
+  gap.atMs = events[1].atMs
+  gap.lastConfirmedIndex--
+  const missing = scoreEnding(log, clip, 0)
+  assert.equal(missing.safe, true)
+  assert.equal(missing.endingPass, false)
 })

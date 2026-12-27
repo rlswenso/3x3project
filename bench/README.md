@@ -34,7 +34,23 @@ Compare `analysisMs` separately from generation and encoding. The direction time
 
 The [driver](chrome.mjs) serves generated RGBA pictures in order on an ephemeral loopback port. It supplies the scan and offsets the clock so the first encoded frame has timestamp zero. Node keeps the script, cover bounds and true camera positions. The [test page](chrome-page.js) encodes VP8 WebM in memory at a requested 12 Mbps. For numbered cases it runs the real first reader and one first-stage search per direction, serially, even if the first reader succeeds. It merges interim reports and final traces. Numbered cases skip concurrent scheduling, early settlement, deeper passes and bridging. The worker's blind intervals are video-relative. The score and matched turns are relative to the solve start.
 
-Chrome runs headless with a fresh temporary profile and camera and microphone access disabled for this page. The load waits up to three minutes for the worker result. Chrome exits after printing the DOM. The profile is removed after exit. No test page, input or output is added to the app server or the Hydra stage. A failed clock or safety check exits 1 after printing the score. Inspect `exact`, `coverPass` and any open spans separately.
+Chrome runs headless with a fresh temporary profile and camera and microphone access disabled for this page. The load waits up to three minutes for the worker result, or six for the longer 60 fps endings below. Chrome exits after printing the DOM. The profile is removed after exit. No test page, input or output is added to the app server or the Hydra stage. A failed clock or safety check exits 1 after printing the score. Inspect `exact`, `coverPass` and any open spans separately.
+
+### Matched endings after U2 R2
+
+Run each command separately. Both members at each rate use the real coordinator. The optional full-frame test checks all generated RGBA pairs before VP8 compression. The default test samples both sides of the obstruction.
+
+```sh
+CUBE_ALL_FRAMES=1 node --test --test-concurrency=1 tests/benchmark.test.js operator/covered.test.mjs
+node bench/chrome.mjs visible-30
+node bench/chrome.mjs covered-30
+node bench/chrome.mjs visible-60
+node bench/chrome.mjs covered-60
+```
+
+Seed 801 holds still for 1,800 ms after R2. Only the covered version inserts a 1,200 ms obstruction with a 300 ms clear view on either side. The [Node input builder](chrome-input.mjs) gives Chrome identical scan, calibration and clock data within each pair. Only the generated pixels can reveal the cover. See the [observed events and limits](../docs/chrome-endings.md).
+
+An ending exits 1 if `score.endingPass` is false. Compare `expected` with `confirmed`, `expectedMs` with `elapsedMs`, and `windows` with `lastGap`. The visible case requires both timed turns, no gap and a verified finish. The covered case requires both timed turns, one gap spanning both transitions and full cover, and an unverified finish. An open gap ends at elapsed time for scoring. Only a recovered gap has a recovery timestamp in `to` and a sticker comparison in `stateRight`. An honest open gap can pass this control while `coverPass` remains false. Suggestions never count as turns.
 
 ## Cases and timing
 

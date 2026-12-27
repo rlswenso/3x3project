@@ -207,7 +207,15 @@ export function solveClip(options = {}) {
     c.to = segments[c.next].from - 40
   }
   const finalCore = core
-  const down = t + 140
+  // Insert a rest without another move, a phantom next segment or any
+  // extra random draws in the covered member of the pair.
+  const { finalHold } = options
+  if (finalHold != null && !['visible', 'covered'].includes(finalHold)) throw Error('Invalid final hold')
+  const down = t + (finalHold ? 1800 : 140)
+  if (finalHold === 'covered') {
+    // 300 ms clear on each side, two 260 ms slides and 680 ms fully hidden.
+    covers.push({ first: steps.length, next: steps.length, from: t + 300, to: down - 300 })
+  }
   const endMs = down + 360
   const moves = truth.map((x) => x.move)
   // Reverse strip cycles from the solved cube give a start that this exact
@@ -255,6 +263,8 @@ export function solveClip(options = {}) {
 
   function view(ms) {
     const up = ms < down ? ease(ms / lift) : 1 - ease((ms - down) / 330)
+    // Pause grip motion and camera shake, then resume continuously at set-down.
+    if (finalHold && ms > t) ms = t + Math.max(0, ms - down)
     const amount = up * wobble
     const y = deskYaw + (yaw - deskYaw) * up + 7 * amount * wander(0, ms)
     const p = deskPitch + (pitch - deskPitch) * up + 6 * amount * wander(1, ms)

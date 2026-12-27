@@ -7,26 +7,14 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { solveClip } from '../tests/fixtures/solve-clip.js'
+import { chromeCase } from './chrome-input.mjs'
 import { readLog } from '../src/offline/record.js'
-import { cases } from './cases.mjs'
-import { score } from './score.mjs'
+import { score, scoreEnding } from './score.mjs'
 
 const id = process.argv[2]
-const warmup = id === 'warmup-30' || id === 'warmup-60'
-if (!warmup && (!/^\d+$/.test(id) || !cases[id])) throw Error('Expected 0–23, warmup-30 or warmup-60')
-const clip = solveClip(warmup ? { ...cases[0], moves: 'U2 R2', fps: Number(id.slice(-2)) } : cases[id])
-const { initialState, colors, endMs, width, height, fps, times } = clip
+const { clip, input, warmup, finalHold } = chromeCase(id)
+const { times, endMs } = clip
 assert.ok(times.length <= 450)
-const startMs = -times[0]
-const input = {
-  useCoordinator: warmup,
-  width,
-  height,
-  fps,
-  times: times.map((t) => t + startMs),
-  options: { initialState, colors, startMs, endMs: endMs + startMs, source: 'automatic' },
-}
 const root = new URL('../', import.meta.url)
 const modules = /^\/(?:vendor\/mediabunny|bench\/chrome-page|src\/(?:[a-z-]+\/)*[a-z-]+)\.js$/
 const page = `<!doctype html><title>pending</title>
@@ -78,7 +66,10 @@ server.listen(0, '127.0.0.1')
 await once(server, 'listening')
 const host = '127.0.0.1:' + server.address().port
 const profile = await mkdtemp(join(tmpdir(), 'cube-chrome-'))
-const deadline = setTimeout(() => hold?.writeHead(408).end(), 180000)
+// The longer 60 fps pair doubles the frame count and can exhaust all
+// three search stages. Give both members the same budget per frame.
+const timeoutMs = finalHold ? 180000 * (clip.fps / 30) : 180000
+const deadline = setTimeout(() => hold?.writeHead(408).end(), timeoutMs)
 try {
   const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
   const child = spawn(chrome, [
@@ -102,10 +93,16 @@ try {
   const { log, error, ...metrics } = JSON.parse(decodeURIComponent(title))
   if (error) throw Error(error)
   assert.equal(metrics.decoded, times.length)
-  assert.equal(log.elapsedMs, Math.round(endMs))
-  const result = score(readLog(log), clip)
+  const checked = readLog(log)
+  const result = finalHold ? scoreEnding(checked, clip, metrics.suggested) : score(checked, clip)
   console.log(JSON.stringify({ id, renderMs, ...metrics, score: result }))
-  if (!result.safe || (warmup && !result.exact)) process.exitCode = 1
+  if (
+    log.elapsedMs !== Math.round(endMs) ||
+    !result.safe ||
+    (warmup && !result.exact) ||
+    (finalHold && !result.endingPass)
+  )
+    process.exitCode = 1
 } finally {
   clearTimeout(deadline)
   server.close()
