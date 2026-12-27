@@ -4,6 +4,6 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
-    incremental_reviews: true
+    auto_incremental_review: true
     base_branches:
       - ".*"
