@@ -63,8 +63,18 @@ export function disputed(forward, backward, { startMs, endMs, initialState, fina
 export function rejoin(trace, [end, begin], inside, { fromMs, toMs }, seenOnce) {
   const outside = ({ from, to }) => to <= fromMs || from >= toMs
   const poses = trace.poses.filter((p, i) => !i || p.atMs <= fromMs || p.atMs >= toMs)
+  // Rest k belongs to the state after k steps. Only the two boundaries
+  // and the unedited portions can reuse cameras from the original path.
+  const count = inside.steps.length
+  const rests = Array.from({ length: end + count + trace.steps.length - begin + 1 }, (_, k) => {
+    if (k < end) return trace.rests?.[k] ?? null
+    if (k > end + count) return trace.rests?.[begin + k - end - count] ?? null
+    const boundary = k === end ? end : k === end + count ? begin : null
+    return inside.rests?.[k - end] ?? (boundary == null ? null : (trace.rests?.[boundary] ?? null))
+  })
   return {
     ...trace,
+    rests,
     steps: [...trace.steps.slice(0, end), ...inside.steps, ...trace.steps.slice(begin)],
     poses: [...poses, ...inside.poses.slice(1)].sort((p, q) => p.atMs - q.atMs),
     // Turns that only one direction could read inside the span stay unconfirmed.

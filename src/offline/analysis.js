@@ -161,6 +161,8 @@ export class Analysis {
     const settings = STAGES[++this.stage]
     if (!settings) return this.settle()
     const pair = { settings, covered: [0, 0], done: [false, false] }
+    pair.reported = [false, false]
+    this.readings.awaitingFinal = true
     this.search(pair, false)
     if (this.ending !== 'waiting') this.search(pair, true)
   }
@@ -180,7 +182,12 @@ export class Analysis {
       if (data.error) return end(true)
       const { trace, covered, learned } = data
       const { readings } = this
-      const news = readings.add(trace, backward)
+      // Progress can preserve partial turns on timeout, but even 100% coverage
+      // can precede the last visibility report. Errors are not reports.
+      readings.add(trace, backward)
+      if (covered == null) pair.reported[side] = true
+      const news = pair.reported.every(Boolean)
+      readings.awaitingFinal = !news
       if (covered == null) {
         readings.finish({ ...trace, learned }, backward)
         if (!backward) pair.final = readings.read(trace, false).at(-1)?.after

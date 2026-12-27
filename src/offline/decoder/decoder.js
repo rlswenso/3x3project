@@ -1,5 +1,6 @@
 // Whole-recording decoder. It learns this cube's colors and seams while the
 // scanned cube is still resting, then follows every legal explanation.
+import { nearbyCamera } from './resting.js'
 import { Appearance, quantize } from './appearance.js'
 import { SeamModel, grooves } from './seams.js'
 import { observeCube, obscured } from './recovery.js'
@@ -9,6 +10,7 @@ import { stickers } from '../../geometry.js'
 import { apart } from './camera.js'
 import { pixel } from '../../tracking/pose.js'
 
+const RETRY_MS = 80
 const place = new Map(stickers.map((s, i) => [s, i]))
 
 const around = ({ x, y, s }, reach = 5) => [x - s * reach, y - s * reach, x + s * reach, y + s * reach]
@@ -16,6 +18,7 @@ const around = ({ x, y, s }, reach = 5) => [x - s * reach, y - s * reach, x + s 
 export class Decoder {
   constructor({ initialState, colors, options }) {
     this.initialState = initialState
+    this.colors = colors
     this.options = options
     this.settings = { adapt: true, lag: 40, every: 15, fade: 0.97, ...options }
     this.past = []
@@ -122,7 +125,7 @@ export class Decoder {
   }
 
   step(frame, atMs) {
-    const others = this.search.frames.length < 5 ? this.elsewhere : []
+    let others = this.search.frames.length < 5 ? this.elsewhere : []
     // Read the pixels around every place that is still a candidate.
     const boxes = [this.search.cameras[0].camera, ...others].map((c) => around(c))
     const box = [0, 1, 2, 3].map((i) => Math[i < 2 ? 'min' : 'max'](...boxes.map((b) => b[i])))
@@ -131,12 +134,21 @@ export class Decoder {
     if (previous) {
       const last = previous.cameras[previous.leaders[0].camera].camera
       if (obscured(last, this.map, this.search.heldUntil != null)) {
-        // Preserve the last beam and its appearance model. The next step
-        // sees the real timestamp gap. A trace can also end under cover.
-        this.search.heldUntil = atMs
-        return
+        // Bound the cost during long covers. Keep the last beam and the
+        // real time gap until fresh grids and grooves support a new view.
+        let found
+        if (this.search.heldUntil != null && atMs >= this.retryAt) {
+          this.retryAt = atMs + RETRY_MS
+          found = nearbyCamera(frame, box, this.colors)
+        }
+        if (!found || obscured(found, this.map, true)) {
+          this.search.heldUntil = atMs
+          return
+        }
+        others = [found, ...others]
       }
     }
+    this.retryAt = -Infinity
     this.cells = quantize(frame, box, this.cells)
     const view = {
       cells: this.cells,

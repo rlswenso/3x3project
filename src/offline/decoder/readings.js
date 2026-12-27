@@ -86,6 +86,13 @@ export class Readings {
     }
   }
 
+  eligible(one) {
+    if (hidden(this.losses, Math.min(one.from, one.reverseFrom), Math.max(one.to, one.reverseTo)))
+      return false
+    if (!this.losses.some((b) => b.to <= one.from)) return true
+    return one.moves.every(({ to }, i) => Math.abs(to - one.reverseTimes[i]) <= MAX_INTERVAL_MS)
+  }
+
   /** Add one trace. Returns whether any turn was newly confirmed. */
   add(trace, backward, joined = false) {
     if (!joined) this.observe(trace, backward)
@@ -94,26 +101,50 @@ export class Readings {
     const list = this.read(trace, backward)
     let news = false
     for (const one of list) {
+      // A guessed bridge step cannot corroborate another reading or
+      // crowd out a later observation at the same time.
+      if (hidden(one.blind, one.from, one.to)) continue
       const key = one.before + one.after
       const same = own.get(key) ?? []
-      if (same.some((k) => Math.abs(k.from - one.from) < 40 && Math.abs(k.to - one.to) < 40)) continue
+      if (
+        same.some(
+          (k) =>
+            k.from === one.from &&
+            k.to === one.to &&
+            k.moves.length === one.moves.length &&
+            k.moves.every((m, i) => m.to === one.moves[i]?.to && m.move === one.moves[i]?.move) &&
+            k.blind.length === one.blind.length &&
+            k.blind.every((b, i) => b.from === one.blind[i].from && b.to === one.blind[i].to),
+        )
+      )
+        continue
       own.set(key, [...same, one])
-      const match = other.get(key)?.find((k) => alike(k, one))
-      if (!match || this.confirmed.some((k) => alike(k, one))) continue
-      const blind = [...match.blind, ...one.blind]
-      if (hidden(blind, Math.min(match.from, one.from), Math.max(match.to, one.to))) continue
-      // Keep both time estimates. Forward and reverse fits can disagree
-      // about the frame on which a layer settled after a loss.
-      const reverse = backward ? one : match
-      const forward = backward ? match : one
-      this.confirmed.push({
-        ...forward,
-        blind,
-        reverseFrom: reverse.from,
-        reverseTo: reverse.to,
-        reverseTimes: forward.moves.map(({ move }) => reverse.moves.find((m) => m.move === move)?.to),
-      })
-      news = true
+      for (const match of other.get(key) ?? []) {
+        if (!alike(match, one)) continue
+        const blind = [...match.blind, ...one.blind]
+        if (hidden(blind, Math.min(match.from, one.from), Math.max(match.to, one.to))) continue
+        const reverse = backward ? one : match
+        const forward = backward ? match : one
+        const pair = {
+          ...forward,
+          blind,
+          reverseFrom: reverse.from,
+          reverseTo: reverse.to,
+          reverseTimes: forward.moves.map(({ move }) => reverse.moves.find((m) => m.move === move)?.to),
+        }
+        // Try other estimates when this pair disagrees after a loss.
+        // Recheck at chain time too, as a loss can arrive later.
+        if (!this.eligible(pair)) continue
+        const index = this.confirmed.findIndex((k) => alike(k, pair))
+        if (index < 0) this.confirmed.push(pair)
+        else {
+          const old = this.confirmed[index]
+          if (this.eligible(old) && old.blind.length <= pair.blind.length) continue
+          this.confirmed[index] = pair
+        }
+        news = true
+        break
+      }
     }
     return news
   }
@@ -180,12 +211,7 @@ export class Readings {
   /** The longest consistent run of confirmed turns, in order. */
   chain() {
     const list = this.confirmed
-      .filter((one) => {
-        if (hidden(this.losses, Math.min(one.from, one.reverseFrom), Math.max(one.to, one.reverseTo)))
-          return false
-        if (!this.losses.some((b) => b.to <= one.from)) return true
-        return one.moves.every(({ to }, i) => Math.abs(to - one.reverseTimes[i]) <= MAX_INTERVAL_MS)
-      })
+      .filter((one) => this.eligible(one))
       .sort((a, b) => a.from + a.to - b.from - b.to)
     let best = null
     for (const [i, one] of list.entries()) {
@@ -240,7 +266,22 @@ export class Readings {
   }
 
   /** Replay events and suggestions. Spans read only once stay open gaps. */
-  events({ initialSource = 'scan', source }) {
+  events(options) {
+    const result = this.replay(options)
+    const { events } = result
+    const finish = events.at(-1)
+    // Agreement on every move so far is still provisional on worker
+    // failure, cancellation or timeout. Keep the moves and open the tail.
+    if (this.awaitingFinal && finish.verified) {
+      finish.verified = false
+      const lastConfirmedIndex = events.length - 2
+      const atMs = events[lastConfirmedIndex].atMs
+      events.splice(-1, 0, { type: 'gap', atMs, reason: 'Search did not finish', lastConfirmedIndex })
+    }
+    return result
+  }
+
+  replay({ initialSource = 'scan', source }) {
     const chain = this.chain()
     const elapsedMs = Math.round(this.endMs - this.startMs)
     const events = []
@@ -253,6 +294,13 @@ export class Readings {
     const add = (type, ms, rest) => events.push({ type, atMs: at(ms), ...rest })
     let pose = chain.length ? poseAt(chain[0].poses, this.startMs) : 'URFDLB'
     add('pose', this.startMs, { source: initialSource, pose, rotation: null })
+    const showPoses = (poses, to) => {
+      for (const p of poses)
+        if (p.atMs - this.startMs > latest && p.atMs <= to && p.pose !== pose) {
+          add('pose', p.atMs, { pose: p.pose, rotation: rotationBetween(pose, p.pose) ?? 'view' })
+          pose = p.pose
+        }
+    }
     const open = (before, after) => {
       const reason = 'Turns not seen from both directions'
       // Begin at the logged completion. Reusing the forward fit here can
@@ -283,12 +331,13 @@ export class Readings {
         const spread = Math.abs(part.to - reverse)
         const combine = afterLoss || (beforeLoss && spread >= CLEAR_MS && spread <= MAX_INTERVAL_MS)
         const to = combine ? (part.to + reverse) / 2 : part.to
-        for (const p of one.poses)
-          if (p.atMs - this.startMs > latest && p.atMs <= to && p.pose !== pose) {
-            add('pose', p.atMs, { pose: p.pose, rotation: rotationBetween(pose, p.pose) ?? 'view' })
-            pose = p.pose
-          }
+        showPoses(one.poses, to)
         add('move', to, { move, source: 'offline' })
+      }
+      if (i === chain.length - 1 && !this.awaitingFinal && this.joined(one)) {
+        // The first matching progress trace may predate the final regrip.
+        const final = this.traces[0].findLast(({ list }) => list.length && alike(list.at(-1), one))
+        showPoses(final?.trace.poses ?? one.poses, this.endMs)
       }
     }
     const verified = this.complete(chain)
