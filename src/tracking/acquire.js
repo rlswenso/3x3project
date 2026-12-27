@@ -1,7 +1,7 @@
 // Establish a camera basis for a known state before tracking begins.
 import { classifier } from '../vision/colors.js'
 import { stickers, normals } from '../geometry.js'
-import { closestPose, follow, locate, pixel, singlePlaneCandidates, surfaceFacing } from './pose.js'
+import { closestPose, follow, refine, locate, pixel, singlePlaneCandidates, surfaceFacing } from './pose.js'
 import { coords, symbols, rest, sampler, measure, clear } from './evidence.js'
 import { hasStructure } from './seams.js'
 
@@ -100,4 +100,41 @@ export function acquire(frame, state, colors, previous = null) {
   const match = measure(p, read, labels)(rest, true)
   if (!clear(match)) return lockFromContours(frame, labels, read)
   return { camera: p, pose: closestPose(p), seen: match.seen }
+}
+
+// Fit a small set of pickup hypotheses to fresh sticker centroids. A
+// centroid can support only one correspondence, even on a narrow side.
+export function pickupCandidates(frame, seeds, predicted, read, state) {
+  const labels = symbols(state)
+  const candidates = []
+  for (const seed of seeds)
+    for (const reach of [0.2, 0.35]) {
+      const matches = new Map()
+      for (const st of stickers) {
+        if (surfaceFacing(seed, st.normal) < 0.16) continue
+        const [x, y] = pixel(seed, st.center)
+        let best = seed.s * reach,
+          blob
+        for (const point of frame.faces.blobs) {
+          const distance = Math.hypot(point[0] - x, point[1] - y)
+          if (distance < best) {
+            blob = point
+            best = distance
+          }
+        }
+        if (blob && (!matches.has(blob) || matches.get(blob).distance > best))
+          matches.set(blob, { distance: best, pair: [st.center, blob] })
+      }
+      const pairs = [...matches.values()].map((m) => m.pair)
+      if (pairs.length >= 10) candidates.push(refine(seed, pairs))
+    }
+  candidates.push(predicted, follow(predicted, frame.faces.blobs))
+  return [...new Set(candidates)].filter((p) => {
+    if (!p) return false
+    const m = measure(p, read, labels)(rest, true)
+    const structured = normals.filter(
+      (n, id) => surfaceFacing(p, n) >= 0.16 && hasStructure(frame, p, id),
+    ).length
+    return structured >= 2 && m.centers >= 2 && m.seen >= 13
+  })
 }

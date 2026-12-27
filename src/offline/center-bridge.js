@@ -2,6 +2,8 @@ import { indistinguishableTurn } from '../cube.js'
 import { normals, stickers } from '../geometry.js'
 import { coords, symbols } from '../tracking/evidence.js'
 import { angularDistance, follow, pixel, register, surfaceFacing } from '../tracking/pose.js'
+import { pickupCandidates } from '../tracking/acquire.js'
+import { predict } from './decoder/camera.js'
 import { suggestsMotion } from './trajectory.js'
 
 // A few raw probes can fall outside a color cluster while the wider
@@ -140,12 +142,12 @@ function gripError(camera, read, blobs, labels) {
   return error
 }
 
-export function gripPose({ fit, read, blobs }, previous, state) {
+export function gripPose({ fit, read, blobs }, previous, state, choices) {
   if (blobs.length < 10) return null
   const labels = symbols(state)
   let best = null
   let minimum = Infinity
-  for (const camera of [fit, follow(previous, blobs)]) {
+  for (const camera of choices ?? [fit, follow(previous, blobs)]) {
     if (
       !camera ||
       camera === previous ||
@@ -156,10 +158,30 @@ export function gripPose({ fit, read, blobs }, previous, state) {
     )
       continue
     const error = gripError(camera, read, blobs, labels)
-    if (error < minimum) {
+    if (error < minimum && (!choices || !suggestsMotion(camera, read, labels))) {
       minimum = error
       best = camera
     }
   }
-  return best && !suggestsMotion(best, read, labels) ? best : null
+  return best && (choices || !suggestsMotion(best, read, labels)) ? best : null
+}
+
+// Prefer a translation and scale change. Try angular velocity only when
+// the simpler fit fails. Both require independent evidence on this frame.
+export function pickupPose(frame, observation, previous, current, dt, state) {
+  if (!previous || !(dt > 0 && dt <= 80 && previous.dt > 0 && previous.dt <= 80)) return null
+  const ratio = dt / previous.dt
+  if (ratio > 2 || observation.blobs.length < 10) return null
+  const { w, h, f, x, y, s, r, d, z } = current
+  const base = { w, h, f, x, y, s, r, d, z }
+  const shifted = { ...base, count: 1, provisional: true }
+  for (const key of ['x', 'y', 's']) shifted[key] += (current[key] - previous.camera[key]) * ratio
+  const check = (seeds, proposal) => {
+    const choices = pickupCandidates(frame, seeds, proposal, observation.read, state)
+    return gripPose(observation, current, state, choices)
+  }
+  const simple = check([shifted, current], shifted)
+  if (simple) return simple
+  const rotated = { ...predict(base, previous.camera, ratio), s: shifted.s, count: 1, provisional: true }
+  return check([rotated], rotated)
 }
