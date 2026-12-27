@@ -1,0 +1,255 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { SOLVED, turn } from '../src/cube.js'
+import { merge } from '../src/offline/analysis.js'
+import { Decoder } from '../src/offline/decoder/decoder.js'
+import { Readings, turnsOf } from '../src/offline/decoder/readings.js'
+import { checkpoints, observeCube, obscured } from '../src/offline/decoder/recovery.js'
+import { Search } from '../src/offline/decoder/search.js'
+import { slotOf } from '../src/offline/decoder/project.js'
+import { blindSpans, trace } from '../src/offline/decoder/trace.js'
+import { readLog } from '../src/offline/record.js'
+import { replay } from '../src/trial.js'
+
+const pose = 'URFDLB'
+const state = turn(SOLVED, "F'")
+const options = { initialState: turn(state, "R'"), startMs: 0, endMs: 1000, source: 'automatic' }
+const gap = { from: 220, to: 650 }
+const view = (atMs, checkpoint = state) => ({ atMs, checkpoint })
+const good = checkpoints([view(680), view(700), view(720)])
+const moves = (log) => log.events.filter((e) => e.type === 'move').map((e) => e.move)
+const read = (r) => readLog({ ...r.events(options), initialState: options.initialState })
+function reading(extra = {}) {
+  return {
+    steps: [
+      { face: 1, prime: 0, from: 80, to: 190 },
+      { face: 2, prime: 0, from: 740, to: 850 },
+    ],
+    poses: [{ atMs: 0, pose }],
+    blind: [gap],
+    checks: good,
+    ...extra,
+  }
+}
+
+test('a flat sticker-colored cover cannot become a visible face or checkpoint', () => {
+  const camera = { w: 240, h: 180, s: 18, f: 300, x: 120, y: 90, r: [1, 0, 0], d: [0, -1, 0], z: [0, 0, 1] }
+  const cube = { text: SOLVED, cells: Uint8Array.from(SOLVED, (c) => pose.indexOf(c)) }
+  const table = Float32Array.from([-4, -4, 5, -4, -4, -4])
+  const view = { cells: new Uint16Array(240 * 180), grooves: new Uint8Array(240 * 180), table }
+  const box = [0, 0, 240, 180]
+  assert.deepEqual(observeCube(camera, cube, view, box), { seen: 0, checkpoint: null })
+  view.grooves.fill(20)
+  assert.deepEqual(observeCube(camera, cube, view, box), { seen: 9, checkpoint: null })
+  assert.equal(observeCube(camera, cube, view, [0, 0, 10, 10]).seen, 0)
+})
+
+test('weak structure can continue a track but cannot restart one', () => {
+  const camera = { w: 100, h: 100, x: 50, y: 50, s: 10 }
+  const map = new Uint8Array(100 * 100)
+  assert.ok(obscured(camera, map, false))
+  map.fill(20, 5040, 5060)
+  assert.equal(obscured(camera, map, false), false)
+  assert.ok(obscured(camera, map, true))
+  map.fill(20)
+  assert.equal(obscured(camera, map, true), false)
+})
+
+test('a held frame advances the evidence clock but leaves the full interval for motion', () => {
+  const camera = { x: 70, y: 50, s: 15, r: [1, 0, 0], d: [0, -1, 0], z: [0, 0, 1] }
+  const run = (at, heldUntil) => {
+    const search = new Search(SOLVED, camera, 0, { cameras: 1, settle: 100 })
+    search.heldUntil = heldUntil
+    search.fit = () => [{ camera, parent: 0 }]
+    search.evidence[0] = {
+      measure() {},
+      score(_cells, _before, out) {
+        out.fill(100)
+      },
+    }
+    search.step({}, at)
+    assert.equal(search.at, at)
+    assert.equal(search.heldUntil, null)
+    return search.rows[0].value
+  }
+  const back = run(1020, 1000)
+  const short = run(20)
+  assert.equal(back[0], 20)
+  assert.equal(back[0], short[0])
+  assert.equal(run(1020)[0], 100)
+  const far = slotOf(0, 0, 8)
+  assert.equal(short[far], -Infinity)
+  assert.ok(Number.isFinite(back[far]))
+})
+
+test('a recording that ends under cover retains the loss and freezes search and learning', () => {
+  const camera = { w: 160, h: 120, x: 80, y: 60, s: 15, f: 250, r: [1, 0, 0], d: [0, -1, 0], z: [0, 0, 1] }
+  const decoder = new Decoder({
+    initialState: SOLVED,
+    colors: Array.from({ length: 6 }, (_, i) => [30 * i, 100, 240 - 20 * i]),
+    options: { cameras: 2, states: 5, rounds: 0, keep: 1, regrips: 0 },
+  })
+  const frame = {
+    width: camera.w,
+    height: camera.h,
+    data: new Uint8ClampedArray(camera.w * camera.h * 4).fill(160),
+  }
+  decoder.learn(frame, camera)
+  decoder.begin(0)
+  decoder.step(frame, 20)
+  const { search } = decoder
+  const rows = search.rows
+  const history = decoder.past.length
+  for (const time of [40, 100, 180, 300]) decoder.step(frame, time)
+  assert.equal(search.rows, rows)
+  assert.equal(decoder.past.length, history)
+  assert.equal(search.frames.length, 1)
+  assert.deepEqual(trace(search).blind, [{ from: 20, to: 300 }])
+  assert.deepEqual(trace(search, true).blind, [{ from: -300, to: -20 }])
+  assert.equal(trace(search).to, 300)
+})
+
+test('brief glimpses, duplicate timestamps and a second dropout cannot close a loss', () => {
+  const show = (atMs) => ({ atMs, seen: 10 })
+  const hide = (atMs) => ({ atMs, seen: 0 })
+  const frames = [show(0), hide(130), show(180), show(200), hide(220), show(250), show(250), show(300)]
+  assert.deepEqual(blindSpans(frames), [{ from: 0, to: 300 }])
+  frames.push(show(450), show(475), show(500))
+  assert.deepEqual(blindSpans(frames), [{ from: 0, to: 450 }])
+  assert.deepEqual(blindSpans([show(0), hide(50), show(100)]), [])
+})
+
+test('resting evidence must be consecutive, consistent and translated from reverse time', () => {
+  assert.deepEqual(checkpoints([view(-720), view(-700), view(-680)], true), good)
+  for (const frames of [
+    [view(0), view(20), view(20)],
+    [view(0), view(10), view(20)],
+    [view(0), view(20), view(130)],
+    [view(0), view(20, SOLVED), view(40)],
+    [view(0), view(20, null), view(40)],
+  ])
+    assert.deepEqual(checkpoints(frames), [])
+})
+
+test('a recovery needs two timely matching observations of the state after the loss', () => {
+  for (const checks of [
+    undefined,
+    [],
+    checkpoints([view(100), view(120), view(140)]),
+    checkpoints([view(680, SOLVED), view(700, SOLVED), view(720, SOLVED)]),
+    checkpoints([view(650), view(670), view(690)]),
+  ]) {
+    const r = new Readings(options)
+    r.add(reading(), false)
+    r.add(reading({ checks }), true)
+    const log = read(r)
+    assert.deepEqual(moves(log), ['R'])
+    assert.equal(replay(log).gap, true)
+    assert.equal(replay(log).state, state)
+  }
+  const r = new Readings(options)
+  r.add(reading(), false)
+  r.add(reading(), true)
+  const log = read(r)
+  assert.deepEqual(moves(log), ['R', 'F'])
+  const recovery = log.events.find((e) => e.type === 'recovery')
+  assert.equal(recovery.atMs, 720)
+  assert.equal(recovery.state, state)
+  assert.equal(replay(log).verified, false)
+})
+
+test('a late report of a cover vetoes cached turns, including after another clear pass', () => {
+  const r = new Readings(options)
+  r.add(reading({ blind: [] }), false)
+  r.add(reading({ blind: [] }), true)
+  assert.equal(r.complete(), true)
+  r.add(reading({ blind: [{ from: 220, to: 820 }] }), true)
+  r.add(reading({ blind: [] }), false)
+  assert.deepEqual(moves(read(r)), ['R'])
+  assert.equal(replay(read(r)).gap, true)
+})
+
+test('a stale end time cannot anchor the first turn after a gap', () => {
+  const r = new Readings(options)
+  const late = reading()
+  late.steps[1].to = 990
+  r.add(late, false)
+  r.add(reading(), true)
+  assert.deepEqual(moves(read(r)), ['R'])
+})
+
+test('post-loss completion uses both timings while the opening keeps forward time', () => {
+  const r = new Readings(options)
+  const reverse = reading()
+  reverse.steps[0].to = 180
+  reverse.steps[1].to = 810
+  r.add(reverse, true)
+  r.add(reading(), false)
+  assert.deepEqual(
+    read(r)
+      .events.filter((e) => e.type === 'move')
+      .map((e) => e.atMs),
+    [190, 830],
+  )
+})
+
+test('the last visible turn and the gap share one time when the forward fit settles late', () => {
+  for (const backwardFirst of [true, false]) {
+    const r = new Readings(options)
+    const forward = reading({ checks: [] })
+    const reverse = reading({ checks: [] })
+    reverse.steps[0].to = 130
+    for (const backward of [backwardFirst, !backwardFirst]) r.add(backward ? reverse : forward, backward)
+    const { events } = read(r)
+    assert.deepEqual(
+      events.slice(1, -1).map((e) => [e.type, e.atMs]),
+      [
+        ['move', 160],
+        ['gap', 160],
+      ],
+    )
+  }
+})
+
+test('a guessed inverse cannot erase the visible turn immediately before a cover', () => {
+  const steps = [
+    { face: 1, prime: 0, from: 80, to: 190 },
+    { face: 1, prime: 1, from: 300, to: 450 },
+  ]
+  assert.equal(turnsOf(reading({ steps, blind: [] }), SOLVED).length, 0)
+  const list = turnsOf(reading({ steps }), SOLVED)
+  assert.deepEqual(
+    list.flatMap((t) => t.moves.map((m) => m.move)),
+    ['R', "R'"],
+  )
+  assert.equal(list.at(-1).after, SOLVED)
+})
+
+test('a step starting on the first frame back cannot absorb a later opposite-face turn', () => {
+  const steps = [
+    { face: 5, prime: 0, from: gap.to, to: 670 },
+    { face: 2, prime: 1, from: 810, to: 910 },
+  ]
+  for (const backward of [false, true]) {
+    const list = turnsOf(reading({ steps }), SOLVED, backward)
+    assert.deepEqual(
+      list.map((t) => t.moves.map((m) => m.move)),
+      [['B'], ["F'"]],
+    )
+    assert.equal(list[1].from, 810)
+    assert.equal(list[1].before, list[0].after)
+  }
+})
+
+test('a first reader with more moves cannot override a known cover', () => {
+  const r = new Readings(options)
+  r.add(reading({ checks: [] }), false)
+  r.add(reading({ checks: [] }), true)
+  const log = read(r)
+  const events = log.events
+  events.splice(2, 0, { type: 'move', atMs: 300, move: 'U' })
+  Object.assign(events[3], { atMs: 400, lastConfirmedIndex: 2 })
+  const result = merge({ options, log: readLog(log), stats: {} }, r, 2)
+  assert.deepEqual(moves(result.log), ['R'])
+  assert.equal(result.stats.moves, 1)
+})

@@ -1,0 +1,251 @@
+// Run the frame-by-frame reader first. If it loses the cube, search the whole
+// recording from both ends. One search starts at the scan. The other starts at
+// the resting cube after set-down and reads the clip backward. If they disagree
+// about one short span, that span alone is searched again. Only turns that both
+// directions read may fill the log. The rest stay gaps.
+// This has the small part of the Worker interface that Solve uses.
+import { SOLVED } from '../cube.js'
+import { readLog } from './record.js'
+import { Readings } from './decoder/readings.js'
+
+export const STAGES = [
+  { states: 2500, width: 90, cameras: 48 },
+  // Slower and broader. Each only starts when the ones before left a gap.
+  { states: 2500, width: 90, cameras: 48, slice: -3, keep: 7, cut: 60, settle: 60 },
+  { states: 4000, width: 130, cameras: 64, slice: -3, alike: 6 },
+]
+// Far too broad for a whole recording, but affordable for a second or two.
+export const SPAN = {
+  ...{ states: 6000, width: 150, cameras: 80, slice: -1.5, alike: 6 },
+  ...{ keep: 7, cut: 60, settle: 60, adapt: false },
+}
+// A search that lost the cube is also slow. Stop then with what is confirmed.
+// One pair alone can need about 12 times the length of a 60 fps solve.
+export const limitMs = ({ startMs, endMs }) => Math.max(20 * 60 * 1000, 30 * (endMs - startMs))
+
+const count = (events, type) => events.filter((e) => e.type === type).length
+
+/** Merge what both directions confirmed into the result of the first reader. */
+export function merge(base, readings, searches, stopped = false, bridged = 0) {
+  const { options, ...result } = base
+  const { events, suggestions, elapsedMs } = readings.events(options)
+  const { verified } = events.at(-1)
+  const confirmed = count(events, 'move')
+  const solved = readings.finalState === SOLVED
+  const decoder = { searches, bridged, confirmed, complete: verified, solved, stopped }
+  const { deskView, suggestions: earlier, ...stats } = base.stats
+  // The first reader can hold a few turns that the searches could not confirm.
+  // Never replace a measured loss with a longer but unsupported first
+  // reading. Its open gap must already contain the entire loss.
+  const firstGap = base.log.events.find((e) => e.type === 'gap')
+  const coversLoss = readings.losses.every(
+    (b) =>
+      firstGap &&
+      firstGap.atMs <= Math.round(b.from - options.startMs) &&
+      !base.log.events.some((e) => e.type === 'recovery' && e.atMs >= firstGap.atMs),
+  )
+  if (coversLoss && count(base.log.events, 'move') >= Math.max(1, confirmed) && !verified)
+    return { ...result, stats: { ...base.stats, decoder } }
+  const log = readLog({ initialState: options.initialState, elapsedMs, events })
+  const list = suggestions.length || confirmed ? suggestions : (earlier ?? [])
+  if (deskView && list === earlier) stats.deskView = deskView
+  Object.assign(stats, {
+    moves: confirmed,
+    gaps: count(events, 'gap'),
+    recoveries: count(events, 'recovery'),
+    suggestions: list,
+    decoder,
+  })
+  return { ...result, log, stats }
+}
+
+export class Analysis {
+  constructor(open = () => new Worker(new URL('./worker.js', import.meta.url), { type: 'module' })) {
+    this.open = open
+    this.workers = new Set()
+    this.first = this.start()
+  }
+
+  start() {
+    const worker = this.open()
+    this.workers.add(worker)
+    return worker
+  }
+
+  stop(worker) {
+    worker.terminate()
+    this.workers.delete(worker)
+  }
+
+  terminate() {
+    this.closed = true
+    clearTimeout(this.timer)
+    for (const worker of this.workers) worker.terminate()
+    this.workers.clear()
+  }
+
+  postMessage({ blob, options }) {
+    this.began = performance.now()
+    const worker = this.first
+    worker.onerror = (event) => this.onerror?.(event)
+    worker.onmessage = ({ data }) => {
+      if (this.closed) return
+      if (data.progress != null || data.error) return this.onmessage({ data })
+      this.stop(worker)
+      const gap = data.log.events.some((e) => e.type === 'gap')
+      if (!gap || options.checkpoints?.length) return this.onmessage({ data })
+      this.blob = blob
+      this.base = { ...data, options }
+      this.readings = new Readings(options)
+      this.stage = -1
+      this.searches = 0
+      this.runs = []
+      this.bridged = 0
+      this.ending = 'solved'
+      this.timer = setTimeout(() => this.settle(true), limitMs(options))
+      this.deepen()
+    }
+    worker.postMessage({ blob, options })
+  }
+
+  /** End now with everything confirmed so far. False if nothing was searched. */
+  settle(stopped = false) {
+    if (this.closed || !this.readings) return false
+    const result = merge(this.base, this.readings, this.searches, stopped, this.bridged)
+    const elapsed = performance.now() - this.began
+    for (const run of this.runs) {
+      if (run.status !== 'running') continue
+      run.status = stopped ? 'timeout' : 'ended early'
+      run.wallMs = Math.round(elapsed) - run.startMs
+    }
+    result.stats.decoder.runs = this.runs
+    this.terminate()
+    this.onmessage({ data: { ...result, wallMs: performance.now() - this.began } })
+    return true
+  }
+
+  // Measure overlapping worker lifetimes on the page clock. Keep only the
+  // latest progress counters per direction. Never copy traces or error text.
+  measuredWorker(backward, span, receive) {
+    const startMs = Math.round(performance.now() - this.began)
+    const worker = this.start()
+    const run = {
+      stage: this.stage + 1,
+      direction: backward ? 'backward' : 'forward',
+      span,
+      startMs,
+      frames: 0,
+      covered: 0,
+      status: 'running',
+    }
+    this.runs.push(run)
+    const update = (data) => {
+      if (this.closed || !this.workers.has(worker)) return
+      run.lastReportMs = Math.round(performance.now() - this.began) - startMs
+      if (data.frames != null) run.frames = data.frames
+      if (data.error)
+        run.status = data.error === 'The resting cube was never located' ? 'no resting view' : 'failed'
+      else if (data.covered == null) {
+        run.covered = 1
+        run.status = 'finished'
+      } else run.covered = Math.min(1, Math.max(0, data.covered))
+      if (run.status !== 'running') run.wallMs = run.lastReportMs
+      receive(data)
+    }
+    worker.onerror = () => update({ error: true })
+    worker.onmessage = ({ data }) => update(data)
+    return worker
+  }
+
+  deepen() {
+    const settings = STAGES[++this.stage]
+    if (!settings) return this.settle()
+    const pair = { settings, covered: [0, 0], done: [false, false] }
+    this.search(pair, false)
+    if (this.ending !== 'waiting') this.search(pair, true)
+  }
+
+  search(pair, backward) {
+    const side = +backward
+    if (backward) pair.reversed = true
+    this.searches++
+    const end = (error) => {
+      if (this.closed || !this.workers.has(worker)) return
+      this.stop(worker)
+      pair.covered[side] = 1
+      pair.done[side] = true
+      this.next(pair, backward && error)
+    }
+    const worker = this.measuredWorker(backward, false, (data) => {
+      if (data.error) return end(true)
+      const { trace, covered, learned } = data
+      const { readings } = this
+      const news = readings.add(trace, backward)
+      if (covered == null) {
+        readings.finish({ ...trace, learned }, backward)
+        if (!backward) pair.final = readings.read(trace, false).at(-1)?.after
+      }
+      if (news && readings.complete()) return this.settle()
+      if (covered == null) return end(false)
+      pair.covered[side] = covered
+      const progress = Math.min(99, Math.floor(50 * (pair.covered[0] + pair.covered[1])))
+      this.onmessage({ data: { progress, stage: this.stage ? 'deeper' : 'search' } })
+    })
+    const settings = { ...pair.settings, backward }
+    if (backward) settings.finalState = this.readings.finalState
+    worker.postMessage({ blob: this.blob, options: this.base.options, settings })
+  }
+
+  next(pair, missed) {
+    // No solved cube at rest. The state that the forward search ended in can
+    // start the backward one instead, if the resting cube visibly matches it.
+    if (missed && this.ending === 'solved' && !this.readings.known[1].size) {
+      this.ending = 'waiting'
+      pair.reversed = false
+    }
+    if (pair.done[0] && !pair.reversed && this.ending === 'waiting' && pair.final) {
+      this.ending = 'known'
+      this.readings.finalState = pair.final
+    }
+    if (pair.done[0] && !pair.reversed && this.ending === 'known') {
+      pair.done[1] = false
+      pair.covered[1] = 0
+      return this.search(pair, true)
+    }
+    if (pair.done[0] && (pair.done[1] || !pair.reversed)) this.bridge()
+  }
+
+  // Search the span that two finished readings disagree about from both sides.
+  bridge() {
+    const { readings } = this
+    const span = readings.dispute()
+    if (!span) return this.deepen()
+    const traces = [null, null]
+    const covered = [0, 0]
+    let left = 2
+    for (const side of [0, 1]) {
+      const end = (trace) => {
+        if (this.closed || !this.workers.has(worker)) return
+        this.stop(worker)
+        traces[side] = trace
+        covered[side] = 1
+        if (--left) return
+        if (readings.bridge(span, traces)) this.bridged++
+        if (readings.complete()) this.settle()
+        else this.bridge()
+      }
+      const worker = this.measuredWorker(!!side, true, (data) => {
+        if (data.error) return end(null)
+        if (data.covered == null) return end(data.trace)
+        covered[side] = data.covered
+        const progress = Math.min(99, Math.floor(50 * (covered[0] + covered[1])))
+        this.onmessage({ data: { progress, stage: 'span' } })
+      })
+      const { fromMs, toMs } = span
+      const { learned } = [span.forward, span.backward][side].trace
+      const job = { state: span.states[side], camera: span.cameras[side], learned, fromMs, toMs }
+      const settings = { ...SPAN, backward: !!side, span: job }
+      worker.postMessage({ blob: this.blob, options: this.base.options, settings })
+    }
+  }
+}
