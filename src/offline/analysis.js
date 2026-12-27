@@ -28,11 +28,11 @@ const count = (events, type) => events.filter((e) => e.type === type).length
 /** Merge what both directions confirmed into the result of the first reader. */
 export function merge(base, readings, searches, stopped = false, bridged = 0) {
   const { options, ...result } = base
-  const { events, suggestions, elapsedMs } = readings.events(options)
+  const { events, suggestions, elapsedMs, join } = readings.events(options)
   const { verified } = events.at(-1)
   const confirmed = count(events, 'move')
   const solved = readings.finalState === SOLVED
-  const decoder = { searches, bridged, confirmed, complete: verified, solved, stopped }
+  const decoder = { searches, bridged, confirmed, complete: verified, solved, stopped, join }
   const { deskView, suggestions: earlier, ...stats } = base.stats
   // The first reader can hold a few turns that the searches could not confirm.
   // Never replace a measured loss with a longer but unsupported first
@@ -110,7 +110,13 @@ export class Analysis {
 
   /** End now with everything confirmed so far. False if nothing was searched. */
   settle(stopped = false) {
+    return this.#finish(stopped ? 'timeout' : 'cancelled')
+  }
+
+  #finish(interruption = null) {
     if (this.closed || !this.readings) return false
+    // The UI's existing stopped flag means the time limit specifically.
+    const stopped = interruption === 'timeout'
     const result = merge(this.base, this.readings, this.searches, stopped, this.bridged)
     const elapsed = performance.now() - this.began
     for (const run of this.runs) {
@@ -119,6 +125,7 @@ export class Analysis {
       run.wallMs = Math.round(elapsed) - run.startMs
     }
     result.stats.decoder.runs = this.runs
+    result.stats.decoder.interruption = interruption
     this.terminate()
     this.onmessage({ data: { ...result, wallMs: performance.now() - this.began } })
     return true
@@ -142,7 +149,7 @@ export class Analysis {
     const update = (data) => {
       if (this.closed || !this.workers.has(worker)) return
       run.lastReportMs = Math.round(performance.now() - this.began) - startMs
-      if (data.frames != null) run.frames = data.frames
+      if (Number.isSafeInteger(data.frames) && data.frames >= 0) run.frames = data.frames
       if (data.error)
         run.status = data.error === 'The resting cube was never located' ? 'no resting view' : 'failed'
       else if (data.covered == null) {
@@ -159,7 +166,7 @@ export class Analysis {
 
   deepen() {
     const settings = STAGES[++this.stage]
-    if (!settings) return this.settle()
+    if (!settings) return this.#finish()
     const pair = { settings, covered: [0, 0], done: [false, false] }
     this.search(pair, false)
     if (this.ending !== 'waiting') this.search(pair, true)
@@ -185,7 +192,7 @@ export class Analysis {
         readings.finish({ ...trace, learned }, backward)
         if (!backward) pair.final = readings.read(trace, false).at(-1)?.after
       }
-      if (news && readings.complete()) return this.settle()
+      if (news && readings.complete()) return this.#finish()
       if (covered == null) return end(false)
       pair.covered[side] = covered
       const progress = Math.min(99, Math.floor(50 * (pair.covered[0] + pair.covered[1])))
@@ -231,7 +238,7 @@ export class Analysis {
         covered[side] = 1
         if (--left) return
         if (readings.bridge(span, traces)) this.bridged++
-        if (readings.complete()) this.settle()
+        if (readings.complete()) this.#finish()
         else this.bridge()
       }
       const worker = this.measuredWorker(!!side, true, (data) => {

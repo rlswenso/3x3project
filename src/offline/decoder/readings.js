@@ -47,7 +47,8 @@ export function turnsOf({ steps, poses, blind = [] }, start, backward = false) {
 
 export const together = (a, b) => Math.max(a.from, b.from) <= Math.min(a.to, b.to) + MATCH_MS
 const alike = (a, b) => a.before === b.before && a.after === b.after && together(a, b)
-const hidden = (blind, from, to) => blind.some((b) => b.from < to && b.to > from)
+const overlaps = (b, from, to) => b.from < to && b.to > from
+const hidden = (blind, from, to) => blind.some((b) => overlaps(b, from, to))
 const poseAt = (poses, ms) => (poses.findLast((p) => p.atMs <= ms) ?? poses[0]).pose
 
 export class Readings {
@@ -166,15 +167,21 @@ export class Readings {
 
   // Whether the cube stayed in sight from one confirmed turn to the next, or
   // from the start and to the end of the solve, without a change in between.
-  joined(last, one) {
+  joinReason(last, one) {
     const from = last?.from ?? this.startMs
     const to = one?.to ?? this.endMs
-    return (
-      (last?.after ?? this.initialState) === (one?.before ?? this.finalState) &&
-      !hidden(last?.blind ?? [], from, to) &&
-      !hidden(one?.blind ?? [], from, to) &&
-      !hidden(this.losses, from, to)
+    if ((last?.after ?? this.initialState) !== (one?.before ?? this.finalState)) return 'state-mismatch'
+    if (
+      hidden(last?.blind ?? [], from, to) ||
+      hidden(one?.blind ?? [], from, to) ||
+      hidden(this.losses, from, to)
     )
+      return 'visibility-loss'
+    return 'joined'
+  }
+
+  joined(last, one) {
+    return this.joinReason(last, one) === 'joined'
   }
 
   /** The longest consistent run of confirmed turns, in order. */
@@ -210,12 +217,43 @@ export class Readings {
     return chain
   }
 
+  // Inspect an already selected chain without rescoring or mutating it.
+  // Windows include the adjacent turns, unlike the gap boundaries in replay.
+  explain(chain) {
+    const elapsedMs = Math.round(this.endMs - this.startMs)
+    const relative = (ms) => Math.max(0, Math.min(elapsedMs, Math.round(ms - this.startMs)))
+    let firstRejected = null
+    let lastRejected = null
+    let final
+    for (let i = 0; i <= chain.length; i++) {
+      const last = chain[i - 1]
+      const one = chain[i]
+      const reason = chain.length ? this.joinReason(last, one) : 'empty-chain'
+      if (reason === 'joined' && one) continue
+      const from = last?.from ?? this.startMs
+      const to = one?.to ?? this.endMs
+      const boundary = {
+        reason,
+        index: i,
+        fromMs: relative(from),
+        toMs: relative(to),
+      }
+      // A one-sided bridge veto may only be in a local trace. Report a
+      // measured interval only when the persistent losses also overlap.
+      let loss
+      for (const b of this.losses) if (overlaps(b, from, to) && (!loss || b.from < loss.from)) loss = b
+      if (loss) boundary.firstLoss = { fromMs: relative(loss.from), toMs: relative(loss.to) }
+      if (reason !== 'joined') {
+        firstRejected ??= boundary
+        lastRejected = boundary
+      }
+      if (!one) final = boundary
+    }
+    return { firstRejected, lastRejected, final }
+  }
+
   complete(chain = this.chain()) {
-    return (
-      chain.length > 0 &&
-      chain.every((one, i) => this.joined(chain[i - 1], one)) &&
-      this.joined(chain.at(-1))
-    )
+    return this.explain(chain).firstRejected === null
   }
 
   // What single readings saw between two confirmed turns. A reading that joins
@@ -291,9 +329,10 @@ export class Readings {
         add('move', to, { move, source: 'offline' })
       }
     }
-    const verified = this.complete(chain)
-    if (!verified && (!chain.length || !this.joined(chain.at(-1)))) open(chain.at(-1))
+    const join = this.explain(chain)
+    const verified = join.firstRejected === null
+    if (join.final.reason !== 'joined') open(chain.at(-1))
     events.push({ type: 'finish', atMs: elapsedMs, source, verified })
-    return { events, suggestions, elapsedMs }
+    return { events, suggestions, elapsedMs, join }
   }
 }

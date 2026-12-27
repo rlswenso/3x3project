@@ -67,6 +67,8 @@ async function run() {
       videoFps: media.fps,
       analysisMs: wallMs,
       directions: stats.decoder?.runs ?? [],
+      join: stats.decoder?.join ?? null,
+      interruption: stats.decoder?.interruption ?? null,
       suggested: stats.suggestions?.flatMap((s) => s.moves).length ?? 0,
       log,
     }

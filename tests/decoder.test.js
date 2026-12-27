@@ -127,6 +127,87 @@ test('a wrong route between two true states never fills the log', () => {
   )
 })
 
+test('the same confirmed turns explain a clear finish, a bad endpoint and a late reverse loss', () => {
+  const options = clip('U2 R2', { startMs: 1000, endMs: 4000 })
+  const r = new Readings(options)
+  const empty = { reason: 'empty-chain', index: 0, fromMs: 0, toMs: 3000 }
+  assert.deepEqual(r.explain([]), { firstRejected: empty, lastRejected: empty, final: empty })
+  const trace = reading('U2 R2', { at: 1100 })
+  r.add(trace, false)
+  r.add(trace, true)
+  const chain = r.chain()
+  const saved = structuredClone(chain)
+  const window = { index: 2, fromMs: 300, toMs: 3000 }
+  const clear = { firstRejected: null, lastRejected: null, final: { ...window, reason: 'joined' } }
+  assert.deepEqual(r.explain(chain), clear)
+  assert.deepEqual(chain, saved)
+  const prefix = [
+    { type: 'pose', atMs: 0, source: 'scan', rotation: null, pose: FACE },
+    { type: 'move', atMs: 200, source: 'offline', move: 'U2' },
+    { type: 'move', atMs: 400, source: 'offline', move: 'R2' },
+  ]
+  const finish = { type: 'finish', atMs: 3000, source: 'manual', verified: true }
+  const open = [
+    ...prefix,
+    { type: 'gap', atMs: 400, reason: 'Turns not seen from both directions', lastConfirmedIndex: 2 },
+    { ...finish, verified: false },
+  ]
+  assert.deepEqual(log(r, options).events, [...prefix, finish])
+  r.finalState = turn(SOLVED, 'F')
+  assert.deepEqual(r.explain(chain).final, { ...window, reason: 'state-mismatch' })
+  assert.deepEqual(log(r, options).events, open)
+  r.finalState = SOLVED
+  assert.equal(r.complete(), true)
+
+  // No new turn. The reverse report still invalidates the previous join.
+  const blind = [
+    { from: 2700, to: 4100 },
+    { from: 1600.2, to: 1999.9 },
+  ]
+  assert.equal(r.add({ ...trace, blind }, true), false)
+  const rejected = { ...window, reason: 'visibility-loss', firstLoss: { fromMs: 600, toMs: 1000 } }
+  assert.deepEqual(r.explain(chain), { firstRejected: rejected, lastRejected: rejected, final: rejected })
+  assert.deepEqual(chain, saved)
+  assert.deepEqual(log(r, options).events, open)
+  assert.equal(r.complete(), false)
+})
+
+test('a final join can succeed after a rejected middle boundary, or fail independently', () => {
+  const options = clip("R U F'")
+  const r = new Readings(options)
+  const trace = {
+    ...reading("R U F'"),
+    blind: [{ from: 280, to: 420 }],
+    checks: checksBefore("F'", 500),
+  }
+  for (const backward of [false, true]) r.add(trace, backward)
+  const first = {
+    reason: 'state-mismatch',
+    index: 1,
+    fromMs: 100,
+    toMs: 600,
+    firstLoss: { fromMs: 280, toMs: 420 },
+  }
+  const result = r.events(options)
+  assert.deepEqual(result.join.firstRejected, first)
+  assert.deepEqual(result.join.lastRejected, first)
+  assert.equal(result.join.final.reason, 'joined')
+  assert.equal(result.events.at(-1).verified, false)
+  assert.equal(result.events.at(-2).move, "F'")
+  r.observe({ blind: [{ from: 800, to: 3300 }] }, true)
+  const { join, events } = r.events(options)
+  assert.deepEqual(join.firstRejected, first)
+  assert.deepEqual(join.lastRejected, join.final)
+  assert.deepEqual(join.final, {
+    reason: 'visibility-loss',
+    index: 2,
+    fromMs: 500,
+    toMs: 3000,
+    firstLoss: { fromMs: 800, toMs: 3000 },
+  })
+  assert.equal(events.at(-2).type, 'gap')
+})
+
 test('a search that loses the cube leaves only the span it missed', () => {
   const text = "R U F D' L B"
   const options = clip(text)
@@ -389,6 +470,8 @@ test('a gap starts one search from each end and agreement ends both', () => {
   assert.equal(results.length, 1)
   assert.ok(replay(results[0].log).verified)
   assert.equal(results[0].stats.moves, 3)
+  assert.equal(results[0].stats.decoder.join.firstRejected, null)
+  assert.equal(results[0].stats.decoder.interruption, null)
   assert.equal(results[0].media.codec, 'vp8')
   assert.ok(opened.every((w) => w.ended))
 })
@@ -471,6 +554,8 @@ test('failed searches keep the first result and always finish', () => {
   assert.equal(results.length, 1)
   assert.equal(results[0].log.events[1].type, 'gap')
   assert.equal(results[0].stats.moves, 0)
+  assert.equal(results[0].stats.decoder.join.final.reason, 'empty-chain')
+  assert.equal(results[0].stats.decoder.interruption, null)
   assert.ok(results[0].stats.decoder.runs.every((r) => r.status === 'failed'))
   assert.doesNotMatch(JSON.stringify(results[0].stats.decoder.runs), /No cube/)
 })
@@ -483,6 +568,7 @@ test('a complete first pass needs no search', () => {
   send(0, complete)
   assert.equal(opened.length, 1)
   assert.equal(results[0], complete)
+  assert.equal(results[0].stats.decoder, undefined)
 })
 
 test('cancelling early stops everything and cancelling late keeps confirmed turns', () => {
@@ -500,6 +586,9 @@ test('cancelling early stops everything and cancelling late keeps confirmed turn
   late.send(1, { covered: 0.5, trace: reading('R U') })
   late.send(2, { covered: 1, trace: reading("R U F'") })
   assert.equal(late.analysis.settle(), true)
+  assert.equal(late.results[0].stats.decoder.interruption, 'cancelled')
+  assert.equal(late.results[0].stats.decoder.stopped, false)
+  assert.equal(late.results[0].stats.decoder.join.final.reason, 'state-mismatch')
   assert.deepEqual(named(late.results[0].log.events), ['R', 'U'])
   assert.ok(late.opened.every((w) => w.ended))
 })
@@ -516,6 +605,8 @@ test('the time limit ends the search with the confirmed turns', (t) => {
   t.mock.timers.tick(1)
   assert.deepEqual(named(results[0].log.events), ['R', 'U'])
   assert.equal(results[0].stats.decoder.stopped, true)
+  assert.equal(results[0].stats.decoder.interruption, 'timeout')
+  assert.equal(results[0].stats.decoder.join.final.reason, 'state-mismatch')
   const { runs } = results[0].stats.decoder
   assert.deepEqual(
     runs.map((r) => [r.stage, r.direction, r.frames, r.covered, r.status]),
