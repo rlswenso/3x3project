@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  profile: "chill" # quiet | chill | assertive
+  auto_review:
+    enabled: true
+    drafts: false
+    incremental_reviews: true
+    base_branches:
+      - ".*"
