@@ -51,10 +51,20 @@ const overlaps = (b, from, to) => b.from < to && b.to > from
 const hidden = (blind, from, to) => blind.some((b) => overlaps(b, from, to))
 const poseAt = (poses, ms) => (poses.findLast((p) => p.atMs <= ms) ?? poses[0]).pose
 
+// Legacy "solved" describes a hypothesis, never a sticker observation.
+export function endEvidence(decoder) {
+  const { origin, view } = decoder?.endEvidence ?? {}
+  return {
+    origin: ['assumed-solved', 'forward'].includes(origin) ? origin : 'unknown',
+    view: ['matched', 'conflict', 'not-located'].includes(view) ? view : 'unknown',
+  }
+}
+
 export class Readings {
   constructor({ initialState, startMs, endMs }) {
     // The backward search assumes a solved finish unless the clip shows another.
     Object.assign(this, { initialState, startMs, endMs, finalState: SOLVED })
+    this.endEvidence = { origin: 'assumed-solved', view: 'unknown' }
     this.known = [new Map(), new Map()]
     this.confirmed = []
     this.checks = [new Map(), new Map()]
@@ -66,6 +76,17 @@ export class Readings {
 
   read(trace, backward) {
     return turnsOf(trace, backward ? this.finalState : this.initialState, backward)
+  }
+
+  retryFrom(state) {
+    this.finalState = state
+    this.endEvidence = { origin: 'forward', view: 'unknown' }
+  }
+
+  noteEndView(view) {
+    // A retry of the same hypothesis cannot undo a contradiction.
+    const order = ['unknown', 'not-located', 'matched', 'conflict']
+    if (order.indexOf(view) > order.indexOf(this.endEvidence.view)) this.endEvidence.view = view
   }
 
   // A later progress message can reveal a cover after two partial readings
@@ -89,6 +110,7 @@ export class Readings {
 
   /** Add one trace. Returns whether any turn was newly confirmed. */
   add(trace, backward, joined = false) {
+    if (backward && !joined) this.noteEndView(trace.endView)
     if (!joined) this.observe(trace, backward)
     const own = this.known[+backward]
     const other = this.known[+!backward]

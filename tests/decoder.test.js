@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { SOLVED, regrip, turn } from '../src/cube.js'
 import { layers, moves, runs } from '../src/offline/decoder/turns.js'
-import { Readings } from '../src/offline/decoder/readings.js'
+import { endEvidence, Readings } from '../src/offline/decoder/readings.js'
+import { endView } from '../src/offline/decoder/video.js'
 import { disputed } from '../src/offline/decoder/bridge.js'
 import { restingCamera } from '../src/offline/decoder/resting.js'
 import { blindSpans, trace } from '../src/offline/decoder/trace.js'
@@ -405,6 +406,40 @@ test('readings that differ everywhere, or over a long stretch, are not bridged',
   assert.equal(disputed(side('R U F', { every: 9000 }), side('R L F', { every: 9000 }), options), null)
 })
 
+test('a held-out end view checks visible stickers only, independently of the solved flag', () => {
+  const clip = solveClip({
+    seed: 801,
+    moves: 'U2 R2',
+    finalHold: 'visible',
+    fps: 60,
+    width: 480,
+    height: 270,
+    samples: 2,
+  })
+  const { times, width, height, colors } = clip
+  const i = times.findIndex((ms) => ms > clip.endMs)
+  const after = { data: clip.render(i), width, height }
+  after.faces = detect(after.data, width, height)
+  const camera = restingCamera(after, SOLVED, colors)
+  const frame = { data: clip.render(i - 1), width, height }
+  const check = (state, pts = times[i]) => endView(frame, { camera, pts }, times[i - 1], state, colors)
+  assert.equal(check(SOLVED), 'matched')
+  assert.equal(check(turn(SOLVED, 'U')), 'conflict')
+  assert.equal(check(SOLVED, times[i - 1]), 'unknown')
+  assert.equal(check(SOLVED, times[i] + 100), 'unknown')
+  frame.data.fill(100)
+  assert.equal(check(SOLVED), 'unknown')
+  assert.deepEqual(endEvidence({ solved: true }), { origin: 'unknown', view: 'unknown' })
+  const r = new Readings(clip)
+  r.add({ ...reading(''), endView: 'matched' }, true)
+  assert.equal(r.complete(), false)
+  r.noteEndView('conflict')
+  r.noteEndView('matched')
+  assert.deepEqual(endEvidence(r), { origin: 'assumed-solved', view: 'conflict' })
+  r.retryFrom(SOLVED)
+  assert.deepEqual(endEvidence(r), { origin: 'forward', view: 'unknown' })
+})
+
 test('a shaded side does not hide the resting cube, and a wrong scan is never located', () => {
   const generated = solveClip({
     seed: 602,
@@ -503,9 +538,14 @@ test('a clip that ends unsolved is checked back from where the forward search en
   const { settings } = opened[3].sent
   assert.equal(settings.backward, true)
   assert.equal(settings.finalState, ['R', 'U'].reduce(turn, SOLVED))
-  send(3, { trace: reading('R U') })
+  send(3, { trace: { ...reading('R U'), endView: 'matched' } })
   assert.deepEqual(named(results[0].log.events), ['R', 'U'])
   assert.equal(results[0].stats.decoder.solved, false)
+  const decoder = results[0].stats.decoder
+  assert.deepEqual(endEvidence(decoder), { origin: 'forward', view: 'matched' })
+  assert.equal(decoder.runs[1].origin, 'assumed-solved')
+  assert.equal(decoder.runs[1].view, 'not-located')
+  assert.equal(decoder.runs[2].origin, 'forward')
   assert.deepEqual(
     results[0].stats.decoder.runs.map((r) => [r.direction, r.status]),
     [

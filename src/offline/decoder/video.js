@@ -4,6 +4,9 @@ import { SOLVED } from '../../cube.js'
 import { decode, decodeRange } from '../media.js'
 import { Decoder } from './decoder.js'
 import { restingCamera } from './resting.js'
+import { MAX_INTERVAL_MS } from './recovery.js'
+import { measure, rest, sampler, symbols } from '../../tracking/evidence.js'
+import { classifier } from '../../vision/colors.js'
 import { trace } from './trace.js'
 
 const SIDE = 1280
@@ -16,6 +19,17 @@ const REST_MS = 2500
 // How far into the solve a cube missed at rest may still be located.
 const LATE_MS = 600
 const REPORT_MS = 1500
+
+// Hold out the last timed picture from camera acquisition for this check.
+// Reproject the post-roll pose without fitting it to the test picture.
+export function endView(frame, postRoll, pts, state, colors) {
+  if (!postRoll || pts >= postRoll.pts || postRoll.pts - pts > MAX_INTERVAL_MS) return 'unknown'
+  const faces = detect(frame.data, frame.width, frame.height)
+  const read = sampler({ ...frame, faces }, classifier(colors))
+  const { centers, seen, conflicts } = measure(postRoll.camera, read, symbols(state))(rest, true)
+  if (centers < 2 || seen < 13) return 'unknown'
+  return conflicts ? 'conflict' : 'matched'
+}
 
 function surface(maxSide) {
   const canvas = new OffscreenCanvas(1, 1)
@@ -48,6 +62,13 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
   let before = -Infinity
   let reported = performance.now()
   let frames = 0
+  let postRoll
+  let visible = 'unknown'
+  const reading = () => {
+    const result = trace(decoder.search, backward)
+    if (backward && result) result.endView = visible
+    return result
+  }
 
   const prepare = (frame, pts) => {
     const at = backward ? -pts : pts
@@ -66,19 +87,23 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
       view.faces = detect(view.data, view.width, view.height)
       const camera = restingCamera(view, origin, colors)
       if (!camera) return
+      if (backward && pts > endMs) postRoll = { camera, pts }
       const { width: w, height: h } = picture.large
       const k = w / view.width
       const { x, y, s, f } = camera
       decoder.learn(picture.large, { ...camera, x: x * k, y: y * k, s: s * k, f: f * k, w, h })
       return
     }
-    if (!decoder.search) decoder.begin(Math.max(first, at - 17))
+    if (!decoder.search) {
+      if (backward && picture.small) visible = endView(picture.small, postRoll, pts, origin, colors)
+      decoder.begin(Math.max(first, at - 17))
+    }
     decoder.step(picture.large, at)
     frames++
     if (performance.now() - reported < REPORT_MS) return
     reported = performance.now()
     const covered = Math.max(0, Math.min(1, (at - first) / (last - first)))
-    report({ covered, frames, trace: trace(decoder.search, backward) })
+    report({ covered, frames, trace: reading() })
   }
 
   if (backward) {
@@ -94,7 +119,7 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
     )
   if (!decoder.search) throw new Error('The resting cube was never located')
   const { learned } = decoder
-  return { trace: trace(decoder.search, backward), learned, frames, wallMs: performance.now() - began }
+  return { trace: reading(), learned, frames, wallMs: performance.now() - began }
 }
 
 /** Search one short span again, starting from what an earlier search knew. */

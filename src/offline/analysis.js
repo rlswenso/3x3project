@@ -6,7 +6,7 @@
 // This has the small part of the Worker interface that Solve uses.
 import { SOLVED } from '../cube.js'
 import { readLog } from './record.js'
-import { Readings } from './decoder/readings.js'
+import { endEvidence, Readings } from './decoder/readings.js'
 
 export const STAGES = [
   { states: 2500, width: 90, cameras: 48 },
@@ -33,6 +33,7 @@ export function merge(base, readings, searches, stopped = false, bridged = 0) {
   const confirmed = count(events, 'move')
   const solved = readings.finalState === SOLVED
   const decoder = { searches, bridged, confirmed, complete: verified, solved, stopped, join }
+  decoder.endEvidence = endEvidence(readings)
   const { deskView, suggestions: earlier, ...stats } = base.stats
   // The first reader can hold a few turns that the searches could not confirm.
   // Never replace a measured loss with a longer but unsupported first
@@ -146,6 +147,7 @@ export class Analysis {
       status: 'running',
     }
     this.runs.push(run)
+    if (backward && !span) run.origin = this.readings.endEvidence.origin
     const update = (data) => {
       if (this.closed || !this.workers.has(worker)) return
       run.lastReportMs = Math.round(performance.now() - this.began) - startMs
@@ -156,6 +158,15 @@ export class Analysis {
         run.covered = 1
         run.status = 'finished'
       } else run.covered = Math.min(1, Math.max(0, data.covered))
+      if (run.origin) {
+        if (run.status === 'no resting view') {
+          run.view = 'not-located'
+          this.readings.noteEndView(run.view)
+        } else if (!data.error) {
+          const view = data.trace?.endView
+          run.view = view === 'matched' || view === 'conflict' ? view : 'unknown'
+        }
+      }
       if (run.status !== 'running') run.wallMs = run.lastReportMs
       receive(data)
     }
@@ -212,7 +223,7 @@ export class Analysis {
     }
     if (pair.done[0] && !pair.reversed && this.ending === 'waiting' && pair.final) {
       this.ending = 'known'
-      this.readings.finalState = pair.final
+      this.readings.retryFrom(pair.final)
     }
     if (pair.done[0] && !pair.reversed && this.ending === 'known') {
       pair.done[1] = false

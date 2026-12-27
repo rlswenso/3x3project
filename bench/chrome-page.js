@@ -41,7 +41,7 @@ function analyze(job, progress) {
 
 async function run() {
   const { Analysis, STAGES, merge } = await import('/src/offline/analysis.js')
-  const { Readings } = await import('/src/offline/decoder/readings.js')
+  const { Readings, endEvidence } = await import('/src/offline/decoder/readings.js')
   const input = await (await fetch('/input')).json()
   const { options } = input
   const start = performance.now()
@@ -68,6 +68,7 @@ async function run() {
       analysisMs: wallMs,
       directions: stats.decoder?.runs ?? [],
       join: stats.decoder?.join ?? null,
+      endEvidence: endEvidence(stats.decoder),
       interruption: stats.decoder?.interruption ?? null,
       suggested: stats.suggestions?.flatMap((s) => s.moves).length ?? 0,
       log,
@@ -102,6 +103,7 @@ async function run() {
     firstGaps: first.stats.gaps,
     decoded: first.media.frames,
     directions,
+    endEvidence: endEvidence(stats.decoder),
     matches: readings.confirmed.map((t) => ({
       moves: t.moves.map((m) => m.move),
       forward: [relative(t.from), relative(t.to)],
