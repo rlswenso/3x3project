@@ -109,6 +109,6 @@ self.onmessage = async ({ data: { blob, options, settings } }) => {
         : await reconstructVideo(blob, options),
     )
   } catch (error) {
-    self.postMessage({ error: error.message || 'Could not analyze the video.' })
+    self.postMessage({ error: error.message || 'Could not analyze the video.', lookback: error.lookback })
   }
 }

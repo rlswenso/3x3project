@@ -119,6 +119,7 @@ export class Analysis {
       this.stage = -1
       this.searches = 0
       this.runs = []
+      this.reverseCandidates = new Set()
       this.bridged = 0
       this.ending = 'solved'
       this.timer = setTimeout(() => this.settle(true), limitMs(options))
@@ -177,6 +178,20 @@ export class Analysis {
         run.status = 'finished'
       } else run.covered = Math.min(1, Math.max(0, data.covered))
       if (run.origin) {
+        // Only aggregate counts and a media timestamp leave the worker.
+        if (data.lookback) {
+          const { reads, outcome, observedMs } = data.lookback
+          if (Number.isSafeInteger(reads) && reads > 0) {
+            if (outcome === 'missed') run.lookback = { attempts: 1, reads, outcome }
+            if (
+              outcome === 'found' &&
+              Number.isFinite(observedMs) &&
+              observedMs >= this.base.options.startMs &&
+              observedMs < this.base.options.endMs
+            )
+              run.lookback = { attempts: 1, reads, outcome, observedMs }
+          }
+        }
         if (run.status === 'no resting view') {
           run.view = 'not-located'
           this.readings.noteEndView(run.view)
@@ -228,7 +243,12 @@ export class Analysis {
       this.onmessage({ data: { progress, stage: this.stage ? 'deeper' : 'search' } })
     })
     const settings = { ...pair.settings, backward }
-    if (backward) settings.finalState = this.readings.finalState
+    if (backward) {
+      const candidate = this.readings.finalState
+      settings.finalState = candidate
+      settings.allowLookback = !this.reverseCandidates.has(candidate)
+      this.reverseCandidates.add(candidate)
+    }
     worker.postMessage({ blob: this.blob, options: this.base.options, settings })
   }
 

@@ -3,19 +3,44 @@ import { solveClip } from '../tests/fixtures/solve-clip.js'
 import { cases } from './cases.mjs'
 
 export function chromeCase(id) {
-  const named = /^(warmup|visible|covered|late)-(30|60)$/.exec(id)
+  const named = /^(warmup|visible|covered|late|desk|lookback|lookback-grip)-(30|60)$/.exec(id)
   if (!named && (!/^\d+$/.test(id) || !cases[id]))
-    throw Error('Expected 0–23 or warmup, visible, covered or late with -30 or -60')
+    throw Error(
+      'Expected 0–23 or warmup, visible, covered, late, desk, lookback or lookback-grip with -30 or -60',
+    )
   const warmup = named?.[1] === 'warmup'
   const late = named?.[1] === 'late'
-  const finalHold = late ? 'visible' : warmup ? undefined : named?.[1]
+  const desk = ['desk', 'lookback'].includes(named?.[1])
+  const retry = named?.[1]?.startsWith('lookback')
+  const finalHold = late || desk || retry ? 'visible' : warmup ? undefined : named?.[1]
   const moves = late ? 'U2 R2 F' : 'U2 R2'
   const clip = solveClip(
     named
-      ? { ...cases[0], moves, fps: Number(named[2]), finalHold, beforeLastMs: late ? 1000 : 0 }
+      ? {
+          ...cases[0],
+          moves,
+          fps: Number(named[2]),
+          finalHold,
+          deskHold: desk,
+          beforeLastMs: late ? 1000 : 0,
+        }
       : cases[id],
   )
   const { initialState, colors, endMs, width, height, fps, times } = clip
+  // Obscure the end and the entire post-roll, beyond the 600 ms
+  // acquisition window. Keep the cut and the answer key in Node.
+  if (retry) {
+    const render = clip.render
+    const from = endMs - 800
+    clip.covers = [{ from, to: Math.round(endMs) }]
+    clip.transitionMs = 0
+    clip.render = (i) => {
+      const data = render(i)
+      if (times[i] >= from)
+        for (let j = 0; j < data.length; j += 4) data[j] = data[j + 1] = data[j + 2] = 96
+      return data
+    }
+  }
   const startMs = -times[0]
   const input = {
     useCoordinator: !!named,

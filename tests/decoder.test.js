@@ -527,16 +527,42 @@ test('disagreement runs the deeper searches, then keeps what was confirmed', () 
   assert.equal(results[0].stats.gaps, 1)
 })
 
+test('a repeated reverse candidate gets one lookback and reports only aggregate evidence', () => {
+  const options = clip('R')
+  const { opened, results, send } = race(options)
+  send(0, gapped(options))
+  assert.equal(opened[2].sent.settings.allowLookback, true)
+  send(1, { trace: reading('R') })
+  const info = { attempts: 1, reads: 9, outcome: 'found', observedMs: 2010 }
+  send(2, {
+    trace: { ...reading('R'), blind: [{ from: 2010, to: 3000 }] },
+    lookback: { ...info, pixels: 'private' },
+  })
+  for (let i = 3; i < opened.length; i++) {
+    const { settings } = opened[i].sent
+    if (settings.backward) assert.equal(settings.allowLookback, false)
+    send(i, { error: 'Lost' })
+  }
+  const { stats, log } = results[0]
+  assert.deepEqual(stats.decoder.runs[1].lookback, info)
+  assert.equal(replay(log).verified, false)
+  assert.equal(stats.gaps, 1)
+})
+
 test('a clip that ends unsolved is checked back from where the forward search ended', () => {
   const options = { ...clip('R'), initialState: SOLVED }
   const { opened, results, send } = race(options)
   send(0, gapped(options))
-  send(2, { error: 'The resting cube was never located' })
+  send(2, {
+    error: 'The resting cube was never located',
+    lookback: { attempts: 1, reads: 31, outcome: 'missed' },
+  })
   assert.equal(opened.length, 3)
   send(1, { trace: reading('R U') })
   assert.equal(opened.length, 4)
   const { settings } = opened[3].sent
   assert.equal(settings.backward, true)
+  assert.equal(settings.allowLookback, true)
   assert.equal(settings.finalState, ['R', 'U'].reduce(turn, SOLVED))
   send(3, { trace: { ...reading('R U'), endView: 'matched' } })
   assert.deepEqual(named(results[0].log.events), ['R', 'U'])
@@ -545,6 +571,7 @@ test('a clip that ends unsolved is checked back from where the forward search en
   assert.deepEqual(endEvidence(decoder), { origin: 'forward', view: 'matched' })
   assert.equal(decoder.runs[1].origin, 'assumed-solved')
   assert.equal(decoder.runs[1].view, 'not-located')
+  assert.deepEqual(decoder.runs[1].lookback, { attempts: 1, reads: 31, outcome: 'missed' })
   assert.equal(decoder.runs[2].origin, 'forward')
   assert.deepEqual(
     results[0].stats.decoder.runs.map((r) => [r.direction, r.status]),

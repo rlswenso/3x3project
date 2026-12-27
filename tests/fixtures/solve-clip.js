@@ -212,12 +212,15 @@ export function solveClip(options = {}) {
   // extra random draws in the covered member of the pair.
   const { finalHold } = options
   if (finalHold != null && !['visible', 'covered'].includes(finalHold)) throw Error('Invalid final hold')
-  const down = t + (finalHold ? 1800 : 140)
+  // A desk control moves the same pause after set-down. The clock,
+  // motion prefix and random draws stay matched across the two endings.
+  const deskHold = options.deskHold && finalHold === 'visible' ? 1660 : 0
+  const down = t + (finalHold ? 1800 : 140) - deskHold
   if (finalHold === 'covered') {
     // 300 ms clear on each side, two 260 ms slides and 680 ms fully hidden.
     covers.push({ first: steps.length, next: steps.length, from: t + 300, to: down - 300 })
   }
-  const endMs = down + 360
+  const endMs = down + deskHold + 360
   const moves = truth.map((x) => x.move)
   // Reverse strip cycles from the solved cube give a start that this exact
   // script solves. The recognizer never receives either fact.

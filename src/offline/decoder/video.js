@@ -3,6 +3,7 @@ import { detect } from '../../vision/detect.js'
 import { SOLVED } from '../../cube.js'
 import { decode, decodeRange } from '../media.js'
 import { Decoder } from './decoder.js'
+import { LATE_MS, ReverseLookback } from './lookback.js'
 import { restingCamera } from './resting.js'
 import { MAX_INTERVAL_MS, terminalRuns } from './recovery.js'
 import { measure, rest, sampler, symbols } from '../../tracking/evidence.js'
@@ -16,8 +17,6 @@ const SPACING_MS = 7
 const AFTER_MS = 300
 // The cube rests uncovered for a moment after the hands leave it.
 const REST_MS = 2500
-// How far into the solve a cube missed at rest may still be located.
-const LATE_MS = 600
 const REPORT_MS = 1500
 
 // Hold out the last timed picture from camera acquisition for this check.
@@ -53,7 +52,7 @@ function surface(maxSide) {
 export async function decodeSolve(blob, options, settings, crop, report = () => {}) {
   const began = performance.now()
   const { initialState, colors, startMs, endMs } = options
-  const { backward = false, finalState = SOLVED, ...rest } = settings
+  const { backward = false, finalState = SOLVED, allowLookback = true, ...rest } = settings
   const origin = backward ? finalState : initialState
   const decoder = new Decoder({ initialState: origin, colors, options: rest })
   const large = surface(SIDE)
@@ -62,11 +61,17 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
   let before = -Infinity
   let reported = performance.now()
   let frames = 0
+  const retry = backward && allowLookback ? new ReverseLookback(options) : null
+  const missing = () =>
+    Object.assign(new Error('The resting cube was never located'), { lookback: retry?.summary })
   let postRoll
   let visible = 'unknown'
   const reading = () => {
     const result = trace(decoder.search, backward)
-    if (backward && result) result.endView = visible
+    if (backward && result) {
+      result.endView = visible
+      retry?.mark(result)
+    }
     return result
   }
 
@@ -82,10 +87,14 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
     if (at > last + AFTER_MS || at - before < SPACING_MS) return
     before = at
     if (at < first || !decoder.camera) {
-      const view = picture.small
-      if (!view) throw new Error('The resting cube was never located')
+      // Use the existing large view only on fallback. The ordinary path
+      // still prepares exactly the same pictures and stops at the same PTS.
+      const earlier = !picture.small
+      if (earlier && !retry?.accepts(pts)) throw missing()
+      const view = picture.small ?? picture.large
       view.faces = detect(view.data, view.width, view.height)
       const camera = restingCamera(view, origin, colors)
+      if (earlier && !retry.observe(pts, camera)) return
       if (!camera) return
       if (backward && pts > endMs) postRoll = { camera, pts }
       const { width: w, height: h } = picture.large
@@ -96,14 +105,14 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
     }
     if (!decoder.search) {
       if (backward && picture.small) visible = endView(picture.small, postRoll, pts, origin, colors)
-      decoder.begin(Math.max(first, at - 17))
+      decoder.begin(retry?.observedMs != null ? -retry.observedMs : Math.max(first, at - 17))
     }
     decoder.step(picture.large, at)
     frames++
     if (performance.now() - reported < REPORT_MS) return
     reported = performance.now()
     const covered = Math.max(0, Math.min(1, (at - first) / (last - first)))
-    report({ covered, frames, trace: reading() })
+    report({ covered, frames, trace: reading(), lookback: retry?.summary })
   }
 
   if (backward) {
@@ -117,12 +126,12 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
       },
       startMs,
     )
-  if (!decoder.search) throw new Error('The resting cube was never located')
+  if (!decoder.search) throw missing()
   const { learned } = decoder
   const result = reading()
   const loss = result.blind.findLast((b) => b.from < endMs && b.to > startMs)
   if (loss) result.terminal = terminalRuns(decoder.search.frames, backward, loss.to, endMs)
-  return { trace: result, learned, frames, wallMs: performance.now() - began }
+  return { trace: result, learned, frames, lookback: retry?.summary, wallMs: performance.now() - began }
 }
 
 /** Search one short span again, starting from what an earlier search knew. */
