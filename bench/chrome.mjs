@@ -13,6 +13,10 @@ import { score, scoreEnding } from './score.mjs'
 
 const id = process.argv[2]
 const { clip, input, warmup, finalHold } = chromeCase(id)
+if (process.argv[3] !== undefined) {
+  assert.equal(process.argv[3], '--profile')
+  input.options.profileSearch = true
+}
 const { times, endMs } = clip
 assert.ok(times.length <= 450)
 const root = new URL('../', import.meta.url)

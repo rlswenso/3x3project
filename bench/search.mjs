@@ -1,6 +1,7 @@
 // Only the generated pixels, clock, scan and search settings cross this boundary.
 import { SOLVED } from '../src/cube.js'
 import { detect } from '../src/vision/detect.js'
+import { searchProfile } from '../src/offline/decoder/profile.js'
 import { Decoder } from '../src/offline/decoder/decoder.js'
 import { restingCamera } from '../src/offline/decoder/resting.js'
 import { trace } from '../src/offline/decoder/trace.js'
@@ -36,6 +37,8 @@ function direction({ frames, initialState, colors, endMs }, options, backward, c
   const samples = []
   let heldFrames = 0
   let expandAt, scoreAt, scoreEnd, candidates, cameras
+  const totals = detailed || options.profileSearch === true ? searchProfile() : null
+  if (totals) search.measurePhase = totals
   if (detailed) {
     search.profile = (phase, count, views) => {
       if (phase === 'expand') expandAt = now()
@@ -110,6 +113,7 @@ function direction({ frames, initialState, colors, endMs }, options, backward, c
       views: decoder.views,
       frames: solve.length,
       heldFrames,
+      ...(totals ? { profile: totals.snapshot(solve.length) } : {}),
       restMs: ms(start - began),
       searchMs: ms(end - start),
       fitMs: ms(fitMs),

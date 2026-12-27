@@ -268,9 +268,11 @@ export class Search {
 
   /** Advance to one picture. The view holds its color cells and table. */
   step(view, atMs, extra = []) {
+    this.measurePhase?.('fit')
     const dt = Math.max(1, atMs - this.at)
     this.top = Math.max(...this.rows.map((r) => r.best))
     const cameras = this.fit(view, dt, extra)
+    this.measurePhase?.('prepare')
     // A cover allows more motion, but doesn't add evidence to the first
     // frame back. Weight it from the last picture, including held ones.
     // Motion still uses the full time since the last search step.
@@ -296,6 +298,7 @@ export class Search {
     cameras.forEach((c, k) => this.evidence[k].measure(c.camera, view))
 
     this.profile?.('expand')
+    this.measurePhase?.('expand')
     const next = new Map()
     const { start, slice, repeat, undo, stall, width, states } = this.options
     const push = (id, slot, value, node, camera) => {
@@ -351,6 +354,7 @@ export class Search {
 
     // Add this picture's evidence, choosing the best camera per hypothesis.
     this.profile?.('score', next.size, cameras.length)
+    this.measurePhase?.('score', next.size, cameras.length)
     const relaxSlice = this.options.glideTravel ?? this.options.glide
     let top = -Infinity
     const rows = [...next.values()]
@@ -379,6 +383,7 @@ export class Search {
       if (row.best > top) top = row.best
     }
     this.profile?.('prune')
+    this.measurePhase?.('prune')
     this.pool.give(this.rows)
     rows.sort((a, b) => b.best - a.best)
     let keep = rows.findIndex((r) => r.best < top - width)
@@ -393,6 +398,7 @@ export class Search {
     const { camera } = this.frames.at(-1).leaders[0]
     if (this.frames.length % this.options.prune === 0) this.prune()
     this.size *= (cameras[camera].camera.s / this.size) ** Math.min(0.1, dt / this.options.follow)
+    this.measurePhase?.('done', this.rows.length)
   }
 
   // A turn finishing at the same moment from the same history is one event.

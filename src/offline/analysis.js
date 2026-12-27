@@ -5,6 +5,7 @@
 // directions read may fill the log. The rest stay gaps.
 // This has the small part of the Worker interface that Solve uses.
 import { SOLVED } from '../cube.js'
+import { readProfile } from './decoder/profile.js'
 import { readLog } from './record.js'
 import { endEvidence, Readings } from './decoder/readings.js'
 
@@ -171,6 +172,10 @@ export class Analysis {
       if (this.closed || !this.workers.has(worker)) return
       run.lastReportMs = Math.round(performance.now() - this.began) - startMs
       if (Number.isSafeInteger(data.frames) && data.frames >= 0) run.frames = data.frames
+      if (this.base.options.profileSearch === true && data.profile) {
+        const snapshot = readProfile(data.profile, run.profile)
+        if (snapshot && snapshot.steps + snapshot.held === run.frames) run.profile = snapshot
+      }
       if (data.error)
         run.status = data.error === 'The resting cube was never located' ? 'no resting view' : 'failed'
       else if (data.covered == null) {

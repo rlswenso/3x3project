@@ -584,8 +584,76 @@ test('a clip that ends unsolved is checked back from where the forward search en
   assert.ok(replay(results[0].log).verified)
 })
 
+function profileFor(steps) {
+  return {
+    steps,
+    held: 0,
+    candidates: steps * 4,
+    retained: steps * 2,
+    cameras: steps * 3,
+    comparisons: steps * 12,
+    fitMs: steps,
+    prepareMs: steps,
+    expandMs: steps,
+    scoreMs: steps,
+    pruneMs: steps,
+    mediaWaitMs: steps,
+  }
+}
+
+test('worker profiles stay optional, cumulative and separate across retries and interruptions', () => {
+  for (const profileSearch of [false, true]) {
+    const options = clip('R U', { profileSearch })
+    const { opened, results, send, analysis } = race(options)
+    send(0, gapped(options))
+    send(1, {
+      covered: 0.2,
+      frames: 4,
+      profile: { ...profileFor(4), pixels: 'private' },
+      trace: reading('R'),
+    })
+    send(1, { error: 'Lost' })
+    send(2, { trace: reading('R U'), frames: 8, profile: profileFor(8) })
+    assert.equal(opened.length, 5)
+    send(3, { covered: 0.5, frames: 5, profile: profileFor(5), trace: reading('R') })
+    send(3, {
+      covered: 0.6,
+      frames: 6,
+      profile: { ...profileFor(6), scoreMs: Infinity },
+      trace: reading('R'),
+    })
+    analysis.settle(true)
+    const { runs } = results[0].stats.decoder
+    assert.deepEqual(
+      runs.map((r) => r.status),
+      ['failed', 'finished', 'timeout', 'timeout'],
+    )
+    assert.deepEqual(
+      runs.map((r) => r.profile),
+      profileSearch ? [profileFor(4), profileFor(8), profileFor(5), undefined] : Array(4).fill(undefined),
+    )
+  }
+})
+
+test('worker totals survive immediate agreement without changing the replay log', () => {
+  const run = (profileSearch) => {
+    const options = clip('R U', { profileSearch })
+    const { results, send } = race(options)
+    send(0, gapped(options))
+    for (const i of [1, 2]) send(i, { trace: reading('R U'), frames: i, profile: profileFor(i) })
+    const { log, stats } = results[0]
+    assert.deepEqual(
+      stats.decoder.runs.map((r) => r.profile),
+      profileSearch ? [profileFor(1), profileFor(2)] : [undefined, undefined],
+    )
+    return log
+  }
+  assert.deepEqual(run(true), run(false))
+})
+
 test('only the disputed span is searched again before the broader searches', () => {
   const { options } = split()
+  options.profileSearch = true
   const { opened, results, send } = race(options)
   send(0, gapped(options))
   const { learned, ...forward } = rested(reading("R U F' R D2 B"))
@@ -600,10 +668,14 @@ test('only the disputed span is searched again before the broader searches', () 
       [true, 'cube'],
     ],
   )
-  send(3, { covered: 0.5 })
+  send(3, { covered: 0.5, frames: 3, profile: profileFor(3) })
   const inside = reading("F' L D2", { at: 500 })
   send(3, { trace: inside })
-  send(4, { trace: inside })
+  send(4, { trace: inside, frames: 7, profile: profileFor(7) })
+  assert.deepEqual(
+    results[0].stats.decoder.runs.map((r) => r.profile),
+    [undefined, undefined, profileFor(3), profileFor(7)],
+  )
   assert.equal(opened.length, 5)
   assert.ok(replay(results[0].log).verified)
   assert.equal(results[0].stats.decoder.bridged, 1)

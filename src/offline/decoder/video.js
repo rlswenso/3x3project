@@ -8,6 +8,7 @@ import { restingCamera } from './resting.js'
 import { MAX_INTERVAL_MS, terminalRuns } from './recovery.js'
 import { measure, rest, sampler, symbols } from '../../tracking/evidence.js'
 import { classifier } from '../../vision/colors.js'
+import { searchProfile } from './profile.js'
 import { trace } from './trace.js'
 
 const SIDE = 1280
@@ -51,6 +52,8 @@ function surface(maxSide) {
 // negative times so that its own clock still increases.
 export async function decodeSolve(blob, options, settings, crop, report = () => {}) {
   const began = performance.now()
+  const profile = options.profileSearch === true ? searchProfile() : null
+  const media = (fn) => (profile ? profile.media(fn) : fn)
   const { initialState, colors, startMs, endMs } = options
   const { backward = false, finalState = SOLVED, allowLookback = true, ...rest } = settings
   const origin = backward ? finalState : initialState
@@ -106,24 +109,31 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
     if (!decoder.search) {
       if (backward && picture.small) visible = endView(picture.small, postRoll, pts, origin, colors)
       decoder.begin(retry?.observedMs != null ? -retry.observedMs : Math.max(first, at - 17))
+      if (profile) decoder.search.measurePhase = profile
     }
     decoder.step(picture.large, at)
     frames++
     if (performance.now() - reported < REPORT_MS) return
     reported = performance.now()
     const covered = Math.max(0, Math.min(1, (at - first) / (last - first)))
-    report({ covered, frames, trace: reading(), lookback: retry?.summary })
+    report({
+      covered,
+      frames,
+      profile: profile?.snapshot(frames),
+      trace: reading(),
+      lookback: retry?.summary,
+    })
   }
 
   if (backward) {
     const range = { fromMs: Math.max(0, startMs - AFTER_MS), toMs: endMs + REST_MS }
-    await decodeRange(blob, range, prepare, use)
+    await decodeRange(blob, range, media(prepare), media(use))
   } else
     await decode(
       blob,
-      (frame, pts) => {
+      media((frame, pts) => {
         if (pts <= endMs + AFTER_MS && pts - before >= SPACING_MS) use(prepare(frame, pts), pts)
-      },
+      }),
       startMs,
     )
   if (!decoder.search) throw missing()
@@ -131,25 +141,35 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
   const result = reading()
   const loss = result.blind.findLast((b) => b.from < endMs && b.to > startMs)
   if (loss) result.terminal = terminalRuns(decoder.search.frames, backward, loss.to, endMs)
-  return { trace: result, learned, frames, lookback: retry?.summary, wallMs: performance.now() - began }
+  return {
+    trace: result,
+    learned,
+    frames,
+    profile: profile?.snapshot(frames),
+    lookback: retry?.summary,
+    wallMs: performance.now() - began,
+  }
 }
 
 /** Search one short span again, starting from what an earlier search knew. */
 export async function decodeSpan(blob, options, settings, crop, report = () => {}) {
   const began = performance.now()
+  const profile = options.profileSearch === true ? searchProfile() : null
+  const media = (fn) => (profile ? profile.media(fn) : fn)
   const { backward = false, span, ...rest } = settings
   const { state, camera, learned, fromMs, toMs } = span
   const decoder = new Decoder({ initialState: state, colors: options.colors, options: rest })
   const large = surface(SIDE)
   let before = backward ? -camera.atMs : camera.atMs
   decoder.resume(learned, camera.camera, before)
+  if (profile) decoder.search.measurePhase = profile
   let reported = began
   let frames = 0
   await decodeRange(
     blob,
     { fromMs, toMs, backward },
-    (frame, pts) => large(frame, crop?.(pts, frame)),
-    (picture, pts) => {
+    media((frame, pts) => large(frame, crop?.(pts, frame))),
+    media((picture, pts) => {
       const at = backward ? -pts : pts
       if (at - before < SPACING_MS) return
       before = at
@@ -158,8 +178,13 @@ export async function decodeSpan(blob, options, settings, crop, report = () => {
       if (performance.now() - reported < REPORT_MS) return
       reported = performance.now()
       const done = (pts - fromMs) / (toMs - fromMs)
-      report({ covered: backward ? 1 - done : done, frames })
-    },
+      report({ covered: backward ? 1 - done : done, frames, profile: profile?.snapshot(frames) })
+    }),
   )
-  return { trace: trace(decoder.search, backward), frames, wallMs: performance.now() - began }
+  return {
+    trace: trace(decoder.search, backward),
+    frames,
+    profile: profile?.snapshot(frames),
+    wallMs: performance.now() - began,
+  }
 }

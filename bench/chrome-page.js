@@ -89,7 +89,7 @@ async function run() {
     const { trace, frames, wallMs } = result
     readings.add(trace, backward)
     readings.finish(trace, backward)
-    directions.push({ backward, frames, reports, wallMs, blind: trace.blind })
+    directions.push({ backward, frames, reports, wallMs, blind: trace.blind, profile: result.profile })
   }
   const { log, stats } = merge({ ...first, options }, readings, directions.length)
   const relative = (ms) => Math.round(ms - options.startMs)
