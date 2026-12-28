@@ -1,5 +1,5 @@
 // Find the resting cube that a search starts from.
-import { acquire } from '../../tracking/acquire.js'
+import { acquire, doubt, tell } from '../../tracking/acquire.js'
 import { measure, rest, sampler, symbols } from '../../tracking/evidence.js'
 import { locate, surfaceFacing } from '../../tracking/pose.js'
 import { detect } from '../../vision/detect.js'
@@ -12,16 +12,34 @@ import { normals } from '../../geometry.js'
  * with one shaded side or a few unread stickers, but never one that contradicts
  * the known state. Any single turn would change one of the sides still read.
  * This only says where the cube rests. It cannot confirm a turn.
+ *
+ * Pass a `note` object to learn why, for example `{ atMs, backward }`. It gets
+ * `tried`, each check in order, and `reason`, which is `fit` when any of them
+ * located the cube. See docs/resting-diagnostics.md. The answer never changes.
  */
-export function restingCamera(frame, state, colors) {
-  const found = acquire(frame, state, colors)?.camera
-  if (found) return found
+export function restingCamera(frame, state, colors, note) {
+  const camera =
+    acquire(frame, state, colors, null, note)?.camera ?? shadedCamera(frame, state, colors, note)
+  if (note) {
+    // A contradiction must not hide behind a later check that lacked evidence.
+    const conflict = !camera && note.tried.find((t) => t.reason === 'conflict')
+    note.reason = (conflict || note.tried.at(-1)).reason
+  }
+  return camera
+}
+
+function shadedCamera(frame, state, colors, note) {
   const classify = classifier(colors)
   const camera = locate(frame.faces, classify, frame.width, frame.height)
-  if (camera?.count !== 2 || !(camera.error < 0.06)) return null
+  if (camera?.count !== 2) return null
+  if (!(camera.error < 0.06)) return tell(note, 'shaded', 'bad-geometry')
   const sides = normals.filter((n) => surfaceFacing(camera, n) >= 0.14).length
-  const { centers, conflicts, seen } = measure(camera, sampler(frame, classify), symbols(state))(rest, true)
-  return centers >= 2 && !conflicts && seen >= Math.min(18, 9 * sides - 5) ? camera : null
+  const match = measure(camera, sampler(frame, classify), symbols(state))(rest, true)
+  const { centers, conflicts, seen } = match
+  const needed = Math.min(18, 9 * sides - 5)
+  const fits = centers >= 2 && !conflicts && seen >= needed
+  tell(note, 'shaded', fits ? 'fit' : doubt(match, needed))
+  return fits ? camera : null
 }
 
 // A cover can leave a blank patch where the cube used to be. Look for
