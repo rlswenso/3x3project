@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { reference } from '../operator/scan.mjs'
 import { score } from '../bench/score.mjs'
-import { SOLVED, turn } from '../src/cube.js'
+import { FACES, SOLVED, turn } from '../src/cube.js'
 import { merge } from '../src/offline/analysis.js'
 import { Decoder } from '../src/offline/decoder/decoder.js'
 import { Readings, turnsOf } from '../src/offline/decoder/readings.js'
@@ -170,6 +170,103 @@ test('a recovery needs two timely matching observations of the state after the l
   assert.equal(recovery.atMs, 720)
   assert.equal(recovery.state, state)
   assert.equal(replay(log).verified, false)
+})
+
+// A turn, a cover, then turns without any rest in between.
+function resumed(later, { forward = {}, reverse = {}, guess = [], blind = [gap] } = {}) {
+  const first = { face: 1, prime: 0, from: 80, to: 190 }
+  const names = ['R', ...later.map(({ face, prime }) => FACES[face] + (prime ? "'" : ''))]
+  const initialState = names
+    .map((name) => (name.endsWith("'") ? name[0] : name + "'"))
+    .reduceRight(turn, SOLVED)
+  const r = new Readings({ ...options, initialState, endMs: 1600 })
+  const [next, ...rest] = later
+  const seen = { checks: [], blind }
+  r.add(reading({ ...seen, steps: [first, ...guess, { ...next, ...forward }, ...rest] }), false)
+  r.add(reading({ ...seen, steps: [first, { ...next, ...reverse }, ...rest] }), true)
+  return { r, initialState, log: readLog({ ...r.events(options), initialState }) }
+}
+const later = [
+  { face: 2, prime: 0, from: 740, to: 850 },
+  { face: 0, prime: 0, from: 900, to: 1010 },
+  { face: 1, prime: 1, from: 1060, to: 1170 },
+]
+
+test('three agreed turns after a cover resume the log without a rest', () => {
+  const { r, initialState, log } = resumed(later, { reverse: { from: 730, to: 840 } })
+  assert.deepEqual(
+    log.events.slice(1).map((e) => [e.type, e.move ?? e.verified, e.atMs]),
+    [
+      ['move', 'R', 190],
+      ['gap', undefined, 190],
+      ['recovery', undefined, 730],
+      ['move', 'F', 845],
+      ['move', 'U', 1010],
+      ['move', "R'", 1170],
+      ['finish', false, 1600],
+    ],
+  )
+  const recovery = log.events.find((e) => e.type === 'recovery')
+  assert.equal(recovery.state, turn(initialState, 'R'))
+  assert.equal(replay(log).state, SOLVED)
+  assert.equal(r.complete(), false)
+})
+
+test('weaker agreement after a cover leaves one open gap', () => {
+  const guess = [{ face: 3, prime: 0, from: 300, to: 500 }]
+  for (const [name, turns, change] of [
+    ['only two turns', later.slice(0, 2)],
+    ['forward starts before the cover ends', later, { forward: { from: gap.to - 10 } }],
+    ['reverse starts before the cover ends', later, { reverse: { from: gap.to - 10 } }],
+    ['the searches hold different states', later, { guess }],
+    ['the starts differ too much', later, { reverse: { from: 740 - 81 } }],
+    ['the ends differ too much', later, { reverse: { to: 850 + 81 } }],
+  ]) {
+    const { log } = resumed(turns, change)
+    assert.deepEqual(moves(log), ['R'], name)
+    assert.deepEqual(
+      log.events.slice(2).map((e) => e.type),
+      ['gap', 'finish'],
+      name,
+    )
+  }
+})
+
+test('a step on the first frames back cannot start the resumed turns', () => {
+  const edge = { face: 5, prime: 0, from: gap.to, to: gap.to + 33 }
+  const { initialState, log } = resumed([edge, ...later])
+  assert.deepEqual(moves(log), ['R', 'F', 'U', "R'"])
+  assert.equal(log.events.find((e) => e.type === 'recovery').state, ['R', 'B'].reduce(turn, initialState))
+  assert.deepEqual(moves(resumed([edge, ...later.slice(0, 2)]).log), ['R'])
+})
+
+test('agreed turns on either side of a second cover do not add up', () => {
+  const { r, initialState } = resumed(later)
+  r.observe({ blind: [{ from: 1015, to: 1055 }] }, false)
+  assert.deepEqual(moves({ events: r.events({ ...options, initialState }).events }), ['R'])
+})
+
+test('agreed turns resume nothing when the cube was never covered', () => {
+  // The searches place D too far apart to confirm it.
+  const down = { face: 3, prime: 0, from: 200, to: 260 }
+  const { log } = resumed([down, ...later.map((t) => ({ ...t, from: t.from + 400, to: t.to + 400 }))], {
+    reverse: { from: 1000, to: 1100 },
+    blind: [],
+  })
+  assert.deepEqual(moves(log), ['R'])
+  assert.equal(replay(log).gap, true)
+})
+
+test('the edge of the next cover is not logged as a turn after a resume', () => {
+  for (const [to, expected] of [
+    [1330, ['R', 'F', 'U', "R'"]],
+    [1280, ['R', 'F', 'U', "R'", 'B']],
+  ]) {
+    const last = { face: 5, prime: 0, from: to - 33, to }
+    const { log } = resumed([...later, last], { blind: [gap, { from: 1364, to: 1500 }] })
+    assert.deepEqual(moves(log), expected)
+    assert.equal(log.events.at(-2).type, 'gap')
+  }
 })
 
 test('a late report of a cover vetoes cached turns, including after another clear pass', () => {

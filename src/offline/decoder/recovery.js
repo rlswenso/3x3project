@@ -196,15 +196,16 @@ export function terminalRecovery(readings, lastMs) {
   return best
 }
 
+/** Whether both directions timed a turn alike. */
+export const timedAlike = (one) =>
+  Math.abs(one.from - one.reverseFrom) <= MAX_INTERVAL_MS &&
+  Math.abs(one.to - one.reverseTo) <= MAX_INTERVAL_MS
+
 // Require overlapping evidence *after* the loss and just before the new
 // turn. A pre-cover view of the same state cannot justify a recovery.
 export function recoveryTime(checks, one, after) {
   const start = Math.min(one.from, one.reverseFrom)
-  if (
-    Math.abs(one.from - one.reverseFrom) > MAX_INTERVAL_MS ||
-    Math.abs(one.to - one.reverseTo) > MAX_INTERVAL_MS
-  )
-    return null
+  if (!timedAlike(one)) return null
   let best = null
   for (const a of checks[0].get(one.before) ?? []) {
     if (a.to < start - MAX_INTERVAL_MS || a.from > start) continue

@@ -7,13 +7,22 @@
 import { FACES, SOLVED, turn } from '../../cube.js'
 import { rotationBetween } from '../../tracking/pose.js'
 import { disputed, rejoin } from './bridge.js'
-import { CLEAR_MS, MAX_INTERVAL_MS, conflictingRest, recoveryTime, terminalRecovery } from './recovery.js'
+import {
+  CLEAR_MS,
+  MAX_INTERVAL_MS,
+  conflictingRest,
+  recoveryTime,
+  terminalRecovery,
+  timedAlike,
+} from './recovery.js'
 import { layers, moves, runs } from './turns.js'
 
 // Successive turns may overlap a little because their boundaries are blurred.
 const SLACK_MS = 150
 // The same turn can look earlier or later while a hand hides its layer.
 export const MATCH_MS = 600
+// Turns in a row that both searches must agree on to resume without a rest.
+const RESUME_TURNS = 3
 
 const follow = (state, face, prime) =>
   layers(face, prime).reduce((s, l) => turn(s, FACES[l.face] + (l.q === 3 ? "'" : '')), state)
@@ -136,6 +145,8 @@ export class Readings {
     if (hidden(this.losses, Math.min(one.from, one.reverseFrom), Math.max(one.to, one.reverseTo)))
       return false
     if (!this.losses.some((b) => b.to <= one.from)) return true
+    // The edge of the next cover can look like the start of a turn.
+    if (hidden(this.losses, one.from, Math.max(one.to, one.reverseTo) + MAX_INTERVAL_MS)) return false
     return one.moves.every(({ to }, i) => Math.abs(to - one.reverseTimes[i]) <= MAX_INTERVAL_MS)
   }
 
@@ -317,6 +328,23 @@ export class Readings {
     return this.joinReason(last, one) === 'joined'
   }
 
+  // Turning can go on right after a cover, so no rest shows the state. Both
+  // searches holding the same states through several turns in a row shows it
+  // too. The cover stays a gap, and the log resumes where the first turn starts.
+  agreedStart(list, i) {
+    let last = list[i]
+    const start = Math.min(last.from, last.reverseFrom)
+    if (!timedAlike(last) || !this.losses.some((b) => b.to <= start)) return null
+    // A step on the first frames back can be a guess that explains the cover.
+    if (hidden(this.losses, start - MAX_INTERVAL_MS, start)) return null
+    for (let n = 1; n < RESUME_TURNS; n++) {
+      const next = list.find((one, j) => j > i && last.to <= one.from + SLACK_MS && this.joined(last, one))
+      if (!next) return null
+      last = next
+    }
+    return start
+  }
+
   /** The longest consistent run of confirmed turns, in order. */
   chain() {
     const list = this.confirmed
@@ -325,7 +353,7 @@ export class Readings {
     let best = null
     for (const [i, one] of list.entries()) {
       const after = Math.max(this.startMs, ...this.losses.filter((b) => b.to <= one.from).map((b) => b.to))
-      one.recovery = recoveryTime(this.checks, one, after)
+      one.recovery = recoveryTime(this.checks, one, after) ?? this.agreedStart(list, i)
       one.score = this.joined(null, one) ? 0.5 : one.recovery == null ? -Infinity : 0
       one.back = null
       for (let j = 0; j < i; j++) {
