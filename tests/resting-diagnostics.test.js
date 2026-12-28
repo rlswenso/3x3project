@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { SOLVED, turn } from '../src/cube.js'
 import { DEFAULT, classifier } from '../src/vision/colors.js'
 import { detect } from '../src/vision/detect.js'
-import { pixel } from '../src/tracking/pose.js'
+import { locate, pixel } from '../src/tracking/pose.js'
 import { surfaces } from '../src/tracking/surfaces.js'
 import { acquire } from '../src/tracking/acquire.js'
 import { restingCamera } from '../src/offline/decoder/resting.js'
@@ -135,6 +135,51 @@ test('a badly fitted pose is unsuitable geometry, not a conflict, even with the 
     { path: 'shaded', reason: 'bad-geometry' },
   ])
   assert.equal(note.reason, 'bad-geometry')
+})
+
+// Measure the two grids of one picture slightly off their stickers. The
+// pixels stay the same, so only the fit error changes.
+function misread(frame, move) {
+  const faces = frame.faces
+    .slice(0, 2)
+    .map((face) => ({ ...face, points: face.points.map(([x, y], i) => [x + move(i, face), y]) }))
+  faces.blobs = frame.faces.blobs
+  const picture = { ...frame, faces }
+  return { picture, pose: locate(faces, classify, frame.width, frame.height) }
+}
+
+test('two grids with a loose fit are still accepted and still say fit', () => {
+  const frame = detectedFrame(renderFree(mixed))
+  // Neighboring points move apart, which leaves the pose in place.
+  const { picture, pose } = misread(frame, (i) => (i % 2 ? 3 : -3))
+  assert.ok(pose.error >= 0.06 && pose.error < 0.07)
+  for (const note of [undefined, {}]) {
+    assert.deepEqual(acquire(picture, mixed, DEFAULT, null, note)?.camera, pose)
+    assert.deepEqual(restingCamera(picture, mixed, DEFAULT, note), pose)
+    if (note) assert.deepEqual(note, { tried: [{ path: 'grids', reason: 'fit' }], reason: 'fit' })
+  }
+})
+
+test('only a conflict turns into unsuitable geometry, and only from an error of 0.06', () => {
+  const frame = detectedFrame(renderFree(mixed))
+  const beside = (d) => misread(frame, (i, face) => (face === frame.faces[1] ? -d : 0))
+  const first = (picture, state) => explain(picture, state).tried[0]
+
+  const below = beside(8)
+  assert.ok(below.pose.error > 0.059 && below.pose.error < 0.06)
+  assert.deepEqual(first(below.picture, turn(mixed, 'U')), { path: 'grids', reason: 'conflict' })
+  const above = beside(8.1)
+  assert.ok(above.pose.error >= 0.06 && above.pose.error < 0.061)
+  assert.deepEqual(first(above.picture, turn(mixed, 'U')), { path: 'grids', reason: 'bad-geometry' })
+
+  // The same loose fit without a contradicted sticker keeps its own reason.
+  assert.deepEqual(first(above.picture, mixed), { path: 'grids', reason: 'unclear' })
+  ink(
+    frame,
+    frame.faces.slice(0, 2).map((face) => face.points[4]),
+    20,
+  )
+  assert.deepEqual(first(above.picture, mixed), { path: 'grids', reason: 'no-center' })
 })
 
 test('one grid that no camera view can hold is unsuitable geometry', () => {

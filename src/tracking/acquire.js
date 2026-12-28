@@ -134,7 +134,8 @@ export function acquire(frame, state, colors, previous = null, note) {
     )
   const match = measure(p, read, labels)(rest, true)
   const reason = clear(match) ? 'fit' : doubt(match)
-  // A misplaced pose reads the wrong stickers, so its conflicts prove nothing.
+  // A misplaced pose can read the wrong stickers, so its conflicts are weak
+  // evidence. Only the label changes here. The pose is accepted as before.
   tell(note, 'grids', reason === 'conflict' && !(p.error < 0.06) ? 'bad-geometry' : reason)
   if (!clear(match)) return lockFromContours(frame, labels, read, undefined, note)
   return { camera: p, pose: closestPose(p), seen: match.seen }
