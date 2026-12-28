@@ -1,4 +1,4 @@
-import { bridgeCenter, stationaryPair } from '../src/offline/center-bridge.js'
+import { bridgeCenter, pickupPose, stationaryPair } from '../src/offline/center-bridge.js'
 import { locate } from '../src/tracking/pose.js'
 import { sampler } from '../src/tracking/evidence.js'
 import { classifier, DEFAULT } from '../src/vision/colors.js'
@@ -160,4 +160,92 @@ test('a masked first center requires independent stationary evidence on both fac
   assert.equal(check(), camera)
   faces[0].observed[6] = false
   assert.equal(check(), null)
+})
+
+// Replay the same 400 ms lift at each cadence. The renderer alone knows
+// the thumb position, the action and the exact time of the first twist.
+function lift(yaw, fps, variant) {
+  const engine = new Reconstructor({
+    initialState: variant === 'wrong' ? turn(initialState, 'U') : initialState,
+    startMs: 0,
+    endMs: 1200,
+  })
+  let lock
+  for (let i = -fps / 10; i <= fps * 1.2; i++) {
+    const ms = (i * 1000) / fps
+    const k = Math.min(1, Math.max(0, ms / 400))
+    const x = 310 + 30 * k,
+      y = 212 - 70 * k,
+      size = 90 + 20 * k
+    const view = {
+      x,
+      y,
+      size,
+      yaw: yaw + Math.max(0, Math.min(1, (ms - 400) / 200)) * (30 - yaw),
+      pitch: 25 - 4 * k,
+      roll: 5 * k,
+      seam: 0.023,
+      seed: i + 20,
+      noise: 3,
+    }
+    if (variant !== 'still' && ms > 600) {
+      view.action = 'R'
+      view.degrees = Math.min(90, (90 * (ms - 600)) / 300)
+    }
+    const data = renderFree(initialState, view)
+    if (ms >= 0 && ms < 400) cover(data, x + 0.5 * size, y - 0.46 * size, 0.33 * size)
+    if (variant === 'hidden' && ms >= 0 && ms < 400) data.fill(0)
+    if (variant === 'hand')
+      for (let pixel = 0; pixel < data.length; pixel += 4) data.set([153, 107, 85, 255], pixel)
+    engine.push(data, 640, 360, ms)
+    if (engine.stats.initialVerified && lock == null) lock = ms
+  }
+  const { log, stats } = engine.finish()
+  return { lock, events: log.events.slice(1, -1), stats }
+}
+
+test('an edge grip during pickup retains the scan through the first fixed-center turn', () => {
+  for (const yaw of [12, 18])
+    for (const fps of [30, 60]) {
+      const label = [yaw, fps].join(' / ')
+      const still = lift(yaw, fps, 'still')
+      assert.equal(still.lock, 0, label)
+      assert.deepEqual(still.events, [], label)
+      const moving = lift(yaw, fps, 'R')
+      assert.equal(moving.lock, 0, label)
+      assert.deepEqual(
+        moving.events.map((e) => [e.type, e.move]),
+        [['move', 'R']],
+        label,
+      )
+      assert.ok(Math.abs(moving.events[0].atMs - 900) <= Math.ceil(1000 / fps), label)
+    }
+})
+
+test('a stale desk pose, a hand alone and a wrong scan cannot establish a pickup', () => {
+  for (const variant of ['wrong', 'hand', 'hidden'])
+    for (const yaw of [12, 18])
+      for (const fps of [30, 60]) {
+        const label = [variant, yaw, fps].join(' / ')
+        const { lock, events, stats } = lift(yaw, fps, variant)
+        assert.equal(lock, undefined, label)
+        assert.equal(stats.initialVerified, false, label)
+        assert.deepEqual(
+          events.map((e) => [e.type, e.atMs]),
+          [['gap', 0]],
+          label,
+        )
+      }
+})
+
+test('the pickup predictor drops stale and duplicate motion estimates before fitting', () => {
+  for (const [previous, dt] of [
+    [81, 20],
+    [20, 81],
+    [0, 20],
+    [20, 0],
+    [20, 50],
+  ]) {
+    assert.equal(pickupPose(null, { blobs: Array(12) }, { dt: previous }, null, dt, initialState), null)
+  }
 })
