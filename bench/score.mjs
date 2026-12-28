@@ -148,8 +148,19 @@ export function scoreSequence(log, clip, { decoded, lastMs, interruption, pendin
   const { ordered, spans, windows, unmatched, offsets, silent } = result
   const { verified } = log.events.at(-1)
   const expectedMs = Math.round(clip.endMs - clip.startMs)
-  // Two views of one error: out of order, or away from any such turn.
-  const wrongConfirmations = Math.max(ordered.wrong + ordered.guessed, unmatched.length, result.underCover)
+  // Count each wrong event once, even if it is hidden, mistimed and out of
+  // order. Set aside those the clock rejects, then check the order of the rest.
+  // The order alone cannot tell which of two equal turns is the wrong one.
+  const { covers } = clip
+  const hidden = result.confirmed.filter(({ atMs }) => covers.some((c) => atMs >= c.from && atMs <= c.to))
+  const rejected = new Set([...unmatched, ...hidden])
+  let i = 0
+  const events = log.events.filter((e) => e.type !== 'move' || !rejected.has(result.confirmed[i++]))
+  const rest = score({ ...log, events }, clip).ordered
+  const wrongConfirmations = Math.max(
+    ordered.wrong + ordered.guessed,
+    rejected.size + rest.wrong + rest.guessed,
+  )
   const silentOmissions = Math.max(ordered.silent, silent)
   fail(!(Math.abs(lastMs - (times.at(-1) - times[0])) <= 1), 'missing final frame')
   fail(decoded !== times.length, 'missing frames')

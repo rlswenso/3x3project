@@ -84,7 +84,7 @@ The score checks the turns, their times and the cube state. It does not check re
 | `failed`     |    1 | `score.failures` names each reason, such as `timeout`, `missing final frame`, `wrong confirmation` or `silent omission`                                                                                                             |
 
 - `renderMs` is generation in Node. `inputMs` is generation, transfer and encoding together. `encodeMs` is the part of `inputMs` not spent waiting for a picture. Chrome encodes while the page waits, so this is a lower bound on encoding work. `analysisMs` starts after the file is complete.
-- `wrongConfirmations` counts logged turns that are out of order, hidden or away from any such turn. `unmatched` lists the latter, with the distance to the nearest turn of that name. A small distance suggests a late event, a large one an invented turn. `silentOmissions` counts turns missing without a gap.
+- `wrongConfirmations` counts logged turns that are out of order, hidden or away from any such turn, each once. `unmatched` lists the latter, with the distance to the nearest turn of that name. A small distance suggests a late event, a large one an invented turn. `silentOmissions` counts turns missing without a gap.
 - `timing` gives the distance from each accepted event to the end of its turn. `gapMs` is the total length of all gaps, including the covers.
 - `directions` has frames, coverage and time for each search in each direction. After a timeout it holds the last progress seen.
 - `chromeExit` is not 0 when Chrome hung while closing, and null when the driver had to stop it. A page printed before that still counts. Without one the case fails as `no result`.

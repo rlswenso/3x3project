@@ -410,6 +410,15 @@ test('a longer sequence separates an exact read, an honest gap and each explicit
   assert.equal(stray.unmatched[0].nearestMs, 100)
   events[4].atMs -= 100
 
+  // One invented turn just before a real one of the same name. The order
+  // alone cannot tell which of the two is wrong, but it is still one error.
+  events.splice(4, 0, { ...events[4], atMs: events[3].atMs })
+  const twice = scoreSequence(log, clip, run)
+  assert.equal(twice.ordered.wrong, 1)
+  assert.equal(twice.unmatched.length, 1)
+  assert.equal(twice.wrongConfirmations, 1)
+  events.splice(4, 1)
+
   const [omitted] = events.splice(9, 1)
   const silent = scoreSequence(log, clip, run)
   assert.equal(silent.silentOmissions, 1)
@@ -471,6 +480,14 @@ test('covers in a long solve need their own gaps, and losing the rest of it is u
   const blind = scoreSequence(log, clip, run)
   assert.ok(blind.failures.includes('cover without a gap'))
   assert.equal(blind.wrongConfirmations, 2)
+  // Two hidden turns and a separate one logged long before it happened.
+  assert.equal(log.events[0].move, 'F2')
+  log.events[0].atMs = 0
+  const mixed = scoreSequence(log, clip, run)
+  assert.equal(mixed.outcome, 'failed')
+  assert.equal(mixed.underCover, 2)
+  assert.equal(mixed.unmatched.length, 1)
+  assert.equal(mixed.wrongConfirmations, 3)
 })
 
 // A stand-in replaces Chrome, so this needs no browser. It never closes.
@@ -478,13 +495,13 @@ test('the driver stops a Chrome that stalls or will not close, and keeps a finis
   const driver = fileURLToPath(new URL('../bench/chrome.mjs', import.meta.url))
   const standIn = fileURLToPath(new URL('fixtures/stand-in-chrome.mjs', import.meta.url))
   const temporary = scratch(t)
-  const drive = async (id, mode) => {
+  const drive = async (id, mode, limit = '2500') => {
     const env = {
       ...process.env,
       CHROME: standIn,
       STAND_IN: mode,
       STAND_IN_CASE: id,
-      BENCH_LIMIT_MS: '2500',
+      BENCH_LIMIT_MS: limit,
       TMPDIR: temporary,
     }
     const child = spawn(process.execPath, [driver, id], { env, timeout: 12000 })
@@ -512,5 +529,31 @@ test('the driver stops a Chrome that stalls or will not close, and keeps a finis
   // The older cases have always required a clean exit as well.
   assert.equal(oldLate.code, 1)
   assert.match(oldLate.err, /Chrome did not close cleanly/)
+
+  // A page with its final result counts, even if the limit beat its last request.
+  const [unready, oldUnready, partial, oldPartial] = await Promise.all([
+    drive('ten-30', 'unready'),
+    drive('undo-30', 'unready'),
+    drive('ten-30', 'partial'),
+    drive('undo-30', 'partial'),
+  ])
+  assert.equal(unready.code, 0, unready.err)
+  assert.equal(unready.shown.score.outcome, 'exact')
+  assert.equal(oldUnready.code, 0, oldUnready.err)
+  // Progress is not a result.
+  assert.equal(partial.code, 1)
+  assert.deepEqual(partial.shown.score, { outcome: 'failed', failures: ['timeout'] })
+  assert.equal(oldPartial.code, 1)
+  assert.match(oldPartial.err, /Timed out after 2500 ms/)
+
+  // Zero is a limit. Anything that is not a limit stops the run at once.
+  const zero = await drive('undo-30', 'stall', '0')
+  assert.equal(zero.code, 1)
+  assert.match(zero.err, /Timed out after 0 ms/)
+  for (const limit of ['2s', '-1', 'Infinity', ' ']) {
+    const refused = await drive('undo-30', 'stall', limit)
+    assert.equal(refused.code, 1)
+    assert.match(refused.err, /BENCH_LIMIT_MS must be/)
+  }
   assert.deepEqual(readdirSync(temporary), [])
 })
