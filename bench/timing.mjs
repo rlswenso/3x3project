@@ -30,7 +30,7 @@ for (const variant of ['on', 'off']) {
     unmatched: score.unmatched,
   })
   lines.push(
-    `glide ${variant}: verified ${t.verified}, sequence right ${t.sequenceRight}, on time ${t.onTime}`,
+    `glide ${variant}: verified ${t.verified}, sequence ${t.sequenceRight ? 'right' : t.ambiguous ? 'ambiguous' : 'wrong'}, on time ${t.onTime}, scorer agrees ${t.scorerAgrees}`,
     ...t.moves.map((m) => {
       const { forward, backward } = m.stages ?? {}
       const window = `${m.expected.padEnd(2)} [${ms(m.earliest)}, ${ms(m.latest)}] ${m.status}`

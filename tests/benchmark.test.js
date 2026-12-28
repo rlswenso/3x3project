@@ -352,7 +352,10 @@ test('timing separates late and early turns from the right sequence, even when v
   assert.equal(before.ordered.right, 3)
   assert.equal(result.verified, true)
   assert.equal(result.endStateRight, true)
-  assert.equal(result.sequenceRight, true)
+  // The order fits, but an omission and an invention would look the same.
+  assert.equal(result.sequenceRight, false)
+  assert.equal(result.ambiguous, true)
+  assert.equal(result.scorerAgrees, true)
   assert.equal(result.onTime, false)
   assert.deepEqual(statuses(result), ['on-time', 'late', 'early'])
   assert.deepEqual(
@@ -413,6 +416,7 @@ test('a wrong token, an omitted turn and an invented turn are not timing errors'
   assert.deepEqual(c.extra, [{ atMs: 1800, move: 'D' }])
   for (const result of [a, b, c]) {
     assert.equal(result.sequenceRight, false)
+    assert.equal(result.ambiguous, false)
     assert.equal(result.onTime, false)
     assert.equal(result.first, null)
   }
@@ -441,6 +445,9 @@ test('a turn inside a recovered or open gap is neither omitted nor late', () => 
   ])
   const b = timing(repeat.log, repeat.clip)
   assert.deepEqual(statuses(b), ['recovered-gap', 'early'])
+  // Also when the recovery is wrong and cannot tell which repeat it was.
+  repeat.log.events[1].state = reference("U' U'")
+  assert.deepEqual(statuses(timing(repeat.log, repeat.clip)), ['recovered-gap', 'early'])
   // A gap that does not hold the whole turn excuses nothing.
   recovery.atMs = 1550
   const partial = fabricated(turns, [['R', 1100], gap, recovery, ['U', 2100]], { verified: false })
@@ -459,7 +466,7 @@ test('opposite layers that turn together match in either order', () => {
     ['U', 1600],
   ])
   const result = timing(log, clip)
-  assert.equal(result.sequenceRight, true)
+  assert.equal(result.ambiguous, true)
   assert.deepEqual(statuses(result), ['late', 'on-time', 'on-time'])
   assert.deepEqual(
     result.moves.map((m) => m.atMs),
@@ -524,4 +531,103 @@ test('a departure is traced to one direction, to both, to the join or to nothing
   assert.equal(stages.backward.departsMs, 0)
   assert.equal(stages.forward.atMs, 1200.4)
   assert.equal(stages.joined.departsMs, 60)
+})
+
+test('an invented turn beside a gap cannot stand for the turn the gap hides', () => {
+  const turns = [
+    ['R', 1000],
+    ['U', 1500],
+    ['F', 3000],
+  ]
+  const gap = { type: 'gap', atMs: 1200 }
+  const recovery = { type: 'recovery', atMs: 1800, state: reference("F'") }
+  const check = (events, atMs) => {
+    const { clip, log } = fabricated(turns, events, { verified: false, elapsedMs: 5000 })
+    const result = timing(log, clip)
+    assert.deepEqual(statuses(result), ['on-time', 'recovered-gap', 'on-time'])
+    assert.deepEqual(result.extra, [{ atMs, move: 'U' }])
+    assert.equal(result.sequenceRight, false)
+    assert.equal(result.ambiguous, false)
+    assert.equal(result.first, null)
+  }
+  check([['R', 1100], gap, recovery, ['U', 1900], ['F', 3100]], 1900)
+  check([['R', 1100], gap, recovery, ['F', 3100], ['U', 4000]], 4000)
+  check([['R', 1100], ['U', 1150], gap, recovery, ['F', 3100]], 1150)
+  // The recovered state holds this turn although the gap does not span it.
+  const partial = fabricated(turns, [
+    ['R', 1100],
+    { ...gap, atMs: 1550 },
+    recovery,
+    ['U', 1900],
+    ['F', 3100],
+  ])
+  const a = timing(partial.log, partial.clip)
+  assert.deepEqual(statuses(a), ['on-time', 'omitted', 'on-time'])
+  assert.equal(a.extra.length, 1)
+  // A wrong recovery may lack the turn, so a later event can still be it.
+  const lacking = { ...recovery, state: reference("F' U'") }
+  const wrong = fabricated(turns, [['R', 1100], gap, lacking, ['U', 1900], ['F', 3100]])
+  const b = timing(wrong.log, wrong.clip)
+  assert.deepEqual(statuses(b), ['on-time', 'late', 'on-time'])
+  assert.equal(b.ambiguous, true)
+})
+
+test('an omission and an invented repeat are not called the right sequence', () => {
+  const turns = [
+    ['U', 1000],
+    ['U', 1500],
+  ]
+  const { clip, log } = fabricated(turns, [
+    ['U', 1600],
+    ['U', 3000],
+  ])
+  const estimates = {
+    forward: estimate(['U', 1600], ['U', 3000]),
+    backward: estimate(['U', 1100], ['U', 1600]),
+  }
+  const result = timing(log, clip, estimates)
+  assert.equal(result.verified, true)
+  assert.equal(result.sequenceRight, false)
+  assert.equal(result.ambiguous, true)
+  // The scorer gives 1600 to the second turn, not to the first.
+  assert.equal(result.scorerAgrees, false)
+})
+
+test('on-time turns say when the scorer left an event unmatched', () => {
+  const turns = [
+    ['U', 1000],
+    ['U', 1100],
+  ]
+  // Both events fit the second turn. The scorer gives it the first event.
+  const { clip, log } = fabricated(turns, [
+    ['U', 1160],
+    ['U', 1200],
+  ])
+  clip.fps = 30
+  const result = timing(log, clip)
+  assert.equal(score(log, clip).unmatched.length, 1)
+  assert.equal(result.onTime, true)
+  assert.equal(result.scorerAgrees, false)
+  assert.equal(result.sequenceRight, false)
+  assert.equal(result.ambiguous, true)
+  log.events[0].atMs = 1090
+  const plain = timing(log, clip)
+  assert.deepEqual(
+    [plain.onTime, plain.scorerAgrees, plain.sequenceRight, plain.ambiguous],
+    [true, true, true, false],
+  )
+})
+
+test('an estimate of another token never supplies a stage or an origin', () => {
+  const { clip, log } = fabricated([['U', 1000]], [['U', 1200]])
+  const right = estimate(['U', 1100])
+  const wrong = estimate(["U'", 1200])
+  for (const estimates of [
+    { forward: wrong, backward: right },
+    { forward: right, backward: wrong },
+  ]) {
+    const { first } = timing(log, clip, estimates)
+    assert.equal(first.origin, 'not isolated')
+    assert.equal(first.stages[estimates.forward === wrong ? 'forward' : 'backward'], null)
+  }
 })

@@ -84,6 +84,12 @@ The first form decodes a numbered case with glide on and off. The second keeps t
 
 [`timing`](score.mjs) pairs each reported turn with at most one expected turn by order, then compares the times. The interval is the scorer's: the generated motion and two frame periods either side, on the fixture clock. Opposite layers may swap. Each expected turn is `on-time`, `late`, `early`, `wrong-token`, `omitted`, `recovered-gap` or `open-gap`, and invented turns are listed as `extra`. `first` is the first late or early turn. A verified finish or a right end state never changes these labels.
 
+A turn already in a right recovery state cannot be paired with a later event. A turn hidden by a gap pairs only with an event inside its interval, unless the gap recovered to a wrong state. The event is then `extra`, not a late turn.
+
+`sequenceRight` needs the right turns in order and no event left unmatched by the scorer. If the order fits but the scorer has an unmatched event, `ambiguous` is true: a late turn looks the same as an omitted turn followed by an invented repeat, so read `late` and `early` there as the closest reading, not as proof.
+
+The scorer pairs by time and this diagnostic by order, so they can disagree, mostly on close repeats of one turn. `scorerAgrees` is then false, even if `onTime` is true. The score is the result that counts.
+
 `origin` compares that turn with the time each direction read before the join. It names a direction only if that direction also departs the same way and its time, or the average of both, gives the logged time. It says `join` if both directions were inside the interval, and `not isolated` if a direction did not read the turn or the times do not explain the log. The printed steps are each direction's reading before turns on one axis are folded together. These estimates cannot tell why a search finished a turn late.
 
 Findings on generated clips, seeds 802 and 804:

@@ -133,8 +133,8 @@ export function scoreEnding(log, clip, suggested) {
 
 // Pair reported turns with expected turns in order, each at most once. Time only
 // breaks ties, so a late turn stays paired and cannot pass for another one.
-// Opposite layers commute, so two neighbors may swap.
-function pairTurns(events, truth, excused) {
+// Opposite layers commute, so two neighbors may swap. A barred pair is never made.
+function pairTurns(events, truth, excused, barred = () => false) {
   const opposite = (a, b) => a && b && a.move[0] !== b.move[0] && axis(a.move) === axis(b.move)
   const memo = new Map()
   const best = (i, j) => {
@@ -147,7 +147,7 @@ function pairTurns(events, truth, excused) {
     const apart = (e, t) => Math.abs(e.atMs - t.to) / 1e9
     const [e, f] = events.slice(i, i + 2)
     const [t, u] = truth.slice(j, j + 2)
-    const match = (e, t) => (e.move === t.move ? 0 : 1.5) + apart(e, t)
+    const match = (e, t) => (barred(e, t) ? Infinity : (e.move === t.move ? 0 : 1.5) + apart(e, t))
     if (e && t) add(match(e, t), [[e, t]], best(i + 1, j + 1))
     if (opposite(t, u) && f && (e.move === u.move || f.move === t.move)) {
       const swapped = [
@@ -173,7 +173,7 @@ function pairTurns(events, truth, excused) {
  */
 export function timing(log, clip, estimates = {}) {
   const { truth, fps } = clip
-  const { confirmed, spans, ordered } = score(log, clip)
+  const { confirmed, spans, ordered, unmatched } = score(log, clip)
   const slack = 2000 / fps
   const gapOver = (t) => spans.find((s) => s.from <= t.from && s.to >= t.to)
   // Milliseconds outside the interval. Negative is early, zero is inside.
@@ -183,7 +183,15 @@ export function timing(log, clip, estimates = {}) {
     const pairs = pairTurns(estimates[name]?.turns ?? [], truth, () => false)
     return [name, new Map(pairs.filter(([e, t]) => t && e?.move === t.move).map(([e, t]) => [t, e.atMs]))]
   })
-  const pairs = pairTurns(confirmed, truth, gapOver)
+  // A right recovery state already holds every turn finished by then, so a later
+  // event is another turn. A turn hidden by a gap can only be an event inside its
+  // interval, unless the gap recovered to a wrong state that may lack the turn.
+  const barred = (e, t) => {
+    if (spans.some((s) => s.stateRight && t.to <= s.to && e.atMs >= s.to)) return true
+    const gap = gapOver(t)
+    return !!gap && gap.stateRight !== false && departure(e.atMs, t) !== 0
+  }
+  const pairs = pairTurns(confirmed, truth, gapOver, barred)
   const moves = truth.map((t) => {
     const event = pairs.find((p) => p[1] === t)[0]
     const base = {
@@ -208,11 +216,20 @@ export function timing(log, clip, estimates = {}) {
   })
   const extra = pairs.filter((p) => !p[1]).map((p) => p[0])
   const timed = (m) => ['on-time', 'late', 'early'].includes(m.status)
+  const inOrder = !extra.length && moves.every(timed)
+  // The scorer pairs by time and this function by order, so they can differ.
+  const fits = ([e, t]) => !!e && !!t && e.move === t.move && departure(e.atMs, t) === 0
+  const matched = new Set(pairs.filter(fits).map(([e]) => e))
   return {
     // Reported beside the times. Neither one can excuse a departure.
     verified: ordered.markedVerified,
     endStateRight: ordered.endStateRight,
-    sequenceRight: !extra.length && moves.every(timed),
+    // An unmatched event in the right order is a late or early turn, or an
+    // invented turn after an omitted one. Order alone cannot tell which.
+    sequenceRight: inOrder && !unmatched.length,
+    ambiguous: inOrder && unmatched.length > 0,
+    // False if the scorer matched other events than those on time here.
+    scorerAgrees: confirmed.every((e) => matched.has(e) !== unmatched.includes(e)),
     onTime: !extra.length && moves.every((m) => m.status === 'on-time'),
     first: moves.find((m) => m.departsMs) ?? null,
     moves,
