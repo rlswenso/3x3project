@@ -173,7 +173,7 @@ test('a recovery needs two timely matching observations of the state after the l
 })
 
 // A turn, a cover, then turns without any rest in between.
-function resumed(later, { forward = {}, reverse = {}, guess = [], blind = [gap] } = {}) {
+function resumed(later, { forward = {}, reverse = {}, guess = [], blind = [gap], checks = [] } = {}) {
   const first = { face: 1, prime: 0, from: 80, to: 190 }
   const names = ['R', ...later.map(({ face, prime }) => FACES[face] + (prime ? "'" : ''))]
   const initialState = names
@@ -181,7 +181,7 @@ function resumed(later, { forward = {}, reverse = {}, guess = [], blind = [gap] 
     .reduceRight(turn, SOLVED)
   const r = new Readings({ ...options, initialState, endMs: 1600 })
   const [next, ...rest] = later
-  const seen = { checks: [], blind }
+  const seen = { checks, blind }
   r.add(reading({ ...seen, steps: [first, ...guess, { ...next, ...forward }, ...rest] }), false)
   r.add(reading({ ...seen, steps: [first, { ...next, ...reverse }, ...rest] }), true)
   return { r, initialState, log: readLog({ ...r.events(options), initialState }) }
@@ -244,6 +244,70 @@ test('agreed turns on either side of a second cover do not add up', () => {
   const { r, initialState } = resumed(later)
   r.observe({ blind: [{ from: 1015, to: 1055 }] }, false)
   assert.deepEqual(moves({ events: r.events({ ...options, initialState }).events }), ['R'])
+})
+
+test('a second cover clear of every turn still separates the agreed turns', () => {
+  // More than 80 ms from U and from R', so only the cover itself can object.
+  const turns = [...later.slice(0, 2), { face: 1, prime: 1, from: 1480, to: 1590 }]
+  const { log } = resumed(turns, { blind: [gap, { from: 1095, to: 1380 }] })
+  assert.deepEqual(moves(log), ['R'])
+  assert.equal(replay(log).gap, true)
+  assert.deepEqual(moves(resumed(turns).log), ['R', 'F', 'U', "R'"])
+})
+
+test('the first agreed turn must start at the same time in both searches', () => {
+  // Both starts are clear of the cover, so only their difference can object.
+  const turns = [
+    { face: 2, prime: 0, from: 860, to: 960 },
+    { face: 0, prime: 0, from: 1000, to: 1110 },
+    { face: 1, prime: 1, from: 1160, to: 1270 },
+  ]
+  for (const [from, expected] of [
+    [760, ['R']],
+    [800, ['R', 'F', 'U', "R'"]],
+  ]) {
+    const { log } = resumed(turns, { reverse: { from } })
+    assert.deepEqual(moves(log), expected)
+    assert.equal(replay(log).gap, expected.length === 1)
+  }
+})
+
+test('known limit: a turn just before the next cover is lost even after a rest showed the state', () => {
+  // Known limit, not a goal: a turn that ends within 80 ms of a loss is not
+  // logged, so the rest has no turn to resume at and the gap stays open.
+  const turns = [
+    { face: 2, prime: 0, from: 740, to: 850 },
+    { face: 0, prime: 0, from: 1300, to: 1400 },
+  ]
+  const rested = ["U'", "F'"].reduce(turn, SOLVED)
+  const checks = checkpoints([680, 700, 720].map((ms) => view(ms, rested)))
+  for (const [from, types, expected] of [
+    [900, ['gap', 'finish'], ['R']],
+    [931, ['gap', 'recovery', 'move', 'gap', 'finish'], ['R', 'F']],
+  ]) {
+    const { log } = resumed(turns, { blind: [gap, { from, to: 1200 }], checks })
+    assert.deepEqual(moves(log), expected)
+    assert.deepEqual(
+      log.events.slice(2).map((e) => e.type),
+      types,
+    )
+    assert.equal(replay(log).gap, true)
+  }
+})
+
+test('known limit: a turn and its inverse without a rest are dropped from a resumed stretch', () => {
+  // Known limit, not a goal: D D' folds away as if it were search noise. No gap
+  // marks the two missing turns, but the earlier cover keeps the log unverified.
+  const { log } = resumed([
+    ...later,
+    { face: 3, prime: 0, from: 1200, to: 1300 },
+    { face: 3, prime: 1, from: 1320, to: 1420 },
+    { face: 2, prime: 1, from: 1460, to: 1560 },
+  ])
+  assert.deepEqual(moves(log), ['R', 'F', 'U', "R'", "F'"])
+  assert.equal(log.events.filter((e) => e.type === 'gap').length, 1)
+  assert.equal(replay(log).gap, false)
+  assert.equal(replay(log).verified, false)
 })
 
 test('agreed turns resume nothing when the cube was never covered', () => {
