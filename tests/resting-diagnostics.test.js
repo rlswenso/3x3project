@@ -111,6 +111,13 @@ test('one grid without a supported neighboring side is named as such', () => {
   assert.equal(explain(detectedFrame(data), SOLVED).reason, 'weak-side')
 })
 
+test('one grid whose own center pixels go unread lacks a center, not a neighboring side', () => {
+  // The grid still counts its center as observed. Only the pixels disagree.
+  const frame = lone(detectedFrame(renderFree(mixed, view)))
+  ink(frame, [frame.faces[0].points[4]], 20)
+  assert.deepEqual(explain(frame, mixed).tried, [{ path: 'one-grid', reason: 'no-center' }])
+})
+
 test('grids that no single cube can hold are unsuitable geometry', () => {
   const frame = detectedFrame(renderFree(mixed))
   assert.ok(frame.faces.length >= 2)
@@ -315,6 +322,24 @@ test('a note that cannot be written to is ignored', () => {
     assert.equal(restingCamera(blank, mixed, DEFAULT, note), null)
     assert.deepEqual(acquire(frame, mixed, DEFAULT, null, note).camera, plain)
   }
+})
+
+test('a note with a read-only or computed field is ignored as a whole', () => {
+  const frame = detectedFrame(renderFree(mixed))
+  const blank = detectedFrame(new Uint8ClampedArray(640 * 360 * 4).fill(96))
+  const plain = restingCamera(frame, mixed, DEFAULT)
+  const fixed = (key) => Object.defineProperty({}, key, { value: 'old' })
+  const computed = (key) => Object.defineProperty({}, key, { get: () => 'old' })
+  for (const key of ['tried', 'reason'])
+    for (const note of [fixed(key), computed(key), Object.create(fixed(key))]) {
+      assert.ok(Object.isExtensible(note))
+      const names = Object.getOwnPropertyNames(note)
+      assert.deepEqual(restingCamera(frame, mixed, DEFAULT, note), plain)
+      assert.equal(restingCamera(blank, mixed, DEFAULT, note), null)
+      if (key === 'tried') assert.deepEqual(acquire(frame, mixed, DEFAULT, null, note).camera, plain)
+      assert.deepEqual(Object.getOwnPropertyNames(note), names)
+      assert.equal(note[key], 'old')
+    }
 })
 
 test('a hand or cover over a resting cube is explained per time and direction', () => {

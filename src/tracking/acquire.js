@@ -7,11 +7,22 @@ import { hasStructure } from './seams.js'
 
 // Optional diagnostics. A caller can pass a note, and each path that had
 // something to judge adds its name and the reason it stopped. A note only
-// listens. Names alone are kept, never pixels, cameras or stickers. A note
-// that cannot be written to is ignored.
+// listens. Names alone are kept, never pixels, cameras or stickers.
 export function tell(note, path, reason) {
   note?.tried?.push({ path, reason })
   return null
+}
+
+// A note that cannot take every field is ignored, so writing never throws. An
+// extensible object can still have or inherit a read-only or computed field.
+export function writable(note, ...fields) {
+  if (!Object.isExtensible(note)) return null
+  for (const field of fields) {
+    let owner = note
+    while (owner && !Object.hasOwn(owner, field)) owner = Object.getPrototypeOf(owner)
+    if (owner && !Object.getOwnPropertyDescriptor(owner, field).writable) return null
+  }
+  return note
 }
 
 // Why a match is not clear. A sticker that was read and disagrees outranks
@@ -84,9 +95,9 @@ function lockFromPlane(frame, classify, fitted, labels, read, note) {
     .sort((a, b) => a.match.error - b.match.error)
   const { p, match, rotation } = scores[0]
   if (!clear(match)) {
-    // The grid supplies its own center. The one missing is next to it.
+    // Once the grid's own center is confirmed, the one missing is next to it.
     const reason = doubt(match)
-    return stop(reason === 'no-center' ? 'weak-side' : reason)
+    return stop(reason === 'no-center' && match.ownCenter ? 'weak-side' : reason)
   }
   if (
     scores.some(
@@ -120,8 +131,8 @@ export function lockFromContours(frame, labels, read, match, note) {
 }
 
 export function acquire(frame, state, colors, previous = null, note) {
-  if (Object.isExtensible(note)) note.tried = []
-  else note = null
+  note = writable(note, 'tried')
+  if (note) note.tried = []
   const classify = classifier(colors)
   const p = locate(frame.faces, classify, frame.width, frame.height, previous)
   if (!p && !frame.faces.length && !frame.surface?.anchored) return tell(note, 'grids', 'no-grid')

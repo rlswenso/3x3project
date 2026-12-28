@@ -8,7 +8,7 @@ const camera = restingCamera(picture, state, colors, note)
 // note: { atMs, backward, tried: [{ path: 'grids', reason: 'unclear' }, { path: 'shaded', reason: 'fit' }], reason: 'fit' }
 ```
 
-The caller supplies the time and direction. Pass a plain, extensible object and use a new one for each picture. Anything that cannot be written to, such as a frozen object, `true` or a string, is ignored. Without a note nothing is recorded. With one, the checks, thresholds and returned camera are the same. A note holds names only, never pixels, cameras, colors or stickers. `acquire` accepts a note as its fifth argument and fills in `tried` alone.
+The caller supplies the time and direction. Pass a plain, extensible object and use a new one for each picture. Anything that cannot be written to, such as a frozen object, `true`, a string or an object whose `tried` or `reason` is read-only or computed, is ignored. Without a note nothing is recorded. With one, the checks, thresholds and returned camera are the same. A note holds names only, never pixels, cameras, colors or stickers. `acquire` accepts a note as its fifth argument and fills in `tried` alone.
 
 The app does not collect notes. Nothing reaches the log, the timer or the statistics.
 
@@ -22,7 +22,7 @@ The app does not collect notes. Nothing reaches the log, the timer or the statis
 | --- | --- | --- |
 | `fit` | The cube was located. | success |
 | `no-grid` | No sticker grid was detected. | missing measurement |
-| `no-center` | A grid center was unread, or fewer than two centers were confirmed. | missing measurement |
+| `no-center` | A grid center was unread, or fewer than two centers were confirmed. For `one-grid`, the grid's own center was not confirmed. | missing measurement |
 | `few-stickers` | Too few stickers were read. | missing measurement |
 | `weak-side` | The neighboring side lacks a confirmed center, enough stickers or visible sticker detail. | missing measurement |
 | `bad-geometry` | The grids or outline do not fit one cube closely enough. | unsuitable geometry |

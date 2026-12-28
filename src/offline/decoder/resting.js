@@ -1,5 +1,5 @@
 // Find the resting cube that a search starts from.
-import { acquire, doubt, tell } from '../../tracking/acquire.js'
+import { acquire, doubt, tell, writable } from '../../tracking/acquire.js'
 import { measure, rest, sampler, symbols } from '../../tracking/evidence.js'
 import { locate, surfaceFacing } from '../../tracking/pose.js'
 import { detect } from '../../vision/detect.js'
@@ -18,7 +18,7 @@ import { normals } from '../../geometry.js'
  * located the cube. See docs/resting-diagnostics.md. The answer never changes.
  */
 export function restingCamera(frame, state, colors, note) {
-  if (!Object.isExtensible(note)) note = null
+  note = writable(note, 'tried', 'reason')
   const camera =
     acquire(frame, state, colors, null, note)?.camera ?? shadedCamera(frame, state, colors, note)
   if (note) {
