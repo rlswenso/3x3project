@@ -18,12 +18,14 @@ import { normals } from '../../geometry.js'
  * located the cube. See docs/resting-diagnostics.md. The answer never changes.
  */
 export function restingCamera(frame, state, colors, note) {
+  if (!Object.isExtensible(note)) note = null
   const camera =
     acquire(frame, state, colors, null, note)?.camera ?? shadedCamera(frame, state, colors, note)
   if (note) {
-    // A contradiction must not hide behind a later check that lacked evidence.
-    const conflict = !camera && note.tried.find((t) => t.reason === 'conflict')
-    note.reason = (conflict || note.tried.at(-1)).reason
+    // A contradiction must not hide behind a later check that lacked evidence,
+    // nor hide a pose that was measured not to fit.
+    const found = (reason) => !camera && note.tried.some((t) => t.reason === reason)
+    note.reason = ['bad-geometry', 'conflict'].find(found) ?? note.tried.at(-1).reason
   }
   return camera
 }

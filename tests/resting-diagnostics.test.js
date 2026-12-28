@@ -35,6 +35,24 @@ const lone = (frame) => {
   return frame
 }
 
+// Cover whole stickers after detection, so the grids stay but the pixels go.
+function ink(frame, points, size) {
+  for (const [x, y] of points)
+    for (let v = -size; v <= size; v++)
+      for (let u = -size; u <= size; u++)
+        frame.data.set([10, 10, 12], 4 * (Math.round(y + v) * frame.width + Math.round(x + u)))
+}
+// The silhouette path needs an outline and no grids.
+function outline(state, options) {
+  const frame = detectedFrame(
+    degrade(SOLVED, { size: 138, yaw: -27, pitch: 26, x: 320, y: 200, ...options }),
+  )
+  frame.surface = surfaces(frame, classify, state)
+  assert.ok(frame.surface?.anchored)
+  frame.faces = []
+  return frame
+}
+
 test('a clear resting cube is explained as a fit from two grids or from one', () => {
   const both = explain(detectedFrame(renderFree(mixed)), mixed)
   assert.deepEqual(both.tried, [{ path: 'grids', reason: 'fit' }])
@@ -106,6 +124,53 @@ test('a wrong state is a conflict for two grids and for one', () => {
   assert.equal(explain(lone(detectedFrame(renderFree(mixed, view))), turn(mixed, 'R')).reason, 'conflict')
 })
 
+test('a badly fitted pose is unsuitable geometry, not a conflict, even with the right state', () => {
+  const frame = detectedFrame(renderFree(mixed))
+  frame.faces = frame.faces.slice(0, 2)
+  // The second grid was measured beside its stickers.
+  frame.faces[1].points = frame.faces[1].points.map(([x, y]) => [x + 14, y + 14])
+  const note = explain(frame, mixed)
+  assert.deepEqual(note.tried, [
+    { path: 'grids', reason: 'bad-geometry' },
+    { path: 'shaded', reason: 'bad-geometry' },
+  ])
+  assert.equal(note.reason, 'bad-geometry')
+})
+
+test('one grid that no camera view can hold is unsuitable geometry', () => {
+  const frame = lone(detectedFrame(renderFree(mixed, view)))
+  for (const i of [0, 2, 6, 8]) frame.faces[0].points[i][0] += 20
+  assert.deepEqual(explain(frame, mixed).tried, [{ path: 'one-grid', reason: 'bad-geometry' }])
+})
+
+test('a contradicted sticker outranks centers that were never read', () => {
+  const frame = detectedFrame(renderFree(mixed))
+  ink(
+    frame,
+    frame.faces.slice(0, 2).map((face) => face.points[4]),
+    20,
+  )
+  const right = explain(frame, mixed)
+  assert.ok(right.tried.every((t) => t.reason === 'no-center'))
+  const wrong = explain(frame, turn(mixed, 'U'))
+  assert.ok(wrong.tried.every((t) => t.reason === 'conflict'))
+})
+
+test('the shaded check asks for more stickers when three sides are visible', () => {
+  const frame = detectedFrame(renderFree(mixed))
+  assert.equal(frame.faces.length, 3)
+  // Fifteen stickers remain: enough for the first check, too few for this one.
+  ink(
+    frame,
+    frame.faces.flatMap((face) => [0, 2, 6, 8].map((i) => face.points[i])),
+    12,
+  )
+  assert.deepEqual(explain(frame, mixed).tried, [
+    { path: 'grids', reason: 'unclear' },
+    { path: 'shaded', reason: 'few-stickers' },
+  ])
+})
+
 test('two quarter turns that explain one grid equally well stay ambiguous', () => {
   // No real cube looks like this. Only the printed neighboring centers
   // differ, and the pixels that would separate them are covered by ink.
@@ -153,6 +218,58 @@ test('a silhouette is explained on its own path and a note is fresh for each pic
   assert.equal(acquire(frame, turn(SOLVED, 'F'), DEFAULT, null, note), null)
   assert.equal(note.tried[0].reason, 'conflict')
   assert.ok(pixel(lock.camera, [0, 0, 1.5]))
+})
+
+test('a silhouette can lack sticker detail or fit too loosely', () => {
+  const plain = outline(SOLVED, { shadow: 0, noise: 0 })
+  const note = {}
+  assert.equal(acquire(plain, SOLVED, DEFAULT, null, note), null)
+  assert.deepEqual(note.tried[0], { path: 'silhouette', reason: 'weak-side' })
+
+  const loose = outline(SOLVED, { shadow: 0.1 })
+  loose.surface = { ...loose.surface, error: 0.15 }
+  assert.equal(acquire(loose, SOLVED, DEFAULT, null, note), null)
+  assert.deepEqual(note.tried[0], { path: 'silhouette', reason: 'bad-geometry' })
+
+  // Neither failure outranks a later check that located the cube.
+  const frame = lone(detectedFrame(renderFree(mixed, view)))
+  frame.surface = loose.surface
+  assert.deepEqual(explain(frame, mixed).tried, [
+    { path: 'silhouette', reason: 'bad-geometry' },
+    { path: 'one-grid', reason: 'fit' },
+  ])
+})
+
+test('a conflict outranks missing evidence but never hides unsuitable geometry', () => {
+  const frame = outline(SOLVED, { shadow: 0.1 })
+  const missing = explain(frame, turn(SOLVED, 'F'))
+  assert.deepEqual(missing.tried, [
+    { path: 'silhouette', reason: 'conflict' },
+    { path: 'one-grid', reason: 'no-grid' },
+  ])
+  assert.equal(missing.reason, 'conflict')
+
+  // Two grids with the same center color cannot belong to one cube.
+  const [face] = detectedFrame(renderFree(SOLVED)).faces
+  frame.faces = [face, face]
+  const misfit = explain(frame, turn(SOLVED, 'F'))
+  assert.deepEqual(misfit.tried, [
+    { path: 'silhouette', reason: 'conflict' },
+    { path: 'one-grid', reason: 'bad-geometry' },
+  ])
+  assert.equal(misfit.reason, 'bad-geometry')
+})
+
+test('a note that cannot be written to is ignored', () => {
+  const frame = detectedFrame(renderFree(mixed))
+  const blank = detectedFrame(new Uint8ClampedArray(640 * 360 * 4).fill(96))
+  const plain = restingCamera(frame, mixed, DEFAULT)
+  assert.ok(plain)
+  for (const note of [Object.freeze({ tried: Object.freeze([]) }), Object.freeze({}), true, 'x', 1, null]) {
+    assert.deepEqual(restingCamera(frame, mixed, DEFAULT, note), plain)
+    assert.equal(restingCamera(blank, mixed, DEFAULT, note), null)
+    assert.deepEqual(acquire(frame, mixed, DEFAULT, null, note).camera, plain)
+  }
 })
 
 test('a hand or cover over a resting cube is explained per time and direction', () => {

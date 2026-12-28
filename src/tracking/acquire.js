@@ -7,9 +7,10 @@ import { hasStructure } from './seams.js'
 
 // Optional diagnostics. A caller can pass a note, and each path that had
 // something to judge adds its name and the reason it stopped. A note only
-// listens. Names alone are kept, never pixels, cameras or stickers.
+// listens. Names alone are kept, never pixels, cameras or stickers. A note
+// that cannot be written to is ignored.
 export function tell(note, path, reason) {
-  note?.tried.push({ path, reason })
+  note?.tried?.push({ path, reason })
   return null
 }
 
@@ -119,7 +120,8 @@ export function lockFromContours(frame, labels, read, match, note) {
 }
 
 export function acquire(frame, state, colors, previous = null, note) {
-  if (note) note.tried = []
+  if (Object.isExtensible(note)) note.tried = []
+  else note = null
   const classify = classifier(colors)
   const p = locate(frame.faces, classify, frame.width, frame.height, previous)
   if (!p && !frame.faces.length && !frame.surface?.anchored) return tell(note, 'grids', 'no-grid')
@@ -131,7 +133,9 @@ export function acquire(frame, state, colors, previous = null, note) {
       lockFromPlane(frame, classify, p, labels, read, note)
     )
   const match = measure(p, read, labels)(rest, true)
-  tell(note, 'grids', clear(match) ? 'fit' : doubt(match))
+  const reason = clear(match) ? 'fit' : doubt(match)
+  // A misplaced pose reads the wrong stickers, so its conflicts prove nothing.
+  tell(note, 'grids', reason === 'conflict' && !(p.error < 0.06) ? 'bad-geometry' : reason)
   if (!clear(match)) return lockFromContours(frame, labels, read, undefined, note)
   return { camera: p, pose: closestPose(p), seen: match.seen }
 }
