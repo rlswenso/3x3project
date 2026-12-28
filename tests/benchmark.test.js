@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { cases, settings } from '../bench/cases.mjs'
 import { runCase, snapshot, summary } from '../bench/pilot.mjs'
 import { chromeCase } from '../bench/chrome-input.mjs'
-import { score, scoreEnding } from '../bench/score.mjs'
+import { score, scoreEnding, timing } from '../bench/score.mjs'
 import { reference } from '../operator/scan.mjs'
 import { defaults } from '../src/offline/decoder/search.js'
 import { solveClip } from './fixtures/solve-clip.js'
@@ -314,4 +314,214 @@ test('a real late turn must be timed or covered by an explicit gap', () => {
     assert.equal(unresolved.endingPass, false)
     assert.equal(unresolved.lastGap.to, Math.round(clip.endMs))
   }
+})
+
+// Fabricated traces only. Each expected turn lasts 100 ms at 50 fps, so its
+// allowed interval is [from - 40, to + 40].
+function fabricated(turns, events, { verified = true, elapsedMs = 4000 } = {}) {
+  const truth = turns.map(([move, from]) => ({ move, from, to: from + 100 }))
+  const invert = (m) => (m.endsWith('2') ? m : m.endsWith("'") ? m[0] : m + "'")
+  const initialState = reference(
+    truth
+      .map((t) => invert(t.move))
+      .reverse()
+      .join(' '),
+  )
+  const clip = { initialState, truth, covers: [], fps: 50, endMs: elapsedMs, startMs: 0 }
+  const list = events.map((e) => (Array.isArray(e) ? { type: 'move', move: e[0], atMs: e[1] } : e))
+  const log = { initialState, elapsedMs, events: [...list, { type: 'finish', atMs: elapsedMs, verified }] }
+  return { clip, log }
+}
+const statuses = (result) => result.moves.map((m) => m.status)
+const estimate = (...list) => ({ turns: list.map(([move, atMs]) => ({ move, atMs })) })
+
+test('timing separates late and early turns from the right sequence, even when verified', () => {
+  const turns = [
+    ['R', 1000],
+    ['U', 1500],
+    ['F', 2000],
+  ]
+  const { clip, log } = fabricated(turns, [
+    ['R', 1100],
+    ['U', 1700],
+    ['F', 1900],
+  ])
+  const before = score(log, clip)
+  const result = timing(log, clip)
+  assert.equal(before.ordered.endStateRight, true)
+  assert.equal(before.ordered.right, 3)
+  assert.equal(result.verified, true)
+  assert.equal(result.endStateRight, true)
+  assert.equal(result.sequenceRight, true)
+  assert.equal(result.onTime, false)
+  assert.deepEqual(statuses(result), ['on-time', 'late', 'early'])
+  assert.deepEqual(
+    result.moves.map((m) => m.departsMs),
+    [0, 60, -60],
+  )
+  assert.equal(result.first, result.moves[1])
+  assert.equal(result.first.origin, 'not isolated')
+  // The scorer agrees and is not changed by the diagnostic.
+  assert.equal(before.unmatched.length, 2)
+  assert.deepEqual(score(log, clip), before)
+})
+
+test('the two-frame boundary is inclusive on both sides, as in the scorer', () => {
+  for (const [atMs, status, departsMs] of [
+    [959, 'early', -1],
+    [960, 'on-time', 0],
+    [1140, 'on-time', 0],
+    [1141, 'late', 1],
+    [1140.5, 'late', 0.5],
+  ]) {
+    const { clip, log } = fabricated([['R', 1000]], [['R', atMs]])
+    const [move] = timing(log, clip).moves
+    assert.equal(move.status, status)
+    assert.equal(move.departsMs, departsMs)
+    assert.equal(score(log, clip).unmatched.length, Number(status !== 'on-time'))
+  }
+})
+
+test('a wrong token, an omitted turn and an invented turn are not timing errors', () => {
+  const turns = [
+    ['R', 1000],
+    ['U', 1500],
+    ['F', 2000],
+  ]
+  const wrong = fabricated(turns, [
+    ['R', 1100],
+    ["U'", 1600],
+    ['F', 2100],
+  ])
+  const a = timing(wrong.log, wrong.clip)
+  assert.deepEqual(statuses(a), ['on-time', 'wrong-token', 'on-time'])
+  assert.equal(a.moves[1].reported, "U'")
+  const omitted = fabricated(turns, [
+    ['R', 1100],
+    ['F', 2100],
+  ])
+  const b = timing(omitted.log, omitted.clip)
+  assert.deepEqual(statuses(b), ['on-time', 'omitted', 'on-time'])
+  const extra = fabricated(turns, [
+    ['R', 1100],
+    ['U', 1600],
+    ['D', 1800],
+    ['F', 2100],
+  ])
+  const c = timing(extra.log, extra.clip)
+  assert.deepEqual(statuses(c), ['on-time', 'on-time', 'on-time'])
+  assert.deepEqual(c.extra, [{ atMs: 1800, move: 'D' }])
+  for (const result of [a, b, c]) {
+    assert.equal(result.sequenceRight, false)
+    assert.equal(result.onTime, false)
+    assert.equal(result.first, null)
+  }
+})
+
+test('a turn inside a recovered or open gap is neither omitted nor late', () => {
+  const turns = [
+    ['R', 1000],
+    ['U', 1500],
+    ['U', 2000],
+  ]
+  const gap = { type: 'gap', atMs: 1200 }
+  const recovery = { type: 'recovery', atMs: 1800, state: reference("U'") }
+  const closed = fabricated(turns, [['R', 1100], gap, recovery, ['U', 2100]], { verified: false })
+  const a = timing(closed.log, closed.clip)
+  assert.deepEqual(statuses(a), ['on-time', 'recovered-gap', 'on-time'])
+  assert.equal(a.sequenceRight, false)
+  assert.equal(a.first, null)
+  const open = fabricated(turns, [['R', 1100], gap], { verified: false })
+  assert.deepEqual(statuses(timing(open.log, open.clip)), ['on-time', 'open-gap', 'open-gap'])
+  // The gap explains the first repeat, so an early event belongs to the second.
+  const repeat = fabricated(turns.slice(1), [
+    { ...gap, atMs: 1400 },
+    { ...recovery, atMs: 1700 },
+    ['U', 1750],
+  ])
+  const b = timing(repeat.log, repeat.clip)
+  assert.deepEqual(statuses(b), ['recovered-gap', 'early'])
+  // A gap that does not hold the whole turn excuses nothing.
+  recovery.atMs = 1550
+  const partial = fabricated(turns, [['R', 1100], gap, recovery, ['U', 2100]], { verified: false })
+  assert.deepEqual(statuses(timing(partial.log, partial.clip)), ['on-time', 'omitted', 'on-time'])
+})
+
+test('opposite layers that turn together match in either order', () => {
+  const turns = [
+    ['R', 1000],
+    ["L'", 1000],
+    ['U', 1500],
+  ]
+  const { clip, log } = fabricated(turns, [
+    ["L'", 1090],
+    ['R', 1200],
+    ['U', 1600],
+  ])
+  const result = timing(log, clip)
+  assert.equal(result.sequenceRight, true)
+  assert.deepEqual(statuses(result), ['late', 'on-time', 'on-time'])
+  assert.deepEqual(
+    result.moves.map((m) => m.atMs),
+    [1200, 1090, 1600],
+  )
+  assert.equal(result.first.expected, 'R')
+  // A swapped pair with one wrong token is not an omission and an invention.
+  log.events[1].move = "R'"
+  const wrong = timing(log, clip)
+  assert.deepEqual(statuses(wrong), ['wrong-token', 'on-time', 'on-time'])
+  assert.equal(wrong.extra.length, 0)
+})
+
+test('adjacent repeats each use one event, and no expected turn is matched twice', () => {
+  const turns = [
+    ['U', 1000],
+    ['U', 1500],
+  ]
+  // Both events sit in the first interval. The second cannot reuse it.
+  const both = fabricated(turns, [
+    ['U', 1050],
+    ['U', 1100],
+  ])
+  const a = timing(both.log, both.clip)
+  assert.deepEqual(statuses(a), ['on-time', 'early'])
+  assert.equal(a.moves[1].departsMs, -360)
+  // One event belongs to the nearer turn, and the other turn is omitted.
+  const one = fabricated(turns, [['U', 1600]])
+  assert.deepEqual(statuses(timing(one.log, one.clip)), ['omitted', 'on-time'])
+  // A third event is invented, not a second match.
+  const three = fabricated(turns, [
+    ['U', 1100],
+    ['U', 1110],
+    ['U', 1600],
+  ])
+  const c = timing(three.log, three.clip)
+  assert.deepEqual(statuses(c), ['on-time', 'on-time'])
+  assert.equal(c.extra.length, 1)
+})
+
+test('a departure is traced to one direction, to both, to the join or to nothing', () => {
+  const at = (joined, forward, backward) => {
+    const { clip, log } = fabricated([['U', 1000]], [['U', joined]])
+    const estimates = {
+      forward: forward == null ? null : estimate(['U', forward]),
+      backward: backward == null ? null : estimate(['U', backward]),
+    }
+    return timing(log, clip, estimates).first
+  }
+  assert.equal(at(1200, 1200.4, 1100).origin, 'forward')
+  assert.equal(at(1200, 1100, 1200).origin, 'backward')
+  // The join can average the directions near a loss.
+  assert.equal(at(1200, 1100, 1300).origin, 'backward')
+  assert.equal(at(1200, 1190, 1210).origin, 'both directions')
+  assert.equal(at(1200, 1100, 1110).origin, 'join')
+  // Neither estimate nor their average explains the logged time.
+  assert.equal(at(1300, 1200, 1100).origin, 'not isolated')
+  assert.equal(at(1200, 1200, null).origin, 'not isolated')
+  // Opposite departures do not make a common cause.
+  assert.equal(at(1200, 1200, 900).origin, 'forward')
+  const { stages } = at(1200, 1200.4, 1100)
+  assert.equal(stages.backward.departsMs, 0)
+  assert.equal(stages.forward.atMs, 1200.4)
+  assert.equal(stages.joined.departsMs, 60)
 })

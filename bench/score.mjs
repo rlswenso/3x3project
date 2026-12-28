@@ -5,6 +5,7 @@ import { reference } from '../operator/scan.mjs'
 import { scoreCovered } from '../operator/covered.mjs'
 
 const invert = (m) => (m.endsWith('2') ? m : m.endsWith("'") ? m[0] : m + "'")
+const axis = (move) => 'URFDLB'.indexOf(move[0]) % 3
 const stateAt = (truth, atMs) =>
   reference(
     truth
@@ -128,4 +129,108 @@ export function scoreEnding(log, clip, suggested) {
     checks,
     endingPass: Object.values(checks).every(Boolean) && (covered || exact),
   }
+}
+
+// Pair reported turns with expected turns in order, each at most once. Time only
+// breaks ties, so a late turn stays paired and cannot pass for another one.
+// Opposite layers commute, so two neighbors may swap.
+function pairTurns(events, truth, excused) {
+  const opposite = (a, b) => a && b && a.move[0] !== b.move[0] && axis(a.move) === axis(b.move)
+  const memo = new Map()
+  const best = (i, j) => {
+    if (i === events.length && j === truth.length) return { cost: 0, pairs: [] }
+    const id = i + ',' + j
+    if (memo.has(id)) return memo.get(id)
+    const options = []
+    const add = (cost, pairs, rest) =>
+      options.push({ cost: cost + rest.cost, pairs: [...pairs, ...rest.pairs] })
+    const apart = (e, t) => Math.abs(e.atMs - t.to) / 1e9
+    const [e, f] = events.slice(i, i + 2)
+    const [t, u] = truth.slice(j, j + 2)
+    const match = (e, t) => (e.move === t.move ? 0 : 1.5) + apart(e, t)
+    if (e && t) add(match(e, t), [[e, t]], best(i + 1, j + 1))
+    if (opposite(t, u) && f && (e.move === u.move || f.move === t.move)) {
+      const swapped = [
+        [f, t],
+        [e, u],
+      ]
+      add(match(f, t) + match(e, u), swapped, best(i + 2, j + 2))
+    }
+    if (e) add(1, [[e, null]], best(i + 1, j))
+    if (t) add(excused(t) ? 0.01 : 1, [[null, t]], best(i, j + 1))
+    const pick = options.reduce((a, b) => (b.cost < a.cost ? b : a))
+    memo.set(id, pick)
+    return pick
+  }
+  return best(0, 0).pairs
+}
+
+/**
+ * Diagnosis only. Where did a reported time first leave its expected interval?
+ * The interval is the one in score(): the generated motion and two frame
+ * periods either side. `estimates` are the turns each direction read before the
+ * join, as { forward: { turns: [{ move, atMs }] }, backward } on the fixture clock.
+ */
+export function timing(log, clip, estimates = {}) {
+  const { truth, fps } = clip
+  const { confirmed, spans, ordered } = score(log, clip)
+  const slack = 2000 / fps
+  const gapOver = (t) => spans.find((s) => s.from <= t.from && s.to >= t.to)
+  // Milliseconds outside the interval. Negative is early, zero is inside.
+  const departure = (atMs, t) =>
+    atMs < t.from - slack ? atMs - (t.from - slack) : atMs > t.to + slack ? atMs - (t.to + slack) : 0
+  const sides = ['forward', 'backward'].map((name) => {
+    const pairs = pairTurns(estimates[name]?.turns ?? [], truth, () => false)
+    return [name, new Map(pairs.filter(([e, t]) => t && e?.move === t.move).map(([e, t]) => [t, e.atMs]))]
+  })
+  const pairs = pairTurns(confirmed, truth, gapOver)
+  const moves = truth.map((t) => {
+    const event = pairs.find((p) => p[1] === t)[0]
+    const base = {
+      expected: t.move,
+      from: t.from,
+      to: t.to,
+      earliest: t.from - slack,
+      latest: t.to + slack,
+    }
+    if (!event) {
+      const gap = gapOver(t)
+      return { ...base, status: !gap ? 'omitted' : gap.recovered ? 'recovered-gap' : 'open-gap' }
+    }
+    const { atMs, move } = event
+    if (move !== t.move) return { ...base, status: 'wrong-token', reported: move, atMs }
+    const departsMs = departure(atMs, t)
+    const stage = (ms) => (ms == null ? null : { atMs: ms, departsMs: departure(ms, t) })
+    const stages = Object.fromEntries(sides.map(([name, times]) => [name, stage(times.get(t))]))
+    stages.joined = { atMs, departsMs }
+    const status = departsMs > 0 ? 'late' : departsMs < 0 ? 'early' : 'on-time'
+    return { ...base, status, atMs, departsMs, stages, ...(departsMs ? { origin: originOf(stages) } : {}) }
+  })
+  const extra = pairs.filter((p) => !p[1]).map((p) => p[0])
+  const timed = (m) => ['on-time', 'late', 'early'].includes(m.status)
+  return {
+    // Reported beside the times. Neither one can excuse a departure.
+    verified: ordered.markedVerified,
+    endStateRight: ordered.endStateRight,
+    sequenceRight: !extra.length && moves.every(timed),
+    onTime: !extra.length && moves.every((m) => m.status === 'on-time'),
+    first: moves.find((m) => m.departsMs) ?? null,
+    moves,
+    extra,
+  }
+}
+
+// Name a stage only if its own time departs the same way and explains the
+// logged time, alone or averaged with the other direction.
+function originOf({ forward, backward, joined }) {
+  if (!forward || !backward) return 'not isolated'
+  const same = (s) => s.departsMs * joined.departsMs > 0
+  const [f, b] = [same(forward), same(backward)]
+  if (!f && !b) return 'join'
+  // The log rounds to whole milliseconds.
+  const explains = (ms) => Math.abs(joined.atMs - ms) <= 1
+  const mean = explains((forward.atMs + backward.atMs) / 2)
+  if (f && b)
+    return mean || explains(forward.atMs) || explains(backward.atMs) ? 'both directions' : 'not isolated'
+  return mean || explains(f ? forward.atMs : backward.atMs) ? (f ? 'forward' : 'backward') : 'not isolated'
 }

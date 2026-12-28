@@ -6,8 +6,7 @@ import { cases, settings } from './cases.mjs'
 import { score } from './score.mjs'
 import { decode } from './search.mjs'
 
-export function measure(id, variant, options, detailed = false) {
-  const spec = cases[id]
+export function measure(id, variant, options, detailed = false, { spec = cases[id], observe } = {}) {
   const started = performance.now()
   function check() {
     if (performance.now() - started > 10 * 60 * 1000) throw Error('Exceeded ten minutes for one variant')
@@ -28,7 +27,7 @@ export function measure(id, variant, options, detailed = false) {
   const digest = hash.digest('hex')
   const renderMs = Math.round(performance.now() - started)
   console.error('rendered', renderMs, 'ms')
-  const { log, directions, suggested } = decode(
+  const { log, directions, suggested, estimates } = decode(
     { frames, initialState, colors, endMs },
     options,
     check,
@@ -36,6 +35,7 @@ export function measure(id, variant, options, detailed = false) {
   )
   const wallMs = Math.round(performance.now() - started)
   const peakKiB = process.resourceUsage().maxRSS
+  observe?.({ log, clip, estimates })
   return { id, options, digest, renderMs, wallMs, peakKiB, directions, suggested, score: score(log, clip) }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
