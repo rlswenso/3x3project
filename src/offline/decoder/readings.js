@@ -13,7 +13,7 @@ import { layers, moves, runs } from './turns.js'
 // Successive turns may overlap a little because their boundaries are blurred.
 const SLACK_MS = 150
 // The same turn can look earlier or later while a hand hides its layer.
-const MATCH_MS = 600
+export const MATCH_MS = 600
 
 const follow = (state, face, prime) =>
   layers(face, prime).reduce((s, l) => turn(s, FACES[l.face] + (l.q === 3 ? "'" : '')), state)

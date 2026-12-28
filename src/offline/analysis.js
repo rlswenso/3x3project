@@ -4,10 +4,10 @@
 // about one short span, that span alone is searched again. Only turns that both
 // directions read may fill the log. The rest stay gaps.
 // This has the small part of the Worker interface that Solve uses.
-import { SOLVED } from '../cube.js'
+import { SOLVED, turn } from '../cube.js'
 import { readProfile } from './decoder/profile.js'
 import { readLog } from './record.js'
-import { endEvidence, Readings } from './decoder/readings.js'
+import { MATCH_MS, endEvidence, Readings } from './decoder/readings.js'
 
 export const STAGES = [
   { states: 2500, width: 90, cameras: 48 },
@@ -26,6 +26,30 @@ export const limitMs = ({ startMs, endMs }) => Math.max(20 * 60 * 1000, 30 * (en
 
 const count = (events, type) => events.filter((e) => e.type === type).length
 
+// The turns of a log, each with the state it started from.
+function turnsIn({ initialState, events }) {
+  let state = initialState
+  const turns = []
+  for (const { type, move, atMs, state: seen } of events) {
+    if (type === 'recovery') state = seen
+    if (type !== 'move') continue
+    turns.push({ move, atMs, before: state })
+    state = turn(state, move)
+  }
+  return turns
+}
+
+// Whether a log holds all of these turns, in order. The same name from another
+// state, or at another time, is another turn. The log may hold more turns.
+function holds(log, turns) {
+  let found = 0
+  for (const { move, atMs, before } of turnsIn(log)) {
+    const next = turns[found]
+    if (next?.move === move && next.before === before && Math.abs(next.atMs - atMs) <= MATCH_MS) found++
+  }
+  return found === turns.length
+}
+
 /** Merge what both directions confirmed into the result of the first reader. */
 export function merge(base, readings, searches, stopped = false, bridged = 0) {
   const { options, ...result } = base
@@ -37,6 +61,7 @@ export function merge(base, readings, searches, stopped = false, bridged = 0) {
   decoder.endEvidence = endEvidence(readings)
   const { deskView, suggestions: earlier, ...stats } = base.stats
   // The first reader can hold a few turns that the searches could not confirm.
+  // Use it only if it also holds every turn that they did confirm.
   // Never replace a measured loss with a longer but unsupported first
   // reading. Its open gap must already contain the entire loss.
   const firstGap = base.log.events.find((e) => e.type === 'gap')
@@ -46,7 +71,8 @@ export function merge(base, readings, searches, stopped = false, bridged = 0) {
       firstGap.atMs <= Math.round(b.from - options.startMs) &&
       !base.log.events.some((e) => e.type === 'recovery' && e.atMs >= firstGap.atMs),
   )
-  if (coversLoss && count(base.log.events, 'move') >= Math.max(1, confirmed) && !verified) {
+  const agrees = holds(base.log, turnsIn({ initialState: options.initialState, events }))
+  if (coversLoss && agrees && count(base.log.events, 'move') && !verified) {
     // On identical timed prefixes keep the first reader's original gap and
     // append only the independently supported terminal checkpoint.
     const recovery = events.at(-2)

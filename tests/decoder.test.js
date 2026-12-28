@@ -718,6 +718,60 @@ test('matching progress cannot hide a trailing loss or verify an interrupted sea
   }
 })
 
+// A first pass that read these turns, evenly spaced, before it lost the cube.
+const partly = (options, text, { at = 200, every = 200 } = {}) => {
+  const first = gapped(options)
+  const turns = text.split(' ').map((move, i) => ({ type: 'move', move, atMs: at + every * i }))
+  const [start, gap, finish] = first.log.events
+  const open = { ...gap, atMs: turns.at(-1).atMs + 100, lastConfirmedIndex: turns.length }
+  first.log.events = [start, ...turns, open, finish]
+  first.stats.moves = turns.length
+  return first
+}
+
+test('confirmed turns replace a first reading that disagrees, however the search ends', () => {
+  const options = clip("R U F'")
+  for (const stop of ['timeout', 'cancelled', 'failure'])
+    // As many turns with a wrong one, more turns, and a turn too many in front.
+    for (const first of ['R U B', 'R U B D L', "D D' R U B"]) {
+      const { opened, results, send, analysis } = race(options)
+      send(0, partly(options, first))
+      for (const i of [1, 2]) send(i, { covered: 0.9, trace: reading("R U F'") })
+      assert.equal(results.length, 0)
+      if (stop !== 'failure') analysis.settle(stop === 'timeout')
+      else for (let i = 1; i < opened.length; i++) send(i, { error: 'Lost' })
+      assert.equal(results.length, 1)
+      const [{ log, stats }] = results
+      assert.deepEqual(named(log.events), ['R', 'U', "F'"], stop + ' after ' + first)
+      assert.equal(stats.decoder.interruption, stop === 'failure' ? null : stop)
+      assert.equal(log.events.at(-2).type, 'gap')
+      assert.equal(replay(log).verified, false)
+      assert.deepEqual([stats.moves, stats.gaps], [3, 1])
+    }
+})
+
+test('a first reading stays only when it holds every confirmed turn in order, state and time', () => {
+  const options = clip("R U F' D")
+  const kept = (first, confirmed, at) => {
+    const { results, send, analysis } = race(options)
+    send(0, partly(options, first, at))
+    send(1, { covered: 0.5, trace: reading(confirmed) })
+    send(2, { covered: 0.9, trace: reading("R U F' D") })
+    analysis.settle(true)
+    return named(results[0].log.events).join(' ')
+  }
+  // One more turn than the searches confirmed is still worth showing.
+  assert.equal(kept("R U F'", 'R U'), "R U F'")
+  assert.equal(kept("R U F'", 'R'), "R U F'")
+  // So is a turn that was taken back between two confirmed ones.
+  assert.equal(kept("R D D' U F'", 'R U'), "R D D' U F'")
+  // The same names in another order, or from another state, are other turns.
+  assert.equal(kept("U R F'", 'R U'), 'R U')
+  assert.equal(kept("D R U F'", 'R U', { at: 0 }), 'R U')
+  // The same turn from the same state, but long after the confirmed one.
+  assert.equal(kept("R U F'", 'R U', { at: 1100 }), 'R U')
+})
+
 test('a final regrip appears only on a joined visible tail', () => {
   const options = clip('R')
   const pose = regrip(FACE, 'y')
