@@ -23,8 +23,7 @@ const follow = (state, face, prime) =>
 // lead back to the same state, so dropping them would not even leave a gap.
 // U2, rest, U would likewise fold to U'. Two equal quarter turns still make a
 // half turn. Judge a whole step, because a slice moves two layers at once.
-function losesTurns(group, { face, prime, from }, before, checks) {
-  const run = runs(group).at(-1)
+function losesTurns(run, { face, prime, from }, before, checks) {
   return (
     run?.axis === face % 3 &&
     layers(face, prime).some((l) => ![0, l.q].includes(run.q[l.face < 3 ? 0 : 1])) &&
@@ -41,23 +40,33 @@ export function turnsOf({ steps, poses, blind = [], checks = [] }, start, backwa
   // starting on the first frame back can explain the loss itself.
   // Keep it separate from the later, clearly visible turns.
   const groups = []
-  let previous
+  let group, previous
   let before = state
   for (const [i, step] of steps.entries()) {
     const { face, prime, from, to } = step
     const region = blind.reduce((n, b) => n + Number(from > b.to) + Number(to > b.from), 0)
-    if (previous !== region || losesTurns(groups.at(-1), step, before, checks)) groups.push([])
-    groups.at(-1).push(...layers(face, prime).map((l) => ({ ...l, from, to, step: i })))
+    if (previous !== region || losesTurns(group.at(-1), step, before, checks)) groups.push((group = []))
+    runs(
+      layers(face, prime).map((l) => ({ ...l, from, to, step: i })),
+      group,
+    )
     previous = region
     before = follow(before, face, prime)
   }
-  return groups.flatMap(runs).map((run) => {
+  return groups.flat().map((run) => {
     const before = state
     const list = moves([run])
     for (const { move } of list) state = turn(state, move)
     const { from, to, first } = run
     return { before, after: state, from, to, first, moves: list, poses, blind }
   })
+}
+
+// Whether folding drops any quarter turn that the search read.
+function dropsTurns(trace, start, backward) {
+  const read = trace.steps.reduce((n, { face, prime }) => n + layers(face, prime).length, 0)
+  const kept = turnsOf(trace, start, backward).flatMap((t) => t.moves)
+  return kept.reduce((n, { move }) => n + (move.endsWith('2') ? 2 : 1), 0) < read
 }
 
 export const together = (a, b) => Math.max(a.from, b.from) <= Math.min(a.to, b.to) + MATCH_MS
@@ -236,11 +245,20 @@ export class Readings {
       )
     })
     if (!joins.some(Boolean)) return false
-    const once = !joins.every(Boolean)
+    // Beside the span, one direction carried a wrong state and labeled its
+    // rests with that. All searches watched the same pictures, so let a rest
+    // that any of them saw keep two turns apart. It only counts in the state
+    // that the joined path holds at the time.
+    const checks = this.checks.flatMap((side) => [...side.values()].flat())
+    // Both sides now also drop the same turns where nobody saw a rest, and
+    // would agree on a log without them. Keep such a span open.
+    const open = traces.some(
+      (trace, side) => !joins[side] || dropsTurns({ ...trace, checks }, span.states[side], !!side),
+    )
     for (const [side, own] of [span.forward, span.backward].entries()) {
       const inside = traces[joins[side] ? side : 1 - side]
-      const trace = rejoin(own.trace, span.cuts[side], inside, span, once)
-      // A one-sided bridge adds a local veto, not a physical occlusion.
+      const trace = { ...rejoin(own.trace, span.cuts[side], inside, span, open), checks }
+      // An open span adds a local veto, not a physical occlusion.
       this.add(trace, !!side, true)
       this.finish(trace, !!side)
     }

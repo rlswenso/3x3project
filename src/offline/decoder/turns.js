@@ -15,9 +15,8 @@ export function layers(face, prime) {
       ]
 }
 
-/** Combine quarter turns into runs about one axis, dropping what cancels. */
-export function runs(steps) {
-  const list = []
+/** Combine quarter turns into runs about one axis, dropping what cancels. Extends `list`. */
+export function runs(steps, list = []) {
   for (const { face, q, from, to, step } of steps) {
     const axis = face % 3
     let run = list.at(-1)

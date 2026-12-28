@@ -103,10 +103,10 @@ test('turns read the same in both directions make a complete log', () => {
 })
 
 // The same trace with every pause between turns seen at rest, except those left out.
-const paused = (text, { unseen = [], ...options } = {}) => {
+const paused = (text, { unseen = [], start = before(text), ...options } = {}) => {
   const trace = reading(text, options)
   const names = text.split(' ')
-  let state = before(text)
+  let state = start
   trace.checks = names.slice(0, -1).flatMap((move, i) => {
     state = turn(state, move)
     const at = (options.at ?? 100) + i * (options.every ?? 200) + (options.late ?? 0)
@@ -504,6 +504,74 @@ test('a span read from one side only stays a gap, and a wrong reading changes no
   assert.equal(other.readings.bridge(other.readings.dispute(), [wrong, null]), false)
   assert.equal(other.readings.complete(), false)
   assert.equal(list(log(other.readings, other.options).events, 'move').length, 0)
+})
+
+test('a rested pair stays in the log when a span beside it or around it is read again', () => {
+  for (const [place, text, forward, backward, again, at] of [
+    ['before the span', "R U U' F L B D", "R U U' F R B D", "R U U' F L' B D", 'F L B', 700],
+    ['across its start', "R U F F' L B D", "R U F F' R B D", "R U F F' L' B D", "F' L B", 700],
+    ['inside the span', "R U F L L' B D", 'R U F L L B D', "R U F L' L B D", "F L L' B", 500],
+    ['across its end', "R U F L B B' D", "R U F R B B' D", "R U F L' B B' D", 'F L B', 500],
+    ['after the span', "R U F L B D D' R", "R U F R B D D' R", "R U F L' B D D' R", 'F L B', 500],
+  ]) {
+    const options = clip(text)
+    const readings = new Readings(options)
+    // Past the misread turn, each direction saw every rest in its own wrong states.
+    const sides = [
+      rested(paused(forward, { start: options.initialState })),
+      rested(paused(backward, { late: 5 })),
+    ]
+    for (const [i, one] of sides.entries()) {
+      readings.add(one, !!i)
+      readings.finish(one, !!i)
+    }
+    assert.equal(readings.complete(), false, place)
+    const span = readings.dispute()
+    const start = text
+      .split(' ')
+      .slice(0, (at - 100) / 200)
+      .reduce(turn, options.initialState)
+    assert.equal(span.states[0], start, place)
+    const inside = paused(again, { at, start })
+    assert.equal(readings.bridge(span, [inside, inside]), true, place)
+    const read = log(readings, options)
+    assert.deepEqual(named(read.events), text.split(' '), place)
+    assert.equal(list(read.events, 'gap').length, 0, place)
+    assert.equal(replay(read).verified, true, place)
+  }
+})
+
+test('a pair without a rest keeps the span open, unless any search saw one', () => {
+  const text = "R U F L L' U R"
+  // Whether each search saw the cube at rest between L and L'.
+  const read = (first, again) => {
+    const options = clip(text)
+    const readings = new Readings(options)
+    const sides = [
+      rested(paused('R U F L L U R', { start: options.initialState, unseen: first[0] ? [] : [3] })),
+      rested(paused("R U F L' L U R", { late: 5, unseen: first[1] ? [] : [3] })),
+    ]
+    for (const [i, one] of sides.entries()) {
+      readings.add(one, !!i)
+      readings.finish(one, !!i)
+    }
+    const span = readings.dispute()
+    const start = span.states[0]
+    const inside = again.map((seen) => paused("F L L' U", { at: 500, start, unseen: seen ? [] : [1] }))
+    assert.equal(readings.bridge(span, inside), true)
+    const { events } = log(readings, options)
+    return [named(events).join(' '), list(events, 'gap').length, events.at(-1).verified]
+  }
+  // A layer may have sprung back. Both new readings drop L L', so their
+  // agreement does not prove that nothing happened.
+  const open = ['R U F', 1, false]
+  assert.deepEqual(read([false, false], [false, false]), open)
+  // One sighting is enough, whichever search made it.
+  assert.deepEqual(read([false, false], [true, false]), [text, 0, true])
+  assert.deepEqual(read([false, false], [false, true]), [text, 0, true])
+  assert.deepEqual(read([true, false], [false, false]), [text, 0, true])
+  // The backward search misread L as L', so it saw a rest in another state.
+  assert.deepEqual(read([false, true], [false, false]), open)
 })
 
 test('readings that differ everywhere, or over a long stretch, are not bridged', () => {
