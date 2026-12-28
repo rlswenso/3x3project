@@ -19,6 +19,11 @@ import { slotOf } from '../src/offline/decoder/project.js'
 import { blindSpans, trace } from '../src/offline/decoder/trace.js'
 import { readLog } from '../src/offline/record.js'
 import { replay } from '../src/trial.js'
+import { rejoin } from '../src/offline/decoder/bridge.js'
+import { DEFAULT } from '../src/vision/colors.js'
+import { renderFree } from './fixtures/free-fixture.js'
+import { detectedFrame } from './fixtures/frame.js'
+import { restingCamera } from '../src/offline/decoder/resting.js'
 
 const pose = 'URFDLB'
 const state = turn(SOLVED, "F'")
@@ -176,6 +181,82 @@ test('a late report of a cover vetoes cached turns, including after another clea
   r.add(reading({ blind: [] }), false)
   assert.deepEqual(moves(read(r)), ['R'])
   assert.equal(replay(read(r)).gap, true)
+})
+
+test('a bridge realigns rest cameras when its step count changes', () => {
+  const before = { steps: [1, 2, 3, 4], poses: [], rests: ['a', 'b', 'c', 'd', 'e'] }
+  const span = { fromMs: 250, toMs: 650 }
+  for (const [moves, rests, expected] of [
+    ['L', undefined, ['a', 'b', 'd', 'e']],
+    ['L B R', ['x', null, 'y', 'z'], ['a', 'x', null, 'y', 'z', 'e']],
+    ['L B R', undefined, ['a', 'b', null, null, 'd', 'e']],
+    ['', undefined, ['a', 'b', 'e']],
+  ]) {
+    const joined = rejoin(
+      before,
+      [1, 3],
+      { steps: moves.split(' ').filter(Boolean), poses: [], rests },
+      span,
+      false,
+    )
+    assert.equal(joined.rests.length, joined.steps.length + 1)
+    assert.deepEqual(joined.rests, expected)
+  }
+})
+
+test('clear observations supersede a one-sided bridge in either arrival order', () => {
+  for (const first of [false, true]) {
+    const r = new Readings(options)
+    r.add(reading({ blind: [{ from: 725, to: 865 }] }), first, true)
+    r.add(reading({ blind: [] }), !first)
+    assert.deepEqual(moves(read(r)), ['R'])
+    r.add(reading({ blind: [] }), first)
+    assert.deepEqual(moves(read(r)), ['R', 'F'])
+    assert.ok(r.complete())
+  }
+})
+
+test('a valid timing pair replaces a rejected pair after loss', () => {
+  for (const first of [true, false])
+    for (const retryFirst of [true, false]) {
+      const r = new Readings(options)
+      const late = reading()
+      late.steps[1].to = 990
+      r.add(late, first)
+      if (retryFirst) r.add(reading(), first)
+      r.add(reading(), !first)
+      if (!retryFirst) r.add(reading(), first)
+      const log = read(r)
+      assert.deepEqual(moves(log), ['R', 'F'])
+      assert.equal(log.events.filter((e) => e.type === 'move').at(-1).atMs, 850)
+      assert.equal(replay(log).verified, false)
+    }
+})
+
+test('a shifted cube inside the crop resumes tracking without erasing the cover', () => {
+  const initialState = 'R U B L D F'.split(' ').reduce(turn, SOLVED)
+  const first = detectedFrame(renderFree(initialState))
+  const camera = restingCamera(first, initialState, DEFAULT)
+  assert.ok(camera)
+  const decoder = new Decoder({
+    initialState,
+    colors: DEFAULT,
+    options: { cameras: 6, states: 30, rounds: 2, keep: 2, regrips: 0 },
+  })
+  decoder.learn(first, camera)
+  decoder.begin(0)
+  decoder.step(first, 20)
+  const blank = { ...first, data: new Uint8ClampedArray(first.data.length).fill(120), faces: undefined }
+  for (const t of [40, 120, 220]) decoder.step(blank, t)
+  assert.equal(decoder.search.frames.length, 1)
+  const x = camera.x + 3.35 * camera.s
+  const moved = { ...blank, data: renderFree(initialState, { x }) }
+  for (const t of [320, 350, 380, 410]) decoder.step(moved, t)
+  const last = decoder.search.frames.at(-1)
+  assert.equal(last.atMs, 410)
+  assert.ok(Math.abs(last.cameras[last.leaders[0].camera].camera.x - x) < camera.s / 2)
+  assert.deepEqual(trace(decoder.search).blind, [{ from: 20, to: 320 }])
+  assert.deepEqual(trace(decoder.search).steps, [])
 })
 
 test('a stale end time cannot anchor the first turn after a gap', () => {

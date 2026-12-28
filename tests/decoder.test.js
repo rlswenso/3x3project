@@ -668,7 +668,7 @@ function race(options) {
   return { opened, results, analysis, send }
 }
 
-test('a gap starts one search from each end and agreement ends both', () => {
+test('a gap starts two searches and only final agreement ends both', () => {
   const options = clip("R U F'")
   const { opened, results, send } = race(options)
   assert.equal(opened.length, 1)
@@ -680,6 +680,10 @@ test('a gap starts one search from each end and agreement ends both', () => {
   send(1, { covered: 1, trace: reading("R U F'") })
   assert.equal(results.length, 0)
   send(2, { covered: 1, trace: reading("R U F'") })
+  assert.equal(results.length, 0)
+  send(2, { trace: reading("R U F'") })
+  assert.equal(results.length, 0)
+  send(1, { trace: reading("R U F'") })
   assert.equal(results.length, 1)
   assert.ok(replay(results[0].log).verified)
   assert.equal(results[0].stats.moves, 3)
@@ -687,6 +691,53 @@ test('a gap starts one search from each end and agreement ends both', () => {
   assert.equal(results[0].stats.decoder.interruption, null)
   assert.equal(results[0].media.codec, 'vp8')
   assert.ok(opened.every((w) => w.ended))
+})
+
+test('matching progress cannot hide a trailing loss or verify an interrupted search', () => {
+  const options = clip("R U F'")
+  for (const stop of ['loss', 'timeout', 'failure']) {
+    const { opened, results, send, analysis } = race(options)
+    send(0, gapped(options))
+    for (const i of [1, 2]) send(i, { covered: 1, trace: reading("R U F'") })
+    assert.equal(results.length, 0)
+    send(1, { trace: reading("R U F'") })
+    if (stop === 'timeout') analysis.settle(true)
+    else {
+      send(
+        2,
+        stop === 'loss'
+          ? { trace: { ...reading("R U F'"), blind: [{ from: 1500, to: 1800 }] } }
+          : { error: 'Lost' },
+      )
+      for (let i = 3; i < opened.length; i++) send(i, { error: 'Lost' })
+    }
+    assert.equal(results.length, 1)
+    assert.equal(replay(results[0].log).verified, false)
+    assert.equal(results[0].stats.gaps, 1)
+    assert.deepEqual(named(results[0].log.events), ['R', 'U', "F'"])
+  }
+})
+
+test('a final regrip appears only on a joined visible tail', () => {
+  const options = clip('R')
+  const pose = regrip(FACE, 'y')
+  for (const lost of [false, true]) {
+    const r = new Readings(options)
+    r.add(reading('R'), false)
+    r.add(reading('R'), true)
+    const final = reading('R')
+    final.poses.push({ atMs: 500, pose }, { atMs: 3100, pose: FACE })
+    if (lost) final.blind = [{ from: 300, to: 550 }]
+    r.add(final, false)
+    r.finish(final, false)
+    const result = log(r, options)
+    assert.deepEqual(named(result.events), ['R'])
+    assert.equal(replay(result).pose, lost ? FACE : pose)
+    assert.deepEqual(
+      list(result.events, 'pose').map((p) => p.atMs),
+      lost ? [0] : [0, 500],
+    )
+  }
 })
 
 test('disagreement runs the deeper searches, then keeps what was confirmed', () => {
