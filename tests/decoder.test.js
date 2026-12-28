@@ -9,7 +9,7 @@ import { restingCamera } from '../src/offline/decoder/resting.js'
 import { blindSpans, trace } from '../src/offline/decoder/trace.js'
 import { Search } from '../src/offline/decoder/search.js'
 import { Decoder } from '../src/offline/decoder/decoder.js'
-import { Analysis, STAGES, limitMs } from '../src/offline/analysis.js'
+import { Analysis, STAGES, limitMs, merge } from '../src/offline/analysis.js'
 import { readLog } from '../src/offline/record.js'
 import { replay } from '../src/trial.js'
 import { acquire } from '../src/tracking/acquire.js'
@@ -770,6 +770,30 @@ test('a first reading stays only when it holds every confirmed turn in order, st
   assert.equal(kept("D R U F'", 'R U', { at: 0 }), 'R U')
   // The same turn from the same state, but long after the confirmed one.
   assert.equal(kept("R U F'", 'R U', { at: 1100 }), 'R U')
+})
+
+const shown = ({ events }) =>
+  events
+    .filter((e) => !['pose', 'finish'].includes(e.type))
+    .map((e) => e.move ?? e.type)
+    .join(' ')
+
+test('a loss outside the solve does not discard the first reading', () => {
+  const options = clip('R U', { startMs: 1000, endMs: 4000 })
+  const kept = (...blind) => {
+    const readings = new Readings(options)
+    readings.add({ ...reading(''), blind }, false)
+    const { log } = merge({ ...partly(options, 'R'), options }, readings, 2)
+    return [shown(log), log.events.find((e) => e.type === 'gap').atMs]
+  }
+  const first = ['R gap', 300]
+  assert.deepEqual(kept(), first)
+  // Before the solve starts, and after it ends.
+  assert.deepEqual(kept({ from: 700, to: 960 }), first)
+  assert.deepEqual(kept({ from: 4000, to: 4200 }), first)
+  // A loss that reaches into the solve before the first gap still counts.
+  assert.deepEqual(kept({ from: 700, to: 1100 }), ['gap', 0])
+  assert.deepEqual(kept({ from: 1100, to: 1200 }), ['gap', 0])
 })
 
 test('a final regrip appears only on a joined visible tail', () => {

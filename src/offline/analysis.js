@@ -67,9 +67,12 @@ export function merge(base, readings, searches, stopped = false, bridged = 0) {
   const firstGap = base.log.events.find((e) => e.type === 'gap')
   const coversLoss = readings.losses.every(
     (b) =>
-      firstGap &&
-      firstGap.atMs <= Math.round(b.from - options.startMs) &&
-      !base.log.events.some((e) => e.type === 'recovery' && e.atMs >= firstGap.atMs),
+      // A cover before or after the solve hides none of its turns.
+      b.to <= options.startMs ||
+      b.from >= options.endMs ||
+      (firstGap &&
+        firstGap.atMs <= Math.round(b.from - options.startMs) &&
+        !base.log.events.some((e) => e.type === 'recovery' && e.atMs >= firstGap.atMs)),
   )
   const agrees = holds(base.log, turnsIn({ initialState: options.initialState, events }))
   if (coversLoss && agrees && count(base.log.events, 'move') && !verified) {
