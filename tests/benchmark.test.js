@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { cases, settings } from '../bench/cases.mjs'
 import { runCase, snapshot, summary } from '../bench/pilot.mjs'
@@ -323,7 +325,7 @@ test('the longer cases keep the key in Node, and only they may pass the usual ca
     ['long-clean-30', 57, 2, 0],
     ['long-cover-30', 46, 1, 3],
   ]) {
-    const { clip, input, sequence } = chromeCase(id)
+    const { clip, input, maxFrames, timeoutMs } = chromeCase(id)
     const { initialState, colors, width, height, fps, times, endMs } = clip
     const startMs = -times[0]
     assert.deepEqual(input, {
@@ -338,11 +340,22 @@ test('the longer cases keep the key in Node, and only they may pass the usual ca
     assert.equal(clip.rotations, regrips)
     assert.equal(clip.covers.length, covers)
     assert.equal(clip.finalState, reference(''))
-    assert.ok(times.length <= sequence.maxFrames)
-    assert.equal(times.length > 450, id.startsWith('long'))
+    const long = id.startsWith('long')
+    assert.equal(times.length > 450, long)
+    assert.ok(times.length <= maxFrames)
+    assert.equal(maxFrames, long ? 1200 : 450)
+    assert.equal(timeoutMs, long ? 900000 : 180000 * (fps / 30))
   }
-  for (const id of ['0', 'warmup-30', 'visible-60', 'covered-60', 'late-30', 'undo-60'])
-    assert.equal(chromeCase(id).sequence, null)
+  // Every other case keeps 450 frames and 180 s, or 360 s for a 60 fps ending.
+  const names = ['warmup', 'visible', 'covered', 'late', 'undo', 'desk', 'lookback', 'lookback-grip']
+  for (const id of [...cases.keys(), ...names.flatMap((name) => [name + '-30', name + '-60'])]) {
+    const { clip, sequence, maxFrames, timeoutMs } = chromeCase(String(id))
+    const slower = /-60$/.test(id) && id !== 'warmup-60'
+    assert.equal(sequence, null)
+    assert.equal(maxFrames, 450)
+    assert.ok(clip.times.length <= maxFrames)
+    assert.equal(timeoutMs, slower ? 360000 : 180000, String(id))
+  }
   for (const id of ['long-clean-60', 'ten-45', 'toString']) assert.throws(() => chromeCase(id), /Expected/)
 })
 
@@ -369,12 +382,22 @@ test('a longer sequence separates an exact read, an honest gap and each explicit
   assert.deepEqual(failures({ lastMs: run.lastMs - 33 }), ['missing final frame'])
   assert.deepEqual(failures({ lastMs: undefined }), ['missing final frame'])
   assert.deepEqual(failures({ interruption: 'timeout' }), ['timeout'])
+  const slow = { ...log, elapsedMs: log.elapsedMs + 5 }
+  assert.deepEqual(scoreSequence(slow, clip, run).failures, ['wrong clock'])
   for (const [none, reason] of [
     [{ pending: true, timedOut: true }, 'timeout'],
     [{ pending: true }, 'no result'],
     [{ error: 'x' }, 'error'],
   ])
     assert.deepEqual(scoreSequence(null, clip, none), { outcome: 'failed', failures: [reason] })
+
+  // Every turn right, but the log itself does not vouch for them.
+  events.at(-1).verified = false
+  const unsure = scoreSequence(log, clip, run)
+  assert.equal(unsure.exact, true)
+  assert.equal(unsure.outcome, 'unresolved')
+  assert.deepEqual(unsure.failures, [])
+  events.at(-1).verified = true
 
   // An offset inside the tolerance is reported. Beyond it the event is wrong.
   events[4].atMs += 40
@@ -427,6 +450,16 @@ test('covers in a long solve need their own gaps, and losing the rest of it is u
   assert.equal(good.outcome, 'cover pass')
   assert.equal(good.spans.length, 3)
 
+  // Resume from the stickers as they were before the hidden turn.
+  const resumed = log.events.find((e) => e.type === 'recovery')
+  const { state } = resumed
+  resumed.state = stateAfter(covers[0].from)
+  assert.notEqual(resumed.state, state)
+  const misread = scoreSequence(log, clip, run)
+  assert.equal(misread.outcome, 'failed')
+  assert.ok(misread.failures.includes('wrong state'))
+  resumed.state = state
+
   // Stop at the first cover and never resume.
   const at = log.events.findIndex((e) => e.type === 'gap')
   log.events = [...log.events.slice(0, at + 1), finish]
@@ -438,4 +471,46 @@ test('covers in a long solve need their own gaps, and losing the rest of it is u
   const blind = scoreSequence(log, clip, run)
   assert.ok(blind.failures.includes('cover without a gap'))
   assert.equal(blind.wrongConfirmations, 2)
+})
+
+// A stand-in replaces Chrome, so this needs no browser. It never closes.
+test('the driver stops a Chrome that stalls or will not close, and keeps a finished page', async (t) => {
+  const driver = fileURLToPath(new URL('../bench/chrome.mjs', import.meta.url))
+  const standIn = fileURLToPath(new URL('fixtures/stand-in-chrome.mjs', import.meta.url))
+  const temporary = scratch(t)
+  const drive = async (id, mode) => {
+    const env = {
+      ...process.env,
+      CHROME: standIn,
+      STAND_IN: mode,
+      STAND_IN_CASE: id,
+      BENCH_LIMIT_MS: '2500',
+      TMPDIR: temporary,
+    }
+    const child = spawn(process.execPath, [driver, id], { env, timeout: 12000 })
+    let out = ''
+    let err = ''
+    child.stdout.on('data', (data) => (out += data))
+    child.stderr.on('data', (data) => (err += data))
+    const code = await new Promise((resolve) => child.on('close', resolve))
+    return { code, err, shown: out && JSON.parse(out) }
+  }
+  const [stalled, oldStalled, late, oldLate] = await Promise.all([
+    drive('ten-30', 'stall'),
+    drive('undo-30', 'stall'),
+    drive('ten-30', 'late'),
+    drive('undo-30', 'late'),
+  ])
+  assert.equal(stalled.code, 1, stalled.err)
+  assert.deepEqual(stalled.shown.score, { outcome: 'failed', failures: ['timeout'] })
+  assert.equal(oldStalled.code, 1)
+  assert.match(oldStalled.err, /Timed out after 2500 ms/)
+  // The page was complete in time. Only the closing hung.
+  assert.equal(late.code, 0, late.err)
+  assert.equal(late.shown.score.outcome, 'exact')
+  assert.equal(late.shown.chromeExit, null)
+  // The older cases have always required a clean exit as well.
+  assert.equal(oldLate.code, 1)
+  assert.match(oldLate.err, /Chrome did not close cleanly/)
+  assert.deepEqual(readdirSync(temporary), [])
 })

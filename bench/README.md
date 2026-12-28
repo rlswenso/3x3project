@@ -34,7 +34,7 @@ Compare `analysisMs` separately from generation and encoding. The direction time
 
 The [driver](chrome.mjs) serves generated RGBA pictures in order on an ephemeral loopback port. It supplies the scan and offsets the clock so the first encoded frame has timestamp zero. Node keeps the script, cover bounds and true camera positions. The [test page](chrome-page.js) encodes VP8 WebM in memory at a requested 12 Mbps. For numbered cases it runs the real first reader and one first-stage search per direction, serially, even if the first reader succeeds. It merges interim reports and final traces. Numbered cases skip concurrent scheduling, early settlement, deeper passes and bridging. The worker's blind intervals are video-relative. The score and matched turns are relative to the solve start.
 
-Chrome runs headless with a fresh temporary profile and camera and microphone access disabled for this page. The load waits up to three minutes for the worker result, or six for the longer 60 fps endings below. The [longer sequences](#longer-sequences) have their own limits. Chrome exits after printing the DOM. The profile is removed after exit. No test page, input or output is added to the app server or the Hydra stage. A failed clock or safety check exits 1 after printing the score. Inspect `exact`, `coverPass` and any open spans separately.
+Chrome runs headless with a fresh temporary profile and camera and microphone access disabled for this page. The load waits up to three minutes for the worker result, or six for the longer 60 fps endings below. The [longer sequences](#longer-sequences) have their own limits. Chrome exits after printing the DOM. At the time limit the driver stops the Chrome it started, after up to five more seconds for a page that is about to be printed. A run without a result by then fails as a timeout: the longer sequences still print their JSON, every other case exits 1 with a message. If the result was complete but Chrome would not close, the longer sequences are still scored and every other case exits 1. The profile is removed after exit. No test page, input or output is added to the app server or the Hydra stage. A failed clock or safety check exits 1 after printing the score. Inspect `exact`, `coverPass` and any open spans separately.
 
 ### Matched endings after U2 R2
 
@@ -54,7 +54,7 @@ An ending exits 1 if `score.endingPass` is false. Compare `expected` with `confi
 
 ### Longer sequences
 
-Four fixed clips test whether pose estimates and cost hold up beyond a warm-up. All use the real coordinator, 480×270 and two exposure samples. Run one command at a time and let other heavy work finish first, since the analysis time is a wall time.
+Four fixed clips measure turns, cube state and cost beyond a warm-up. All use the real coordinator, 480×270 and two exposure samples. Run one command at a time and let other heavy work finish first, since the analysis time is a wall time.
 
 ```sh
 node --test tests/benchmark.test.js operator/covered.test.mjs
@@ -64,44 +64,46 @@ node bench/chrome.mjs long-clean-30 > long-clean-30.json
 node bench/chrome.mjs long-cover-30 > long-cover-30.json
 ```
 
-| Case | Clip | Frame cap | Time limit |
-| --- | --- | ---: | ---: |
-| `ten-30`, `ten-60` | Seed 801, ten visible turns with two regrips, 4.1 s | 450 | 180 s, 360 s |
-| `long-clean-30` | Seed 901, a 57-turn solve at an ordinary pace with two regrips, 28.7 s | 1200 | 900 s |
-| `long-cover-30` | Seed 911, a 46-turn solve with one regrip and three covers, 29.9 s. Two covers hide one turn each, the middle one hides none. | 1200 | 900 s |
+| Case               | Clip                                                                                                                          | Frame cap |   Time limit |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------- | --------: | -----------: |
+| `ten-30`, `ten-60` | Seed 801, ten visible turns with two regrips, 4.1 s                                                                           |       450 | 180 s, 360 s |
+| `long-clean-30`    | Seed 901, a 57-turn solve at an ordinary pace with two regrips, 28.7 s                                                        |      1200 |        900 s |
+| `long-cover-30`    | Seed 911, a 46-turn solve with one regrip and three covers, 29.9 s. Two covers hide one turn each, the middle one hides none. |      1200 |        900 s |
 
 The limits belong to these cases in [chrome-input.mjs](chrome-input.mjs). Every other case keeps 450 frames and its old time limit. The time limit covers generation, encoding and analysis. The page receives the pictures, scan, colors, clock and interval. The turns, covers and true camera poses stay in Node.
 
+The score checks the turns, their times and the cube state. It does not check regrips or any other pose event, including the pose at a recovery. A log with missing or invented regrips can still be `exact`, so these cases do not show that regrips were read correctly.
+
 `score.outcome` and the exit code keep the results apart:
 
-| Outcome | Exit | Meaning |
-| --- | ---: | --- |
-| `exact` | 0 | Every turn right and in time, no gap, verified finish |
-| `cover pass` | 0 | Every visible turn right, one recovered gap per cover, unverified finish |
-| `unresolved` | 2 | Nothing false was claimed, but visible turns or a recovery are missing. Publish it as an open baseline, never among the passes. |
-| `failed` | 1 | `score.failures` names each reason, such as `timeout`, `missing final frame`, `wrong confirmation` or `silent omission` |
+| Outcome      | Exit | Meaning                                                                                                                                                                                                                             |
+| ------------ | ---: | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `exact`      |    0 | Every turn right and in time, no gap, verified finish                                                                                                                                                                               |
+| `cover pass` |    0 | Every visible turn right, one recovered gap per cover, unverified finish                                                                                                                                                            |
+| `unresolved` |    2 | No checked claim was false, but the read is incomplete or unconfirmed: turns or a recovery are missing inside a gap, or every turn is right and the finish is not verified. Publish it as an open baseline, never among the passes. |
+| `failed`     |    1 | `score.failures` names each reason, such as `timeout`, `missing final frame`, `wrong confirmation` or `silent omission`                                                                                                             |
 
 - `renderMs` is generation in Node. `inputMs` is generation, transfer and encoding together. `encodeMs` is the part of `inputMs` not spent waiting for a picture. Chrome encodes while the page waits, so this is a lower bound on encoding work. `analysisMs` starts after the file is complete.
 - `wrongConfirmations` counts logged turns that are out of order, hidden or away from any such turn. `unmatched` lists the latter, with the distance to the nearest turn of that name. A small distance suggests a late event, a large one an invented turn. `silentOmissions` counts turns missing without a gap.
 - `timing` gives the distance from each accepted event to the end of its turn. `gapMs` is the total length of all gaps, including the covers.
 - `directions` has frames, coverage and time for each search in each direction. After a timeout it holds the last progress seen.
-- `chromeExit` is not 0 when Chrome hung while closing. A page printed before that still counts. Without one the case fails as `no result`.
+- `chromeExit` is not 0 when Chrome hung while closing, and null when the driver had to stop it. A page printed before that still counts. Without one the case fails as `no result`.
 
 One run each on 28 December 2026, headless Chrome 159 on a Mac that was also busy with other work. Generated clips only. Times are in seconds and are not a speed comparison.
 
 Exact:
 
-| Case | Frames | Generation | Input in total | Analysis | Turns | Worst timing |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `ten-30` | 151 | 6.3 | 6.5 | 9.2 | 10 of 10 | 45 ms |
-| `ten-60` | 302 | 13.1 | 13.6 | 19.5 | 10 of 10 | 18 ms |
-| `long-clean-30` | 889 | 43.9 | 45.2 | 60.3 | 57 of 57 | 64 ms |
+| Case            | Frames | Generation | Input in total | Analysis |    Turns | Worst timing |
+| --------------- | -----: | ---------: | -------------: | -------: | -------: | -----------: |
+| `ten-30`        |    151 |        8.5 |            8.8 |     13.9 | 10 of 10 |        45 ms |
+| `ten-60`        |    302 |       13.1 |           13.6 |     19.5 | 10 of 10 |        18 ms |
+| `long-clean-30` |    889 |       43.9 |           45.2 |     60.3 | 57 of 57 |        64 ms |
 
 Unresolved baseline, not a pass:
 
-| Case | Frames | Generation | Input in total | Analysis | Visible turns | Gap |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `long-cover-30` | 924 | 78.7 | 80.0 | 330.8 | 13 of 44 | 9.8 s to the end, 20.1 s, never recovered |
+| Case            | Frames | Generation | Input in total | Analysis | Visible turns | Gap                                       |
+| --------------- | -----: | ---------: | -------------: | -------: | ------------: | ----------------------------------------- |
+| `long-cover-30` |    924 |       78.7 |           80.0 |    330.8 |      13 of 44 | 9.8 s to the end, 20.1 s, never recovered |
 
 All four had no wrong confirmation and no silent omission. The covered solve stops at its first cover. All three search stages read the whole clip in both directions without resuming.
 

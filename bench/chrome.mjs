@@ -12,19 +12,26 @@ import { readLog } from '../src/offline/record.js'
 import { score, scoreEnding, scoreSequence } from './score.mjs'
 
 const id = process.argv[2]
-const { clip, input, warmup, finalHold, sequence } = chromeCase(id)
+const { clip, input, warmup, finalHold, sequence, maxFrames, ...limit } = chromeCase(id)
 if (process.argv[3] !== undefined) {
   assert.equal(process.argv[3], '--profile')
   input.options.profileSearch = true
 }
 const { times, endMs } = clip
-assert.ok(times.length <= (sequence?.maxFrames ?? 450))
+assert.ok(times.length <= maxFrames)
+// Tests shorten the time limit with BENCH_LIMIT_MS. Nothing can raise it.
+const timeoutMs = Math.min(limit.timeoutMs, Number(process.env.BENCH_LIMIT_MS) || Infinity)
 const root = new URL('../', import.meta.url)
 const modules = /^\/(?:vendor\/mediabunny|bench\/chrome-page|src\/(?:[a-z-]+\/)*[a-z-]+)\.js$/
 const page = `<!doctype html><title>pending</title>
   <img src="/wait" alt=""><script type="module" src="/bench/chrome-page.js"></script>`
 let next = 0
 let hold
+// Answer the pending page load once. A later one gets a new `hold`.
+const release = (status, headers) => {
+  hold?.writeHead(status, headers).end()
+  hold = undefined
+}
 let finished = false
 let timedOut = false
 let renderMs = 0
@@ -51,7 +58,7 @@ const server = createServer(async ({ method, headers, url }, res) => {
     }
     if (url === '/ready') {
       finished = true
-      hold?.writeHead(204).end()
+      release(204)
       return res.writeHead(204).end()
     }
     if (url === '/picture/' + next && next < times.length) {
@@ -74,24 +81,33 @@ server.listen(0, '127.0.0.1')
 await once(server, 'listening')
 const host = '127.0.0.1:' + server.address().port
 const profile = await mkdtemp(join(tmpdir(), 'cube-chrome-'))
-// The longer 60 fps pair doubles the frame count and can exhaust all
-// three search stages. Give both members the same budget per frame.
-const timeoutMs = sequence?.timeoutMs ?? (finalHold ? 180000 * (clip.fps / 30) : 180000)
+let child
+let html = ''
+let stopping
+// Only the child started below, even if it hangs or a helper keeps its pipes.
+const stop = () => {
+  child?.kill('SIGKILL')
+  child?.stdout.destroy()
+  child?.stderr.destroy()
+}
 const deadline = setTimeout(() => {
+  // A page that is about to be printed gets a moment. It holds the finished
+  // result, or how far each search got. Otherwise there is nothing to wait for.
+  const printing = finished ? !html.includes('</title>') : !!hold
   timedOut = !finished
   finished = true
-  hold?.writeHead(408).end()
+  release(408)
+  stopping = setTimeout(stop, printing ? 5000 : 0)
 }, timeoutMs)
 // Chrome gives up on a request without an answer after about five minutes.
 // Have a longer case ask again before that, up to its own deadline.
 const renew = setInterval(() => {
   if (!sequence || finished || !hold) return
-  hold.writeHead(302, { Location: '/wait', 'Cache-Control': 'no-store' }).end()
-  hold = undefined
+  release(302, { Location: '/wait', 'Cache-Control': 'no-store' })
 }, 120000)
 try {
   const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-  const child = spawn(chrome, [
+  child = spawn(chrome, [
     '--headless',
     '--dump-dom',
     '--disable-background-networking',
@@ -102,13 +118,16 @@ try {
     '--user-data-dir=' + profile,
     'http://' + host + '/',
   ])
-  let html = ''
   child.stdout.setEncoding('utf8').on('data', (data) => (html += data))
   child.stderr.pipe(process.stderr)
   const [code] = await once(child, 'close')
   // Chrome sometimes hangs while closing, after it has printed the page. A
-  // longer case keeps that measurement and reports the exit code beside it.
-  if (!sequence) assert.equal(code, 0)
+  // longer case keeps that measurement and reports the exit code beside it,
+  // or null if the driver had to stop Chrome.
+  if (!sequence) {
+    assert.ok(!timedOut, `Timed out after ${timeoutMs} ms without a result`)
+    assert.equal(code, 0, `Chrome did not close cleanly, exit code ${code}`)
+  }
   const title = html.match(/<title>([^<]+)<\/title>/)?.[1]
   const shown = title && title !== 'pending' ? JSON.parse(decodeURIComponent(title)) : { pending: true }
   const { log, error, pending, ...metrics } = shown
@@ -144,7 +163,9 @@ try {
   }
 } finally {
   clearTimeout(deadline)
+  clearTimeout(stopping)
   clearInterval(renew)
   server.close()
+  server.closeAllConnections()
   await rm(profile, { recursive: true, force: true, maxRetries: 2 })
 }

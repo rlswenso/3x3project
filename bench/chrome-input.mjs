@@ -68,6 +68,12 @@ export function chromeCase(id) {
     }
   }
   const startMs = -times[0]
+  // The longer 60 fps pair doubles the frame count and can exhaust all
+  // three search stages. Give both members the same budget per frame.
+  const { maxFrames, timeoutMs } = sequence ?? {
+    maxFrames: 450,
+    timeoutMs: finalHold ? 180000 * (fps / 30) : 180000,
+  }
   const input = {
     useCoordinator: !!(named || sequence),
     width,
@@ -76,5 +82,5 @@ export function chromeCase(id) {
     times: times.map((t) => t + startMs),
     options: { initialState, colors, startMs, endMs: endMs + startMs, source: 'automatic' },
   }
-  return { clip, input, warmup, finalHold, sequence }
+  return { clip, input, warmup, finalHold, sequence, maxFrames, timeoutMs }
 }
