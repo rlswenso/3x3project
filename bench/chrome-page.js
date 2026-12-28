@@ -1,6 +1,7 @@
 // Test page served on loopback by chrome.mjs. Only generated pixels, the
 // scan and clock reach Chrome. The observer keeps the key in Node.
-async function encode({ width, height, times, fps }) {
+// `spent` receives the time spent waiting for pictures, apart from encoding.
+async function encode({ width, height, times, fps }, spent = {}) {
   const { Output, BufferTarget, VideoSample, VideoSampleSource, WebMOutputFormat } =
     await import('/vendor/mediabunny.js')
   const output = new Output({ format: new WebMOutputFormat(), target: new BufferTarget() })
@@ -9,10 +10,13 @@ async function encode({ width, height, times, fps }) {
   await output.start()
   const canvas = new OffscreenCanvas(width, height)
   const context = canvas.getContext('2d')
+  spent.pictureMs = 0
   for (const [i, ms] of times.entries()) {
+    const asked = performance.now()
     const response = await fetch('/picture/' + i)
     if (!response.ok) throw Error('Missing generated picture ' + i)
     const data = new Uint8ClampedArray(await response.arrayBuffer())
+    spent.pictureMs += performance.now() - asked
     context.putImageData(new ImageData(data, width, height), 0, 0)
     const duration = i + 1 < times.length ? times[i + 1] - ms : 1000 / fps
     const sample = new VideoSample(canvas, { timestamp: ms / 1000, duration: duration / 1000 })
@@ -39,13 +43,16 @@ function analyze(job, progress) {
   })
 }
 
+const report = (value) => (document.title = encodeURIComponent(JSON.stringify(value)))
+
 async function run() {
   const { Analysis, STAGES, merge } = await import('/src/offline/analysis.js')
   const { Readings, endEvidence } = await import('/src/offline/decoder/readings.js')
   const input = await (await fetch('/input')).json()
   const { options } = input
   const start = performance.now()
-  const blob = await encode(input)
+  const spent = {}
+  const blob = await encode(input, spent)
   const encoded = performance.now()
   // The short warm-up exercises the same concurrent workers, retries,
   // agreement checks and early settlement as a Chrome recording.
@@ -56,6 +63,8 @@ async function run() {
       analysis.onmessage = ({ data }) => {
         if (data.error) reject(Error(data.error))
         else if (data.progress == null) resolve(data)
+        // Left in the page if time runs out, to show how far each search got.
+        else report({ pending: true, directions: analysis.runs ?? [] })
       }
       analysis.postMessage({ blob, options })
     })
@@ -63,7 +72,9 @@ async function run() {
       browser: navigator.userAgent,
       bytes: blob.size,
       inputMs: encoded - start,
+      encodeMs: encoded - start - spent.pictureMs,
       decoded: media.frames,
+      lastMs: media.lastMs,
       videoFps: media.fps,
       analysisMs: wallMs,
       directions: stats.decoder?.runs ?? [],
@@ -116,9 +127,9 @@ async function run() {
 }
 
 try {
-  document.title = encodeURIComponent(JSON.stringify(await run()))
+  report(await run())
 } catch (error) {
-  document.title = encodeURIComponent(JSON.stringify({ error: error.stack ?? error.message }))
+  report({ error: error.stack ?? error.message })
 } finally {
   await fetch('/ready')
 }

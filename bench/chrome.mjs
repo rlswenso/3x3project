@@ -9,22 +9,24 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { chromeCase } from './chrome-input.mjs'
 import { readLog } from '../src/offline/record.js'
-import { score, scoreEnding } from './score.mjs'
+import { score, scoreEnding, scoreSequence } from './score.mjs'
 
 const id = process.argv[2]
-const { clip, input, warmup, finalHold } = chromeCase(id)
+const { clip, input, warmup, finalHold, sequence } = chromeCase(id)
 if (process.argv[3] !== undefined) {
   assert.equal(process.argv[3], '--profile')
   input.options.profileSearch = true
 }
 const { times, endMs } = clip
-assert.ok(times.length <= 450)
+assert.ok(times.length <= (sequence?.maxFrames ?? 450))
 const root = new URL('../', import.meta.url)
 const modules = /^\/(?:vendor\/mediabunny|bench\/chrome-page|src\/(?:[a-z-]+\/)*[a-z-]+)\.js$/
 const page = `<!doctype html><title>pending</title>
   <img src="/wait" alt=""><script type="module" src="/bench/chrome-page.js"></script>`
 let next = 0
 let hold
+let finished = false
+let timedOut = false
 let renderMs = 0
 const server = createServer(async ({ method, headers, url }, res) => {
   const reply = (type, data) => {
@@ -42,11 +44,13 @@ const server = createServer(async ({ method, headers, url }, res) => {
     if (url === '/') return reply('text/html', page)
     if (url === '/input') return reply('application/json', JSON.stringify(input))
     // Keep page load pending until the asynchronous workers have finished.
+    if (url === '/wait' && finished) return res.writeHead(204).end()
     if (url === '/wait' && !hold) {
       hold = res
       return
     }
     if (url === '/ready') {
+      finished = true
       hold?.writeHead(204).end()
       return res.writeHead(204).end()
     }
@@ -72,8 +76,19 @@ const host = '127.0.0.1:' + server.address().port
 const profile = await mkdtemp(join(tmpdir(), 'cube-chrome-'))
 // The longer 60 fps pair doubles the frame count and can exhaust all
 // three search stages. Give both members the same budget per frame.
-const timeoutMs = finalHold ? 180000 * (clip.fps / 30) : 180000
-const deadline = setTimeout(() => hold?.writeHead(408).end(), timeoutMs)
+const timeoutMs = sequence?.timeoutMs ?? (finalHold ? 180000 * (clip.fps / 30) : 180000)
+const deadline = setTimeout(() => {
+  timedOut = !finished
+  finished = true
+  hold?.writeHead(408).end()
+}, timeoutMs)
+// Chrome gives up on a request without an answer after about five minutes.
+// Have a longer case ask again before that, up to its own deadline.
+const renew = setInterval(() => {
+  if (!sequence || finished || !hold) return
+  hold.writeHead(302, { Location: '/wait', 'Cache-Control': 'no-store' }).end()
+  hold = undefined
+}, 120000)
 try {
   const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
   const child = spawn(chrome, [
@@ -91,24 +106,45 @@ try {
   child.stdout.setEncoding('utf8').on('data', (data) => (html += data))
   child.stderr.pipe(process.stderr)
   const [code] = await once(child, 'close')
-  assert.equal(code, 0)
+  // Chrome sometimes hangs while closing, after it has printed the page. A
+  // longer case keeps that measurement and reports the exit code beside it.
+  if (!sequence) assert.equal(code, 0)
   const title = html.match(/<title>([^<]+)<\/title>/)?.[1]
-  assert.ok(title && title !== 'pending', 'Chrome did not finish the diagnostic')
-  const { log, error, ...metrics } = JSON.parse(decodeURIComponent(title))
-  if (error) throw Error(error)
-  assert.equal(metrics.decoded, times.length)
-  const checked = readLog(log)
-  const result = finalHold ? scoreEnding(checked, clip, metrics.suggested) : score(checked, clip)
-  console.log(JSON.stringify({ id, renderMs, ...metrics, score: result }))
-  if (
-    log.elapsedMs !== Math.round(endMs) ||
-    !result.safe ||
-    (warmup && !result.exact) ||
-    (finalHold && !result.endingPass)
-  )
-    process.exitCode = 1
+  const shown = title && title !== 'pending' ? JSON.parse(decodeURIComponent(title)) : { pending: true }
+  const { log, error, pending, ...metrics } = shown
+  if (sequence) {
+    const result = scoreSequence(log ? readLog(log) : null, clip, { ...shown, timedOut })
+    console.log(
+      JSON.stringify({
+        id,
+        chromeExit: code,
+        frames: times.length,
+        renderMs,
+        error,
+        ...metrics,
+        score: result,
+      }),
+    )
+    // An honest gap is neither a pass nor a failure. Give it its own code.
+    process.exitCode = { failed: 1, unresolved: 2 }[result.outcome] ?? 0
+  } else {
+    assert.ok(!pending, 'Chrome did not finish the diagnostic')
+    if (error) throw Error(error)
+    assert.equal(metrics.decoded, times.length)
+    const checked = readLog(log)
+    const result = finalHold ? scoreEnding(checked, clip, metrics.suggested) : score(checked, clip)
+    console.log(JSON.stringify({ id, renderMs, ...metrics, score: result }))
+    if (
+      log.elapsedMs !== Math.round(endMs) ||
+      !result.safe ||
+      (warmup && !result.exact) ||
+      (finalHold && !result.endingPass)
+    )
+      process.exitCode = 1
+  }
 } finally {
   clearTimeout(deadline)
+  clearInterval(renew)
   server.close()
   await rm(profile, { recursive: true, force: true, maxRetries: 2 })
 }

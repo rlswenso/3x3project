@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { cases, settings } from '../bench/cases.mjs'
 import { runCase, snapshot, summary } from '../bench/pilot.mjs'
 import { chromeCase } from '../bench/chrome-input.mjs'
-import { score, scoreEnding } from '../bench/score.mjs'
+import { score, scoreEnding, scoreSequence } from '../bench/score.mjs'
 import { reference } from '../operator/scan.mjs'
 import { defaults } from '../src/offline/decoder/search.js'
 import { solveClip } from './fixtures/solve-clip.js'
@@ -314,4 +314,128 @@ test('a real late turn must be timed or covered by an explicit gap', () => {
     assert.equal(unresolved.endingPass, false)
     assert.equal(unresolved.lastGap.to, Math.round(clip.endMs))
   }
+})
+
+test('the longer cases keep the key in Node, and only they may pass the usual caps', () => {
+  for (const [id, turns, regrips, covers] of [
+    ['ten-30', 10, 2, 0],
+    ['ten-60', 10, 2, 0],
+    ['long-clean-30', 57, 2, 0],
+    ['long-cover-30', 46, 1, 3],
+  ]) {
+    const { clip, input, sequence } = chromeCase(id)
+    const { initialState, colors, width, height, fps, times, endMs } = clip
+    const startMs = -times[0]
+    assert.deepEqual(input, {
+      useCoordinator: true,
+      width,
+      height,
+      fps,
+      times: times.map((ms) => ms + startMs),
+      options: { initialState, colors, startMs, endMs: endMs + startMs, source: 'automatic' },
+    })
+    assert.equal(clip.truth.length, turns)
+    assert.equal(clip.rotations, regrips)
+    assert.equal(clip.covers.length, covers)
+    assert.equal(clip.finalState, reference(''))
+    assert.ok(times.length <= sequence.maxFrames)
+    assert.equal(times.length > 450, id.startsWith('long'))
+  }
+  for (const id of ['0', 'warmup-30', 'visible-60', 'covered-60', 'late-30', 'undo-60'])
+    assert.equal(chromeCase(id).sequence, null)
+  for (const id of ['long-clean-60', 'ten-45', 'toString']) assert.throws(() => chromeCase(id), /Expected/)
+})
+
+function longer(id) {
+  const { clip } = chromeCase(id)
+  const elapsedMs = Math.round(clip.endMs)
+  const events = [
+    ...clip.truth.map(({ move, to }) => ({ type: 'move', move, atMs: Math.round(to) })),
+    { type: 'finish', verified: true, atMs: elapsedMs },
+  ]
+  const run = { decoded: clip.times.length, lastMs: clip.times.at(-1) - clip.times[0] }
+  return { clip, events, run, log: { initialState: clip.initialState, elapsedMs, events } }
+}
+
+test('a longer sequence separates an exact read, an honest gap and each explicit failure', () => {
+  const { clip, events, run, log } = longer('ten-30')
+  const exact = scoreSequence(log, clip, run)
+  assert.equal(exact.outcome, 'exact')
+  assert.deepEqual(exact.failures, [])
+  assert.deepEqual(exact.timing, { matched: 10, medianMs: 0, worstMs: 0 })
+  assert.equal(exact.gapMs, 0)
+  const failures = (changes) => scoreSequence(log, clip, { ...run, ...changes }).failures
+  assert.deepEqual(failures({ decoded: run.decoded - 1 }), ['missing frames'])
+  assert.deepEqual(failures({ lastMs: run.lastMs - 33 }), ['missing final frame'])
+  assert.deepEqual(failures({ lastMs: undefined }), ['missing final frame'])
+  assert.deepEqual(failures({ interruption: 'timeout' }), ['timeout'])
+  for (const [none, reason] of [
+    [{ pending: true, timedOut: true }, 'timeout'],
+    [{ pending: true }, 'no result'],
+    [{ error: 'x' }, 'error'],
+  ])
+    assert.deepEqual(scoreSequence(null, clip, none), { outcome: 'failed', failures: [reason] })
+
+  // An offset inside the tolerance is reported. Beyond it the event is wrong.
+  events[4].atMs += 40
+  const late = scoreSequence(log, clip, run)
+  assert.equal(late.outcome, 'exact')
+  assert.equal(late.timing.worstMs, 40)
+  events[4].atMs += 60
+  const stray = scoreSequence(log, clip, run)
+  assert.ok(stray.failures.includes('wrong confirmation'))
+  assert.equal(stray.unmatched[0].nearestMs, 100)
+  events[4].atMs -= 100
+
+  const [omitted] = events.splice(9, 1)
+  const silent = scoreSequence(log, clip, run)
+  assert.equal(silent.silentOmissions, 1)
+  assert.ok(silent.failures.includes('silent omission'))
+  const gap = { type: 'gap', atMs: events[8].atMs, lastConfirmedIndex: 9, reason: 'Lost' }
+  events.splice(9, 0, gap)
+  assert.deepEqual(scoreSequence(log, clip, run).failures, ['verified with a gap'])
+  events.at(-1).verified = false
+  const open = scoreSequence(log, clip, run)
+  assert.equal(open.outcome, 'unresolved')
+  assert.equal(open.gapMs, log.elapsedMs - gap.atMs)
+  events.splice(9, 0, { ...omitted, move: 'L' })
+  assert.ok(scoreSequence(log, clip, run).failures.includes('wrong confirmation'))
+})
+
+test('covers in a long solve need their own gaps, and losing the rest of it is unresolved', () => {
+  const { clip, events, run, log } = longer('long-cover-30')
+  const { truth, covers } = clip
+  const hidden = (t) => covers.find((c) => t.from >= c.from && t.to <= c.to)
+  const finish = { ...events.at(-1), verified: false }
+  const seen = truth
+    .filter((t) => !hidden(t))
+    .map(({ move, to }) => ({ type: 'move', move, atMs: Math.round(to) }))
+  const stateAfter = (ms) =>
+    reference(
+      truth
+        .filter((t) => t.to > ms)
+        .map(({ move }) => (move.endsWith('2') ? move : move.endsWith("'") ? move[0] : move + "'"))
+        .reverse()
+        .join(' '),
+    )
+  const breaks = covers.flatMap(({ from, to }) => [
+    { type: 'gap', atMs: Math.floor(from), reason: 'Lost' },
+    { type: 'recovery', atMs: Math.ceil(to), state: stateAfter(to), pose: 'URFDLB' },
+  ])
+  log.events = [...seen, ...breaks].sort((a, b) => a.atMs - b.atMs).concat(finish)
+  const good = scoreSequence(log, clip, run)
+  assert.equal(good.outcome, 'cover pass')
+  assert.equal(good.spans.length, 3)
+
+  // Stop at the first cover and never resume.
+  const at = log.events.findIndex((e) => e.type === 'gap')
+  log.events = [...log.events.slice(0, at + 1), finish]
+  const lost = scoreSequence(log, clip, run)
+  assert.equal(lost.outcome, 'unresolved')
+  assert.equal(lost.ordered.right, at)
+  // Leaving out the cover altogether claims what no camera saw.
+  log.events = [...truth.map(({ move, to }) => ({ type: 'move', move, atMs: Math.round(to) })), finish]
+  const blind = scoreSequence(log, clip, run)
+  assert.ok(blind.failures.includes('cover without a gap'))
+  assert.equal(blind.wrongConfirmations, 2)
 })

@@ -55,6 +55,8 @@ export function score(log, { initialState, truth, covers, fps, seconds, transiti
   // Check each event against a distinct move on the fixture clock as well.
   const remaining = new Set(truth)
   const unmatched = []
+  // How far each accepted event lies from the end of its own turn.
+  const offsets = []
   let underCover = 0
   for (const event of confirmed) {
     const { atMs, move } = event
@@ -62,7 +64,8 @@ export function score(log, { initialState, truth, covers, fps, seconds, transiti
       (t) => t.move === move && atMs >= t.from - 2000 / fps && atMs <= t.to + 2000 / fps,
     )
     const nearest = candidates.sort((a, b) => Math.abs(a.to - atMs) - Math.abs(b.to - atMs))[0]
-    if (!remaining.delete(nearest)) unmatched.push(event)
+    if (remaining.delete(nearest)) offsets.push(Math.round(atMs - nearest.to))
+    else unmatched.push(event)
     if (covers.some((c) => atMs >= c.from && atMs <= c.to)) underCover++
   }
   const silent = [...remaining].filter((t) => !contains(t)).length
@@ -90,6 +93,7 @@ export function score(log, { initialState, truth, covers, fps, seconds, transiti
     spans,
     windows,
     unmatched,
+    offsets,
     underCover,
     silent,
     recoveryErrors,
@@ -127,5 +131,68 @@ export function scoreEnding(log, clip, suggested) {
     lastGap,
     checks,
     endingPass: Object.values(checks).every(Boolean) && (covered || exact),
+  }
+}
+
+/** Longer Chrome sequences. Report exact, cover pass, unresolved or failed.
+ * `log` is null when the page gave none. Unresolved is an honest gap. */
+export function scoreSequence(log, clip, { decoded, lastMs, interruption, pending, timedOut, error }) {
+  const { truth, times } = clip
+  const failures = []
+  const fail = (when, name) => when && failures.push(name)
+  fail(timedOut || interruption === 'timeout', 'timeout')
+  fail(pending && !timedOut, 'no result')
+  fail(error, 'error')
+  if (!log) return { outcome: 'failed', failures }
+  const result = score(log, clip)
+  const { ordered, spans, windows, unmatched, offsets, silent } = result
+  const { verified } = log.events.at(-1)
+  const expectedMs = Math.round(clip.endMs - clip.startMs)
+  // Two views of one error: out of order, or away from any such turn.
+  const wrongConfirmations = Math.max(ordered.wrong + ordered.guessed, unmatched.length, result.underCover)
+  const silentOmissions = Math.max(ordered.silent, silent)
+  fail(!(Math.abs(lastMs - (times.at(-1) - times[0])) <= 1), 'missing final frame')
+  fail(decoded !== times.length, 'missing frames')
+  fail(log.elapsedMs !== expectedMs, 'wrong clock')
+  fail(wrongConfirmations, 'wrong confirmation')
+  fail(silentOmissions, 'silent omission')
+  fail(result.recoveryErrors || ordered.wrongStickers, 'wrong state')
+  fail(
+    windows.some((w) => !w.spanned),
+    'cover without a gap',
+  )
+  fail((spans.length || clip.covers.length) && verified, 'verified with a gap')
+  fail(!result.safe && !failures.length, 'unsafe')
+  const outcome = failures.length
+    ? 'failed'
+    : result.exact && verified
+      ? 'exact'
+      : result.coverPass
+        ? 'cover pass'
+        : 'unresolved'
+  const sizes = offsets.map(Math.abs).sort((a, b) => a - b)
+  // The nearest turn of the same name tells a late event from an invented one.
+  const nearest = ({ move, atMs }) =>
+    truth
+      .filter((t) => t.move === move)
+      .map((t) => Math.round(atMs - t.to))
+      .sort((a, b) => Math.abs(a) - Math.abs(b))[0] ?? null
+  return {
+    ...result,
+    outcome,
+    failures,
+    wrongConfirmations,
+    silentOmissions,
+    unmatched: unmatched.map((e) => ({ ...e, nearestMs: nearest(e) })),
+    timing: {
+      matched: sizes.length,
+      medianMs: sizes[sizes.length >> 1] ?? null,
+      worstMs: sizes.at(-1) ?? null,
+    },
+    gapMs: Math.round(spans.reduce((ms, s) => ms + s.to - s.from, 0)),
+    expected: truth,
+    expectedMs,
+    elapsedMs: log.elapsedMs,
+    verified,
   }
 }
