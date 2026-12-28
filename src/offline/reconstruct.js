@@ -5,7 +5,7 @@ import { acquire } from '../tracking/acquire.js'
 import { clear, measure, rest, sampler, symbols } from '../tracking/evidence.js'
 import { angularDistance, closestPose, locate, rotationBetween } from '../tracking/pose.js'
 import { surfaces } from '../tracking/surfaces.js'
-import { aligned, Trajectory } from './trajectory.js'
+import { aligned, bodyAligned, Trajectory } from './trajectory.js'
 import { bridgeCenter, gripPose, pickupPose, stationaryPair } from './center-bridge.js'
 import { deskEvidence } from './desk-match.js'
 
@@ -227,7 +227,7 @@ export class Reconstructor {
     }
     const observation = { fit, read, blobs: frame.faces.blobs }
     if (ptsMs > this.end) {
-      if (dt <= MAX_INTERVAL_MS && this.atEndpoint(observation)) this.confirmCrossing(ptsMs, fit)
+      if (dt <= MAX_INTERVAL_MS && this.atEndpoint(observation)) this.confirmCrossing(ptsMs, observation)
       else this.lose('Unresolved motion at finish', this.end)
       return
     }
@@ -320,7 +320,7 @@ export class Reconstructor {
   }
 
   commit() {
-    const { state, camera, move, at } = this.crossing
+    const { state, camera, move, at, settled } = this.crossing
     // A turn may begin immediately after a regrip. An aligned endpoint
     // can confirm that the rigid basis settled before the layer departed.
     if (
@@ -336,12 +336,31 @@ export class Reconstructor {
     this.state = state
     this.camera = camera
     this.motion = this.crossing = null
+    // Replay the stable part of the regrip only after committing the
+    // turn, so a rejected quarter crossing cannot leak a pose event.
+    if (settled) {
+      this.rigid(settled.camera, settled.at)
+      if (settled.lastAt > settled.at) this.rigid(settled.lastCamera, settled.lastAt)
+    }
   }
 
-  confirmCrossing(pts, camera) {
-    this.crossing.hold ??= pts
-    this.crossing.hits++
-    if (this.crossing.hits >= 3 && pts - this.crossing.hold >= HOLD_MS) {
+  confirmCrossing(pts, { fit: camera, blobs }) {
+    const pending = this.crossing
+    const change = angularDistance(camera, pending.lastCamera ?? pending.camera)
+    if (change > 48) return this.lose('Orientation changed without visible rotation', pts)
+    pending.lastCamera = camera
+    if (pts <= this.end) {
+      if (!bodyAligned(camera, blobs, pending.move[0])) pending.settled = null
+      else if (!pending.settled || change > 7 || angularDistance(camera, pending.settled.camera) > 5)
+        pending.settled = { camera, at: pts }
+      if (pending.settled) {
+        pending.settled.lastCamera = camera
+        pending.settled.lastAt = pts
+      }
+    }
+    pending.hold ??= pts
+    pending.hits++
+    if (pending.hits >= 3 && pts - pending.hold >= HOLD_MS) {
       this.commit()
       this.camera = camera
     }
@@ -353,7 +372,7 @@ export class Reconstructor {
 
   advance(observation, pts) {
     if (this.crossing && this.atEndpoint(observation)) {
-      this.confirmCrossing(pts, observation.fit)
+      this.confirmCrossing(pts, observation)
       return
     }
     const motion = this.motion ?? new Trajectory(this.state, this.camera, pts)
@@ -379,6 +398,7 @@ export class Reconstructor {
       // only while its measured detent remains a viable hypothesis.
       // These ambiguous frames cannot contribute to a settled endpoint.
       if (!issue && !crossing && motion.atDetent(this.crossing.move) && pts - this.crossing.at <= HOLD_MS) {
+        this.crossing.settled = null
         this.crossing.hold = null
         this.crossing.hits = 0
         return

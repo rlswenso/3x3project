@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { FACES, SOLVED, regrip, turn, project } from '../src/cube.js'
+import { turnSummary } from '../src/offline/record.js'
 import { replay } from '../src/trial.js'
 import { Reconstructor } from '../src/offline/reconstruct.js'
 import { renderFree } from './fixtures/free-fixture.js'
@@ -195,6 +196,7 @@ test('whole cube rotations establish poses without permuting stickers', () => {
       )
       assert.equal(replay(log).state, mixed)
       assert.equal(replay(log).pose, regrip(FACES, name))
+      assert.equal(turnSummary(log), '0.00 HTM/s')
     }
   }
 })
@@ -214,6 +216,60 @@ test('a layer leaving immediately after a regrip still uses its original center 
   )
   assert.equal(replay(log).pose, pose)
   assert.equal(replay(log).state, turn(mixed, 'R'))
+})
+
+// Fixed-center R2 projects onto different faces as the grip changes. The
+// reader sees only pixels and timestamps, including a short final rest.
+function regrippedHalf(start, step, jump = false) {
+  const middle = regrip(start, 'y')
+  const final = regrip(middle, 'x')
+  const frames = []
+  const show = (state, pose, action = '', degrees = 0) => {
+    const view = { action, degrees, seed: frames.length + 12, noise: 3 }
+    frames.push(renderFree(project(state, pose), view))
+  }
+  for (let i = 0; i < 5; i++) show(mixed, start)
+  for (let angle = step; angle <= 90; angle += step) show(mixed, start, 'y', angle)
+  const face = FACES[middle.indexOf('R')]
+  for (let angle = step; angle <= 180; angle += step) show(mixed, middle, face, angle)
+  const after = turn(mixed, 'R2')
+  if (!jump) for (let angle = step; angle <= 90; angle += step) show(after, middle, 'x', angle)
+  for (let i = 0; i < (jump ? 14 : 5); i++) show(after, final)
+  const pts = (i) => (i * 1000) / 60
+  const engine = new Reconstructor({
+    initialState: mixed,
+    startMs: 0,
+    endMs: Math.round(pts(frames.length - 1)),
+  })
+  frames.forEach((data, i) => engine.push(data, width, height, pts(i)))
+  return { ...engine.finish(), middle, final, after }
+}
+
+test('at 60 fps a regrip during half-turn confirmation keeps its own timestamp and fixed centers', () => {
+  for (const start of [FACES, regrip(FACES, 'z')])
+    for (const step of [15, 18]) {
+      const { log, stats, middle, final, after } = regrippedHalf(start, step)
+      assert.deepEqual(
+        log.events.slice(1, -1).map((e) => e.rotation ?? e.move ?? e.reason),
+        ['y', 'R2', 'x'],
+      )
+      assert.equal(replay(log, 1).pose, middle)
+      assert.equal(replay(log, 1).state, mixed)
+      assert.equal(replay(log, 2).state, after)
+      assert.equal(replay(log).pose, final)
+      assert.equal(replay(log).state, after)
+      assert.equal(stats.moves, 1)
+      assert.equal(stats.regrips, 2)
+      assert.equal(log.events[3].atMs, Math.round(((4 + 360 / step) * 1000) / 60))
+      assert.equal(turnSummary(log), 'R2 · ' + (1000 / log.elapsedMs).toFixed(2) + ' HTM/s')
+    }
+})
+
+test('a whole-grip jump without intermediate views cannot certify the adjoining layer motion', () => {
+  const { log } = regrippedHalf(FACES, 15, true)
+  assert.equal(replay(log).gap, true)
+  assert.equal(turnSummary(log), 'Rate unavailable')
+  assert.equal(replay(log).state, mixed)
 })
 
 function assertGap(frames, options) {
