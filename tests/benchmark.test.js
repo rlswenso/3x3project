@@ -267,6 +267,95 @@ test('a faster unsafe case is worse, even in a complete report', (t) => {
   assert.ok(lost.worse.includes('missed'))
 })
 
+test('a complete set fails on one safe but worse case, or one case unsafe on both sides', (t) => {
+  const [base, candidate] = [scratch(t), scratch(t)]
+  for (const index of cases.keys()) {
+    store(base, index, undefined, old)
+    store(candidate, index)
+  }
+  const run = () => compare(...sides(base, candidate), { source: old })
+  store(candidate, 1, (r) => (r.on.score.coverPass = false))
+  const lost = run()
+  assert.equal(lost.compared, 24)
+  assert.deepEqual([lost.worse, lost.unsafe.candidate], [[1], []])
+  assert.equal(lost.passed, false)
+  const unsafe = (r) => (r.on.score.safe = false)
+  store(base, 1, unsafe, old)
+  store(candidate, 1, unsafe)
+  const both = run()
+  assert.equal(both.compared, 24)
+  assert.deepEqual([both.worse, both.unsafe], [[], { base: [1], candidate: [1] }])
+  assert.equal(both.passed, false)
+})
+
+test('each judged check alone makes a case worse', (t) => {
+  const [base, candidate] = [scratch(t), scratch(t)]
+  const more = (name) => (s) => s[name]++
+  const orderedMore = (name) => (s) => s.ordered[name]++
+  const checks = {
+    safe: (s) => (s.safe = false),
+    exact: (s) => (s.exact = false),
+    coverPass: (s) => (s.coverPass = false),
+    verified: (s) => (s.ordered.markedVerified = false),
+    endStateRight: (s) => (s.ordered.endStateRight = false),
+    right: (s) => s.ordered.right--,
+    wrong: orderedMore('wrong'),
+    guessed: orderedMore('guessed'),
+    underCover: more('underCover'),
+    silent: more('silent'),
+    sequenceSilent: orderedMore('silent'),
+    missed: orderedMore('missed'),
+    unmatched: (s) => s.unmatched.push(s.confirmed[0]),
+    recoveryErrors: more('recoveryErrors'),
+    missedCovers: (s) => (s.windows[0].spanned = false),
+    gaps: (s) => s.spans.push(s.spans[0]),
+    unrecovered: (s) => (s.spans[0].recovered = false),
+  }
+  for (const [name, change] of Object.entries(checks)) {
+    // Only a visible case can be exact and verified. Only a covered one has a gap.
+    const index = ['exact', 'verified'].includes(name) ? 0 : 1
+    store(base, index, undefined, old)
+    store(candidate, index, (r) => change(r.on.score))
+    const row = compare(...sides(base, candidate), { source: old }).cases.find((c) => c.index === index)
+    assert.deepEqual([row.worse, row.better], [[name], []])
+  }
+})
+
+test('missing options and impossible values are invalid cases and never stop the report', (t) => {
+  const [base, candidate] = [scratch(t), scratch(t)]
+  const faults = [
+    (r) => delete r.on.options,
+    (r) => (r.on.options = null),
+    (r) => (r.on.score.silent = -1),
+    (r) => (r.on.score.ordered.wrong = -1),
+    (r) => (r.on.score.recoveryErrors = 0.5),
+    (r) => (r.on.suggested = -1),
+    (r) => (r.on.directions[0].frames = r.on.directions[0].progress[0].frame = -1),
+    (r) => (r.on.score.spans = [{ from: 2, to: 1, recovered: false }]),
+    (r) => (r.on.score.windows = [{ from: 2, to: 1, spanned: true }]),
+    (r) => (r.on.score.confirmed[0].move = 'ZZ'),
+    (r) => delete r.node,
+    (r) => delete r.arch,
+    (r) => delete r.platform,
+  ]
+  // The same fault on both sides, so no difference between them can reveal it.
+  for (const index of cases.keys()) {
+    store(base, index, faults[index], old)
+    store(candidate, index, faults[index])
+  }
+  const r = compare(...sides(base, candidate), { source: old })
+  assert.deepEqual(
+    r.invalid.map((m) => [m.index, m.set]),
+    faults.flatMap((_, index) => [
+      [index, 'base'],
+      [index, 'candidate'],
+    ]),
+  )
+  assert.equal(r.compared, cases.length - faults.length)
+  assert.equal(r.passed, false)
+  assert.equal(summary(candidate).invalid.length, faults.length)
+})
+
 test('stale, failed, invalid and mismatched pairs are listed apart', (t) => {
   const [base, candidate] = [scratch(t), scratch(t)]
   for (const index of cases.keys()) {

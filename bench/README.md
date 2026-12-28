@@ -41,7 +41,7 @@ The report starts with `"label": "PARTIAL: 1 of 24 cases compared"` and `"passed
 
 - `searchMs` per direction and `peakKiB`, each with base, candidate and ratio. A ratio below 1 is faster or smaller. One pair is one noisy measurement, so do not read a small change as a speed gain.
 - `worse` and `better`: the checks that moved. More wrong turns, guesses, silent omissions, missed turns, recovery errors or gaps are worse. So is losing a right turn, an exact sequence, a cover pass, a verified finish or the right ending. Time and memory never appear here.
-- `base` and `candidate`: the confirmed `moves`, each blind interval in `intervals`, and the counts behind those checks. `openMs` is the total length of the intervals. It is shown but not judged.
+- `base` and `candidate`: the confirmed `moves`, each blind interval in `intervals`, and the counts behind those checks. `openMs` is the total length of the intervals. It is shown but not judged. The finish time is not judged either, and the report leaves it out.
 
 `passed` needs all 24 cases compared, no case that got worse and no unsafe candidate case. A candidate that replaces a guess with an honest gap is listed as both better and worse, so read that case. Speed cannot make up for either list.
 

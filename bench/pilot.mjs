@@ -14,6 +14,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { cases, settings } from './cases.mjs'
+import { MOVE } from '../operator/covered.mjs'
 import { defaults } from '../src/offline/decoder/search.js'
 
 const root = realpathSync(fileURLToPath(new URL('../', import.meta.url)))
@@ -54,12 +55,16 @@ function measure(index, variant) {
 const machine = ({ node, arch, platform }) => [node, arch, platform].join(' ')
 const finite = (...values) => values.every(Number.isFinite)
 const boolean = (...values) => values.every((v) => typeof v === 'boolean')
+const count = (n) => Number.isInteger(n) && n >= 0
+const interval = ({ from, to }) => finite(from, to) && from <= to
 
 // Checks everything the reports read, so one malformed case cannot stop them.
 function wellFormed(record) {
-  const { on, off } = record
+  const { on, off, node, arch, platform } = record
+  if (![node, arch, platform].every((v) => v && typeof v === 'string')) throw Error('Unknown machine')
   if (!/^[a-f0-9]{64}$/.test(on.digest) || on.digest !== off.digest) throw Error('Mismatched input')
   for (const result of [on, off]) {
+    if (!result.options || typeof result.options !== 'object') throw Error('Invalid options')
     const {
       confirmed,
       spans,
@@ -74,14 +79,11 @@ function wellFormed(record) {
     } = result.score
     if (
       ![confirmed, spans, windows, unmatched].every(Array.isArray) ||
-      !confirmed.every((m) => typeof m?.move === 'string' && finite(m.atMs)) ||
-      !windows.every((w) => w && finite(w.from, w.to) && boolean(w.spanned)) ||
+      !confirmed.every((m) => MOVE.test(m?.move) && finite(m.atMs)) ||
+      !windows.every((w) => w && interval(w) && boolean(w.spanned)) ||
       !spans.every(
         (s) =>
-          s &&
-          finite(s.from, s.to) &&
-          boolean(s.recovered) &&
-          (!s.recovered || boolean(s.midTurn, s.stateRight)),
+          s && interval(s) && boolean(s.recovered) && (!s.recovered || boolean(s.midTurn, s.stateRight)),
       ) ||
       !boolean(exact, coverPass, safe, ordered.endStateRight, ordered.markedVerified) ||
       ![
@@ -94,19 +96,20 @@ function wellFormed(record) {
         ordered.missed,
         ordered.withheld,
         ordered.silent,
-      ].every(Number.isInteger)
+      ].every(count)
     )
       throw Error('Invalid score')
     if (
       result.id !== String(record.index) ||
       result.directions.length !== 2 ||
       ![result.peakKiB, result.wallMs, result.renderMs].every((n) => Number.isFinite(n) && n > 0) ||
-      !Number.isInteger(result.suggested) ||
+      !count(result.suggested) ||
       result.directions.some(
         (d, i) =>
           d.name !== ['forward', 'backward'][i] ||
           !Number.isFinite(d.searchMs) ||
           !(d.searchMs > 0) ||
+          !count(d.frames) ||
           !d.frames ||
           d.progress.at(-1).frame !== d.frames,
       )

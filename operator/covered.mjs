@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { FACES, SOLVED, turn, validate } from '../src/cube.js'
 import { replay } from '../src/trial.js'
 
-const MOVE = /^[URFDLB][2']?$/
+export const MOVE = /^[URFDLB][2']?$/
 
 export function parseKey(text) {
   const list = []
