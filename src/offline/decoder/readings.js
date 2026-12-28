@@ -66,8 +66,8 @@ export function turnsOf({ steps, poses, blind = [], checks = [] }, start, backwa
     const before = state
     const list = moves([run])
     for (const { move } of list) state = turn(state, move)
-    const { from, to, first } = run
-    return { before, after: state, from, to, first, moves: list, poses, blind }
+    const { from, to, first, last } = run
+    return { before, after: state, from, to, first, last, moves: list, poses, blind }
   })
 }
 
@@ -77,6 +77,15 @@ function dropsTurns(trace, start, backward) {
   const kept = turnsOf(trace, start, backward).flatMap((t) => t.moves)
   return kept.reduce((n, { move }) => n + (move.endsWith('2') ? 2 : 1), 0) < read
 }
+
+// Whether some layer turned further in these steps than it ended up turned.
+// A slice is left out. It often stands for the last bit of a single turn.
+const undone = (steps) =>
+  [...FACES].some((_, face) => {
+    const own = steps.filter((s) => s.face === face)
+    const q = own.reduce((n, { prime }) => n + (prime ? 3 : 1), 0) % 4
+    return own.length > (q === 3 ? 1 : q)
+  })
 
 export const together = (a, b) => Math.max(a.from, b.from) <= Math.min(a.to, b.to) + MATCH_MS
 const alike = (a, b) => a.before === b.before && a.after === b.after && together(a, b)
@@ -104,6 +113,7 @@ export class Readings {
     this.losses = []
     this.latest = [[], []]
     this.traces = [[], []]
+    this.current = []
     this.tried = new Set()
   }
 
@@ -157,6 +167,7 @@ export class Readings {
     const own = this.known[+backward]
     const other = this.known[+!backward]
     const list = this.read(trace, backward)
+    this.current[+backward] = { trace, list }
     let news = false
     for (const one of list) {
       // A guessed bridge step cannot corroborate another reading or
@@ -328,6 +339,42 @@ export class Readings {
     return this.joinReason(last, one) === 'joined'
   }
 
+  // The steps of each reading from one confirmed turn to another, where it has
+  // both. The same turn made twice in a row can match, so take the closest.
+  stepsOf(pick) {
+    return [0, 1].flatMap((side) =>
+      [...this.traces[side], this.current[side] ?? []].flat().flatMap(({ trace, list }) => {
+        const find = (one) => {
+          const [from, to] = side ? [one.reverseFrom, one.reverseTo] : [one.from, one.to]
+          const off = (t) => Math.abs(t.from - from) + Math.abs(t.to - to)
+          return list.filter((t) => alike(t, one)).sort((a, b) => off(a) - off(b))[0]
+        }
+        const range = pick(find, trace.steps.length)
+        return range ? [trace.steps.slice(...range)] : []
+      }),
+    )
+  }
+
+  // A turn and its inverse leave no trace in the states, so the turns on either
+  // side still join. If any search read such a pair there, both may have
+  // happened. A search that saw nothing does not disprove it. Only confirming
+  // the pair does, as the turns beside it are then no longer neighbors.
+  dropsBetween(last, one) {
+    return this.stepsOf((find, end) => {
+      const a = last && find(last)
+      const b = one && find(one)
+      return (last && !a) || (one && !b) ? null : [a ? a.last + 1 : 0, b ? b.first : end]
+    }).some(undone)
+  }
+
+  // The same inside one turn. U2 U' reaches the state of U, by another route.
+  dropsInside(one) {
+    return this.stepsOf((find) => {
+      const t = find(one)
+      return t && [t.first, t.last + 1]
+    }).some(undone)
+  }
+
   // Turning can go on right after a cover, so no rest shows the state. Both
   // searches holding the same states through several turns in a row shows it
   // too. The cover stays a gap, and the log resumes where the first turn starts.
@@ -345,7 +392,10 @@ export class Readings {
     return start
   }
 
-  /** The longest consistent run of confirmed turns, in order. */
+  /**
+   * The longest consistent run of confirmed turns, in order. A turn that hides
+   * others is left out at the end, when it has already linked its neighbors.
+   */
   chain() {
     const list = this.confirmed
       .filter((one) => this.eligible(one))
@@ -370,7 +420,7 @@ export class Readings {
     }
     const chain = []
     for (let one = best?.one; one; one = one.back) chain.unshift(one)
-    return chain
+    return chain.filter((one) => !this.dropsInside(one))
   }
 
   // Inspect an already selected chain without rescoring or mutating it.
@@ -384,7 +434,8 @@ export class Readings {
     for (let i = 0; i <= chain.length; i++) {
       const last = chain[i - 1]
       const one = chain[i]
-      const reason = chain.length ? this.joinReason(last, one) : 'empty-chain'
+      let reason = chain.length ? this.joinReason(last, one) : 'empty-chain'
+      if (reason === 'joined' && this.dropsBetween(last, one)) reason = 'dropped-turns'
       if (reason === 'joined' && one) continue
       const from = last?.from ?? this.startMs
       const to = one?.to ?? this.endMs
@@ -424,7 +475,8 @@ export class Readings {
       const j = list.findLastIndex((t) => t.after === goal && t.to <= to + SLACK_MS)
       if (i < 0) return { rank: 0 }
       if (j >= i) return { span: list.slice(i, j + 1), rank: 3 }
-      return { span: list.slice(i).filter((t) => t.to <= to + SLACK_MS), rank: 2 }
+      const span = list.slice(i).filter((t) => t.to <= to + SLACK_MS && !(after && alike(t, after)))
+      return { span, rank: 2 }
     })
     const [best, next] = inside.filter((r) => r.rank >= 2).sort((a, b) => b.rank - a.rank)
     if (!best || best.rank === 3 || !next) return best?.span ?? []
@@ -483,10 +535,13 @@ export class Readings {
     }
     for (const [i, one] of chain.entries()) {
       const last = chain[i - 1]
-      if (!this.joined(last, one)) {
+      if (!this.joined(last, one) || this.dropsBetween(last, one)) {
         open(last, one)
-        pose = poseAt(one.poses, one.recovery)
-        add('recovery', one.recovery, { source: 'offline', state: one.before, pose })
+        // Dropped turns change no state, so the next turn proves the state
+        // it starts from even when no rest was seen.
+        const recovery = one.recovery ?? one.from
+        pose = poseAt(one.poses, recovery)
+        add('recovery', recovery, { source: 'offline', state: one.before, pose })
       }
       const afterLoss = this.losses.some((b) => b.to <= one.from)
       const next = chain[i + 1]?.from ?? this.endMs

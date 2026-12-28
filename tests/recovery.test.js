@@ -295,9 +295,9 @@ test('known limit: a turn just before the next cover is lost even after a rest s
   }
 })
 
-test('known limit: a turn and its inverse without a rest are dropped from a resumed stretch', () => {
-  // Known limit, not a goal: D D' folds away as if it were search noise. No gap
-  // marks the two missing turns, but the earlier cover keeps the log unverified.
+test('a turn and its inverse without a rest leave a gap in a resumed stretch', () => {
+  // D D' is not logged, because nothing proves it. A second gap marks the place
+  // where the searches read the two turns, and the log stays unverified.
   const { log } = resumed([
     ...later,
     { face: 3, prime: 0, from: 1200, to: 1300 },
@@ -305,8 +305,7 @@ test('known limit: a turn and its inverse without a rest are dropped from a resu
     { face: 2, prime: 1, from: 1460, to: 1560 },
   ])
   assert.deepEqual(moves(log), ['R', 'F', 'U', "R'", "F'"])
-  assert.equal(log.events.filter((e) => e.type === 'gap').length, 1)
-  assert.equal(replay(log).gap, false)
+  assert.equal(log.events.filter((e) => e.type === 'gap').length, 2)
   assert.equal(replay(log).verified, false)
 })
 

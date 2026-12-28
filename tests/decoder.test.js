@@ -154,6 +154,120 @@ test('turns still fold without a visible rest, or when they add up', () => {
   assert.deepEqual(both("R U U' R'", { unseen: [1, 2] }).moves, ['R', "R'"])
 })
 
+// What two searches of the same clip make of it, turn names and gaps in order.
+const judged = (options, forward, backward) => {
+  const readings = new Readings(options)
+  for (const [i, one] of [forward, backward].entries()) {
+    readings.add(one, !!i)
+    readings.finish(one, !!i)
+  }
+  const read = log(readings, options)
+  const { events, suggestions } = read
+  assert.equal(readings.complete(), events.at(-1).verified)
+  return {
+    readings,
+    read,
+    turns: events
+      .flatMap((e) => (e.type === 'move' ? [e.move] : e.type === 'gap' ? ['gap'] : []))
+      .join(' '),
+    verified: events.at(-1).verified,
+    suggested: suggestions.flatMap((s) => s.moves),
+  }
+}
+const without = (trace, ...skip) => ({ ...trace, steps: trace.steps.filter((_, i) => !skip.includes(i)) })
+
+test('a pair dropped without a visible rest leaves a gap', () => {
+  for (const [text, shown] of [
+    ["R U U' F", 'R gap F'],
+    ["R U U' R'", 'gap'],
+    ["U U' F", 'gap F'],
+    ["R F U U'", 'R F gap'],
+    ["R D' D F", 'R gap F'],
+    // The state after U2 U' is known, but not that a single U led there.
+    ["R U2 U' F", 'R gap F'],
+    ['R U U2 F', 'R gap F'],
+  ]) {
+    const unseen = [0, 1, 2]
+    const { turns, verified, read } = judged(
+      clip(text),
+      paused(text, { unseen }),
+      paused(text, { unseen, late: 10 }),
+    )
+    assert.equal(turns, shown, text)
+    assert.equal(verified, false, text)
+    const end = replay(read)
+    assert.equal(end.verified, false, text)
+    if (!shown.endsWith('gap')) assert.equal(end.state, SOLVED, text)
+  }
+})
+
+test('a pair that only one search read, or only one kept, leaves a gap', () => {
+  const text = "R U U' F"
+  const options = clip(text)
+  const kept = paused(text)
+  const folded = paused(text, { unseen: [1], late: 10 })
+  for (const [forward, backward] of [
+    [kept, without(folded, 1, 2)],
+    [without(folded, 1, 2), kept],
+    [folded, without(kept, 1, 2)],
+    [kept, folded],
+    [folded, kept],
+  ]) {
+    const { turns, verified, suggested } = judged(options, forward, backward)
+    assert.equal(turns, 'R gap F')
+    assert.equal(verified, false)
+    // The turn after the gap is in the log and must not be proposed again.
+    assert.ok(!suggested.includes('F'), suggested.join(' '))
+  }
+})
+
+test('a gap for a dropped pair closes only when both searches confirm the pair', () => {
+  const text = "R U U' F"
+  const { readings } = judged(
+    clip(text),
+    paused(text, { unseen: [1] }),
+    paused(text, { unseen: [1], late: 10 }),
+  )
+  // A later search that sees no pair does not disprove it.
+  const blank = without(paused(text), 1, 2)
+  for (const side of [false, true]) {
+    readings.add(blank, side)
+    readings.finish(blank, side)
+  }
+  assert.equal(readings.complete(), false)
+  for (const side of [false, true]) {
+    readings.add(paused(text), side)
+    readings.finish(paused(text), side)
+  }
+  assert.equal(readings.complete(), true)
+  assert.deepEqual(named(log(readings, clip(text)).events), text.split(' '))
+})
+
+test('one half turn stays whole when a search fits it with a slice', () => {
+  const text = 'R U2 F'
+  const plain = paused(text)
+  const wobble = paused(text, { late: 10 })
+  // U, D and a slice that takes D back again, as saved clips show it.
+  const [first] = wobble.steps.splice(1, 2)
+  wobble.steps.splice(
+    1,
+    0,
+    { ...first, to: first.from + 40 },
+    { face: 3, prime: 0, from: first.from + 40, to: first.from + 70 },
+    { face: 6, prime: 0, from: first.from + 70, to: first.from + 100 },
+  )
+  for (const pair of [
+    [plain, plain],
+    [plain, wobble],
+    [wobble, plain],
+    [wobble, wobble],
+  ]) {
+    const { turns, verified } = judged(clip(text), ...pair)
+    assert.equal(turns, text)
+    assert.equal(verified, true)
+  }
+})
+
 test('a rest ends a run only in the state and at the time it was seen', () => {
   const read = (change) => {
     const trace = paused("R U U' F")
@@ -716,6 +830,21 @@ test('matching progress cannot hide a trailing loss or verify an interrupted sea
     assert.equal(results[0].stats.gaps, 1)
     assert.deepEqual(named(results[0].log.events), ['R', 'U', "F'"])
   }
+})
+
+test('an interrupted search still shows the gap for a pair it dropped', () => {
+  const text = "R U U' F"
+  const options = clip(text)
+  const { results, send, analysis } = race(options)
+  send(0, gapped(options))
+  for (const i of [1, 2]) send(i, { covered: 0.9, trace: paused(text, { unseen: [1] }) })
+  analysis.settle(true)
+  const { events } = results[0].log
+  assert.deepEqual(
+    events.filter((e) => ['move', 'gap'].includes(e.type)).map((e) => e.move ?? 'gap'),
+    ['R', 'gap', 'F'],
+  )
+  assert.equal(replay(results[0].log).verified, false)
 })
 
 // A first pass that read these turns, evenly spaced, before it lost the cube.

@@ -13,6 +13,7 @@ The local diagnostic export stores the explanation under `analysis.decoder.join`
 | `empty-chain` | No confirmed group survived selection. A solved state alone cannot verify a path. |
 | `state-mismatch` | The states on the two sides differ. This comparison runs before visibility checks. |
 | `visibility-loss` | The states agree but the interval overlaps a blind span in either reading or the accumulated losses. |
+| `dropped-turns` | The states agree in clear view, but a search read turns in between that cancel out and were never confirmed. |
 | `joined` | The states agree and none of those spans overlaps the comparison window. |
 
 `firstRejected` and `lastRejected` identify the earliest and latest failed comparisons along the selected chain. Both are null for an uninterrupted chain. `final` always describes the finish comparison. A recovered middle gap can leave a successful final comparison and an unverified full path. These boundaries describe one selected chain, independent of the order in which worker messages arrived.
