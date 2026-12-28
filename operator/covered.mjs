@@ -43,11 +43,11 @@ function settle(list) {
 function align(log, key) {
   const memo = new Map()
   const best = (i, j, open) => {
-    if (i === log.length && j === key.length) return { cost: 0, list: [] }
+    if (i === log.length && j === key.length) return { cost: 0 }
     const id = i + ',' + j + ',' + open
     if (memo.has(id)) return memo.get(id)
     const options = []
-    const step = (cost, kind, rest) => options.push({ cost: cost + rest.cost, list: [kind, ...rest.list] })
+    const step = (cost, kind, rest) => options.push({ cost: cost + rest.cost, kind, next: rest })
     const [entry, wanted] = [log[i], key[j]]
     if (entry && !entry.move) step(0, 'gap', best(i + 1, j, true))
     if (entry?.move) {
@@ -63,7 +63,10 @@ function align(log, key) {
     memo.set(id, pick)
     return pick
   }
-  return best(0, 0, false)
+  const first = best(0, 0, false)
+  const list = []
+  for (let state = first; state.next; state = state.next) list.push(state.kind)
+  return { cost: first.cost, list }
 }
 
 export function scoreCovered(log, { start, moves, seconds }) {

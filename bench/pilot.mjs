@@ -51,9 +51,12 @@ function measure(index, variant) {
   return JSON.parse(result.stdout)
 }
 
-function validate(record, index, source) {
-  if (record.index !== index || record.source !== source || !isDeepStrictEqual(record.spec, cases[index]))
-    throw Error('Different case or sources')
+const machine = ({ node, arch, platform }) => [node, arch, platform].join(' ')
+const finite = (...values) => values.every(Number.isFinite)
+const boolean = (...values) => values.every((v) => typeof v === 'boolean')
+
+// Checks everything the reports read, so one malformed case cannot stop them.
+function wellFormed(record) {
   const { on, off } = record
   if (!/^[a-f0-9]{64}$/.test(on.digest) || on.digest !== off.digest) throw Error('Mismatched input')
   for (const result of [on, off]) {
@@ -71,11 +74,21 @@ function validate(record, index, source) {
     } = result.score
     if (
       ![confirmed, spans, windows, unmatched].every(Array.isArray) ||
-      ![exact, coverPass, safe].every((v) => typeof v === 'boolean') ||
+      !confirmed.every((m) => typeof m?.move === 'string' && finite(m.atMs)) ||
+      !windows.every((w) => w && finite(w.from, w.to) && boolean(w.spanned)) ||
+      !spans.every(
+        (s) =>
+          s &&
+          finite(s.from, s.to) &&
+          boolean(s.recovered) &&
+          (!s.recovered || boolean(s.midTurn, s.stateRight)),
+      ) ||
+      !boolean(exact, coverPass, safe, ordered.endStateRight, ordered.markedVerified) ||
       ![
         silent,
         recoveryErrors,
         result.score.underCover,
+        ordered.right,
         ordered.wrong,
         ordered.guessed,
         ordered.missed,
@@ -85,8 +98,7 @@ function validate(record, index, source) {
     )
       throw Error('Invalid score')
     if (
-      result.id !== String(index) ||
-      !isDeepStrictEqual(result.options, { ...defaults, ...settings, glide: result === on }) ||
+      result.id !== String(record.index) ||
       result.directions.length !== 2 ||
       ![result.peakKiB, result.wallMs, result.renderMs].every((n) => Number.isFinite(n) && n > 0) ||
       !Number.isInteger(result.suggested) ||
@@ -101,6 +113,17 @@ function validate(record, index, source) {
     )
       throw Error('Invalid measurement')
   }
+  return record
+}
+
+const optionsFor = (variant) => ({ ...defaults, ...settings, glide: variant === 'on' })
+
+function validate(record, index, source) {
+  if (record.index !== index || record.source !== source || !isDeepStrictEqual(record.spec, cases[index]))
+    throw Error('Different case or sources')
+  wellFormed(record)
+  for (const variant of ['on', 'off'])
+    if (!isDeepStrictEqual(record[variant].options, optionsFor(variant))) throw Error('Invalid measurement')
   return record
 }
 
@@ -201,6 +224,173 @@ export function summary(dir) {
   return report
 }
 
+// One side of a pair: its record, or the list it belongs in and why.
+function load(dir, source, index) {
+  const path = join(dir, index + '.json')
+  try {
+    if (existsSync(path)) {
+      const record = read(path)
+      if (record.source !== source) return { list: 'stale' }
+      if (record.index !== index || !isDeepStrictEqual(record.spec, cases[index]))
+        return { list: 'mismatched', error: 'Different case, seed or clip settings' }
+      return { record: wellFormed(record) }
+    }
+    if (!existsSync(path + '.failed')) return { list: 'missing' }
+    const failure = read(path + '.failed')
+    if (failure.source !== source) return { list: 'stale' }
+    if (failure.index !== index) throw Error('Different case')
+    return { list: 'failed', error: failure.error }
+  } catch (error) {
+    return { list: 'invalid', error: error.message }
+  }
+}
+
+function outcome({ score, suggested }) {
+  const { ordered, spans, windows } = score
+  return {
+    moves: score.confirmed.map((m) => m.move).join(' '),
+    intervals: spans,
+    safe: score.safe,
+    exact: score.exact,
+    coverPass: score.coverPass,
+    verified: ordered.markedVerified,
+    endStateRight: ordered.endStateRight,
+    right: ordered.right,
+    wrong: ordered.wrong,
+    guessed: ordered.guessed,
+    underCover: score.underCover,
+    silent: score.silent,
+    sequenceSilent: ordered.silent,
+    missed: ordered.missed,
+    withheld: ordered.withheld,
+    unmatched: score.unmatched.length,
+    recoveryErrors: score.recoveryErrors,
+    missedCovers: windows.filter((w) => !w.spanned).length,
+    gaps: spans.length,
+    unrecovered: spans.filter((s) => !s.recovered).length,
+    openMs: spans.reduce((n, s) => n + s.to - s.from, 0),
+    suggested,
+  }
+}
+
+const goods = ['safe', 'exact', 'coverPass', 'verified', 'endStateRight', 'right']
+const harms = [
+  'wrong',
+  'guessed',
+  'underCover',
+  'silent',
+  'sequenceSilent',
+  'missed',
+  'unmatched',
+  'recoveryErrors',
+  'missedCovers',
+  'gaps',
+  'unrecovered',
+]
+const worse = (from, to) => [
+  ...goods.filter((k) => to[k] < from[k]),
+  ...harms.filter((k) => to[k] > from[k]),
+]
+
+// Pair two result sets. The candidate must come from this tree and its settings.
+// `difference` holds the base value of everything that is meant to differ:
+// a source fingerprint, or search options such as { glide: false }.
+export function compare(base, candidate, difference) {
+  const current = snapshot()
+  const wanted = optionsFor(candidate.variant)
+  const { source = current, ...options } = difference
+  if (![base, candidate].every((set) => ['on', 'off'].includes(set.variant)))
+    throw Error('Expected variant on or off')
+  if (
+    !Object.keys(difference).length ||
+    ('source' in difference && (source === current || !/^[a-f0-9]{64}$/.test(source))) ||
+    Object.keys(options).some((name) => isDeepStrictEqual(options[name], wanted[name]))
+  )
+    throw Error('Declare at least one difference, each with a base value unlike the candidate')
+  const report = { label: '', passed: false, difference, source: { base: source, candidate: current } }
+  const lists = { missing: [], failed: [], stale: [], invalid: [], mismatched: [] }
+  const rows = []
+  let pool
+  for (const index of cases.keys()) {
+    const pair = { base: load(base.dir, source, index), candidate: load(candidate.dir, current, index) }
+    for (const [set, { list, error }] of Object.entries(pair))
+      if (list) lists[list].push({ index, set, ...(error && { error }) })
+    if (!pair.base.record || !pair.candidate.record) continue
+    const [a, b] = [pair.base.record, pair.candidate.record]
+    const [was, now] = [a[base.variant], b[candidate.variant]]
+    const strays = (got, expected) =>
+      Object.keys({ ...got, ...expected }).filter((k) => !isDeepStrictEqual(got[k], expected[k]))
+    const drift = new Set([
+      ...strays(was.options, { ...wanted, ...options }),
+      ...strays(now.options, wanted),
+    ])
+    const error =
+      was.digest !== now.digest
+        ? 'Different generated input'
+        : drift.size
+          ? 'Undeclared or absent difference: ' + [...drift].join(', ')
+          : [a, b].some((r) => machine(r) !== (pool ?? machine(b)))
+            ? 'Different machine or Node version'
+            : null
+    if (error) {
+      lists.mismatched.push({ index, error })
+      continue
+    }
+    pool ??= machine(b)
+    const versus = (fn) => {
+      const [x, y] = [fn(was), fn(now)]
+      return { base: x, candidate: y, ratio: Number((y / x).toFixed(3)) }
+    }
+    const [from, to] = [outcome(was), outcome(now)]
+    rows.push({
+      index,
+      kind: a.spec.kind,
+      seed: a.spec.seed,
+      worse: worse(from, to),
+      better: worse(to, from),
+      searchMs: {
+        forward: versus((r) => r.directions[0].searchMs),
+        backward: versus((r) => r.directions[1].searchMs),
+      },
+      peakKiB: versus((r) => r.peakKiB),
+      base: from,
+      candidate: to,
+    })
+  }
+  const complete = rows.length === cases.length
+  report.label = `${complete ? 'COMPLETE' : 'PARTIAL'}: ${rows.length} of ${cases.length} cases compared`
+  report.compared = rows.length
+  Object.assign(report, lists)
+  report.worse = rows.filter((r) => r.worse.length).map((r) => r.index)
+  report.unsafe = {}
+  report.totals = {}
+  for (const set of ['base', 'candidate']) {
+    report.unsafe[set] = rows.filter((r) => !r[set].safe).map((r) => r.index)
+    const sum = (fn) => rows.reduce((n, r) => n + Number(fn(r)), 0)
+    const totals = { forwardMs: sum((r) => r.searchMs.forward[set]) }
+    totals.backwardMs = sum((r) => r.searchMs.backward[set])
+    totals.searchMs = totals.forwardMs + totals.backwardMs
+    totals.peakKiB = Math.max(0, ...rows.map((r) => r.peakKiB[set]))
+    for (const name of [...goods, ...harms, 'withheld', 'openMs', 'suggested'])
+      totals[name] = sum((r) => r[set][name])
+    report.totals[set] = totals
+  }
+  report.passed = complete && !report.worse.length && !report.unsafe.candidate.length
+  report.cases = rows
+  return report
+}
+
+// NAME=BASE_VALUE, where "absent" is an option the base did not have yet.
+function declared(args) {
+  const entries = args.map((arg) => {
+    const [, name, value] = /^(\w+)=(.+)$/.exec(arg) ?? []
+    if (!name) throw Error('Expected NAME=BASE_VALUE, not ' + arg)
+    return [name, name === 'source' ? value : value === 'absent' ? undefined : JSON.parse(value)]
+  })
+  if (new Set(entries.map(([name]) => name)).size !== entries.length) throw Error('Repeated difference')
+  return Object.fromEntries(entries)
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [command, arg, dir, ...extra] = process.argv.slice(2)
   if (command === 'stage' && arg && !dir) console.log(snapshot(arg))
@@ -210,5 +400,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const report = summary(arg)
     console.log(JSON.stringify(report, null, 2))
     if (report.completed !== cases.length) process.exitCode = 1
-  } else throw Error('Use stage NEW_DIR | case INDEX RESULTS | summary RESULTS')
+  } else if (command === 'compare' && extra.length > 1) {
+    const [other, variant, ...difference] = extra
+    const report = compare({ dir: arg, variant: dir }, { dir: other, variant }, declared(difference))
+    console.log(JSON.stringify(report, null, 2))
+    if (!report.passed) process.exitCode = 1
+  } else
+    throw Error(
+      'Use stage NEW_DIR | case INDEX RESULTS | summary RESULTS | compare BASE on|off CANDIDATE on|off NAME=BASE_VALUE...',
+    )
 }

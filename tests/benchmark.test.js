@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
 import { cases, settings } from '../bench/cases.mjs'
-import { runCase, snapshot, summary } from '../bench/pilot.mjs'
+import { compare, runCase, snapshot, summary } from '../bench/pilot.mjs'
 import { chromeCase } from '../bench/chrome-input.mjs'
 import { score, scoreEnding } from '../bench/score.mjs'
 import { reference } from '../operator/scan.mjs'
@@ -112,6 +112,12 @@ test('pilot indices are bounded, generated on demand and staged from the explici
 
 function sample(index, variant) {
   const { log, clip } = example(index)
+  // Without a cover, every turn is seen.
+  if (!clip.covers.length)
+    log.events = [
+      ...clip.truth.map((t) => ({ type: 'move', move: t.move, atMs: Math.round(t.to) })),
+      { ...log.events.at(-1), verified: true },
+    ]
   return {
     id: String(index),
     digest: 'a'.repeat(64),
@@ -157,6 +163,166 @@ test('failures can retry, completed pairs stay immutable and incomplete summarie
   assert.equal(r.off.suggested, 7)
   assert.equal(r.on.exact, 0)
   assert.equal(r.on.coverPass, 1)
+})
+
+test('a malformed interval stays one invalid case and keeps the rest of the summary', (t) => {
+  const dir = scratch(t)
+  const result = runCase(1, dir, sample)
+  const store = (index, change) => {
+    const record = structuredClone({ ...result, index, spec: cases[index] })
+    for (const variant of ['on', 'off']) record[variant].id = String(index)
+    change(record.on.score)
+    writeFileSync(join(dir, index + '.json'), JSON.stringify(record))
+  }
+  store(2, (s) => (s.windows = [null]))
+  store(3, (s) => (s.spans = [null]))
+  store(4, (s) => delete s.windows[0].spanned)
+  store(5, (s) => (s.confirmed = [null]))
+  store(6, (s) => (s.spans[0].to = null))
+  store(7, () => {})
+  const r = summary(dir)
+  assert.deepEqual(
+    r.invalid.map((item) => item.index),
+    [2, 3, 4, 5, 6],
+  )
+  assert.equal(r.completed, 2)
+})
+
+const old = 'f'.repeat(64)
+// Records of another tree or variant, without running the decoder.
+function store(dir, index, change = () => {}, source = snapshot()) {
+  const { version: node, arch, platform } = process
+  const record = { source, index, spec: cases[index], node, arch, platform }
+  for (const variant of ['on', 'off']) record[variant] = structuredClone(sample(index, variant))
+  change(record)
+  writeFileSync(join(dir, index + '.json'), JSON.stringify(record))
+}
+const sides = (base, candidate, from = 'on') => [
+  { dir: base, variant: from },
+  { dir: candidate, variant: 'on' },
+]
+
+test('a paired report shows each case and never passes a partial set', (t) => {
+  const [base, candidate] = [scratch(t), scratch(t)]
+  store(base, 1, (r) => (r.on.directions[0].searchMs = 4), old)
+  store(candidate, 1)
+  store(base, 2, undefined, old)
+  const r = compare(...sides(base, candidate), { source: old })
+  assert.equal(r.passed, false)
+  assert.equal(r.compared, 1)
+  assert.match(r.label, /^PARTIAL: 1 of 24 /)
+  assert.ok(r.missing.some((m) => m.index === 2 && m.set === 'candidate'))
+  assert.ok(!r.missing.some((m) => m.index === 2 && m.set === 'base'))
+  assert.equal(r.missing.length, 22 * 2 + 1)
+  const [row] = r.cases
+  assert.deepEqual(row.worse, [])
+  assert.deepEqual(row.searchMs.forward, { base: 4, candidate: 1, ratio: 0.25 })
+  assert.equal(row.searchMs.backward.ratio, 1)
+  assert.deepEqual(row.peakKiB, { base: 123, candidate: 123, ratio: 1 })
+  assert.equal(row.candidate.intervals.length, 1)
+  assert.equal(row.candidate.moves, "R U F' D2")
+  assert.equal(r.totals.base.searchMs, 5)
+  // One complete set may pass.
+  for (const index of cases.keys()) {
+    store(base, index, undefined, old)
+    store(candidate, index)
+  }
+  const all = compare(...sides(base, candidate), { source: old })
+  assert.equal(all.compared, 24)
+  assert.match(all.label, /^COMPLETE/)
+  assert.equal(all.passed, true)
+})
+
+test('a faster unsafe case is worse, even in a complete report', (t) => {
+  const [base, candidate] = [scratch(t), scratch(t)]
+  for (const index of cases.keys()) {
+    store(base, index, undefined, old)
+    store(candidate, index)
+  }
+  store(candidate, 2, (r) => {
+    const { log, clip } = example(2)
+    // Guess the hidden turn and lose the first visible turn after the cover.
+    log.events.splice(2, 3, { type: 'move', move: 'B', atMs: Math.round(clip.truth[2].to) })
+    r.on.score = score(log, clip)
+    for (const d of r.on.directions) d.searchMs = 0.1
+  })
+  // Still safe, but the gap swallows a visible turn after the cover.
+  store(candidate, 8, (r) => {
+    const { log, clip } = example(8)
+    log.events.splice(4, 1)
+    Object.assign(log.events[3], { atMs: Math.round(clip.truth.at(-1).from), state: reference('D2') })
+    r.on.score = score(log, clip)
+    for (const d of r.on.directions) d.searchMs = 0.1
+  })
+  const r = compare(...sides(base, candidate), { source: old })
+  assert.match(r.label, /^COMPLETE/)
+  assert.equal(r.passed, false)
+  assert.deepEqual(r.worse, [2, 8])
+  assert.deepEqual(r.unsafe, { base: [], candidate: [2] })
+  const [guess, lost] = [r.cases[2], r.cases[8]]
+  assert.equal(guess.searchMs.forward.ratio, 0.1)
+  for (const name of ['guessed', 'underCover', 'silent', 'safe', 'right'])
+    assert.ok(guess.worse.includes(name), name)
+  assert.equal(lost.candidate.safe, true)
+  assert.ok(lost.worse.includes('missed'))
+})
+
+test('stale, failed, invalid and mismatched pairs are listed apart', (t) => {
+  const [base, candidate] = [scratch(t), scratch(t)]
+  for (const index of cases.keys()) {
+    store(base, index, undefined, old)
+    store(candidate, index)
+  }
+  store(base, 1, undefined, 'e'.repeat(64))
+  store(candidate, 2, undefined, old)
+  rmSync(join(candidate, '3.json'))
+  writeFileSync(
+    join(candidate, '3.json.failed'),
+    JSON.stringify({ source: snapshot(), index: 3, error: 'No camera' }),
+  )
+  rmSync(join(candidate, '4.json'))
+  writeFileSync(join(candidate, '4.json.failed'), JSON.stringify({ source: old, index: 4, error: 'Old' }))
+  writeFileSync(join(base, '5.json'), '{')
+  store(base, 6, (r) => (r.on.digest = r.off.digest = 'b'.repeat(64)), old)
+  store(base, 7, (r) => (r.spec = { ...r.spec, seed: 9 }), old)
+  store(base, 8, (r) => (r.on.options.width = r.off.options.width = 61), old)
+  store(base, 9, (r) => (r.node = 'v1'), old)
+  store(base, 10, (r) => (r.on.score.windows = [null]), old)
+  const r = compare(...sides(base, candidate), { source: old })
+  const list = (items) => items.map((m) => m.index)
+  assert.deepEqual(r.stale, [
+    { index: 1, set: 'base' },
+    { index: 2, set: 'candidate' },
+    { index: 4, set: 'candidate' },
+  ])
+  assert.deepEqual(r.failed, [{ index: 3, set: 'candidate', error: 'No camera' }])
+  assert.deepEqual(list(r.invalid), [5, 10])
+  assert.deepEqual(list(r.mismatched), [6, 7, 8, 9])
+  assert.deepEqual(r.missing, [])
+  assert.match(r.mismatched[2].error, /width/)
+  assert.equal(r.compared, 24 - 10)
+  assert.equal(r.passed, false)
+})
+
+test('only the declared difference is allowed and sets on two machines are not pooled', (t) => {
+  const dir = scratch(t)
+  store(dir, 0)
+  store(dir, 1)
+  const run = (from, difference) => compare(...sides(dir, dir, from), difference)
+  assert.equal(run('off', { glide: false }).compared, 2)
+  // Declared, but absent from the pair.
+  assert.equal(run('on', { glide: false }).mismatched.length, 2)
+  // Present, but not the declared one.
+  assert.equal(run('off', { width: 90 }).mismatched.length, 2)
+  assert.throws(() => run('off', {}), /difference/)
+  assert.equal(run('off', { glide: false, speed: 1 }).mismatched.length, 2)
+  assert.throws(() => run('on', { glide: true }), /difference/)
+  assert.throws(() => run('on', { source: snapshot() }), /difference/)
+  assert.throws(() => run('other', { glide: false }), /variant/)
+  store(dir, 1, (r) => (r.arch = 'other'))
+  const mixed = run('off', { glide: false })
+  assert.equal(mixed.compared, 1)
+  assert.match(mixed.mismatched[0].error, /machine/)
 })
 
 for (const fps of [30, 60]) {
