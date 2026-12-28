@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { SOLVED, regrip, turn } from '../src/cube.js'
 import { layers, moves, runs } from '../src/offline/decoder/turns.js'
-import { endEvidence, Readings } from '../src/offline/decoder/readings.js'
+import { endEvidence, Readings, turnsOf } from '../src/offline/decoder/readings.js'
 import { endView } from '../src/offline/decoder/video.js'
 import { disputed } from '../src/offline/decoder/bridge.js'
 import { restingCamera } from '../src/offline/decoder/resting.js'
@@ -100,6 +100,116 @@ test('turns read the same in both directions make a complete log', () => {
   const end = replay(read)
   assert.ok(end.complete && end.verified)
   assert.equal(end.state, SOLVED)
+})
+
+// The same trace with every pause between turns seen at rest, except those left out.
+const paused = (text, { unseen = [], ...options } = {}) => {
+  const trace = reading(text, options)
+  const names = text.split(' ')
+  let state = before(text)
+  trace.checks = names.slice(0, -1).flatMap((move, i) => {
+    state = turn(state, move)
+    const at = (options.at ?? 100) + i * (options.every ?? 200) + (options.late ?? 0)
+    return unseen.includes(i) ? [] : [{ state, from: at + 100, to: at + (options.every ?? 200), count: 4 }]
+  })
+  return trace
+}
+const both = (text, options) => {
+  const settings = clip(text)
+  const readings = new Readings(settings)
+  readings.add(paused(text, options), false)
+  readings.add(paused(text, { ...options, late: 10 }), true)
+  const read = log(readings, settings)
+  return { moves: named(read.events), gaps: list(read.events, 'gap').length, end: replay(read) }
+}
+
+test('a turn taken back after a visible rest stays in the log', () => {
+  for (const text of [
+    "R U U' F",
+    "R U U' R'",
+    "U U' F",
+    "R F U U'",
+    'R U2 U2 F',
+    "R U2 U' F",
+    "R U D U' F",
+  ]) {
+    const { moves, gaps, end } = both(text)
+    assert.deepEqual(moves, text.split(' '), text)
+    assert.equal(gaps, 0, text)
+    assert.ok(end.complete && end.verified, text)
+    assert.equal(end.state, SOLVED, text)
+  }
+})
+
+test('turns still fold without a visible rest, or when they add up', () => {
+  // With no rest in between, the pair may be a layer springing back.
+  assert.deepEqual(both("R U U' F", { unseen: [1] }).moves, ['R', 'F'])
+  // Two quarter turns the same way are a half turn, with or without a pause.
+  assert.deepEqual(both('R U U F').moves, ['R', 'U2', 'F'])
+  assert.deepEqual(both("R U' U' F").moves, ['R', 'U2', 'F'])
+  assert.deepEqual(both('R U2 F', { every: 100 }).moves, ['R', 'U2', 'F'])
+  // Folding a third one the same way would turn it into its inverse.
+  assert.deepEqual(both('R U U U F').moves, ['R', 'U2', 'U', 'F'])
+  // U U' folds without a rest, but the rest after R still keeps R and R' apart.
+  assert.deepEqual(both("R U U' R'", { unseen: [1, 2] }).moves, ['R', "R'"])
+})
+
+test('a rest ends a run only in the state and at the time it was seen', () => {
+  const read = (change) => {
+    const trace = paused("R U U' F")
+    change(trace.checks[1])
+    return turnsOf(trace, before("R U U' F")).flatMap((t) => t.moves.map((m) => m.move))
+  }
+  assert.deepEqual(
+    read(() => {}),
+    ['R', 'U', "U'", 'F'],
+  )
+  assert.deepEqual(
+    read((c) => (c.state = SOLVED)),
+    ['R', 'F'],
+  )
+  assert.deepEqual(
+    read((c) => Object.assign(c, { from: 900, to: 1000 })),
+    ['R', 'F'],
+  )
+  // At least 30 ms has to lie between the two turns.
+  assert.deepEqual(
+    read((c) => (c.to = c.from + 29)),
+    ['R', 'F'],
+  )
+  assert.deepEqual(
+    read((c) => (c.to = c.from + 30)),
+    ['R', 'U', "U'", 'F'],
+  )
+})
+
+test('a slice taken back after a visible rest keeps both of its layers together', () => {
+  const slice = (face, prime, from) => ({ face, prime, from, to: from + 100 })
+  const read = (steps, seen) => {
+    const layer = ({ face, prime }) => layers(face, prime).map((l) => FACE[l.face] + (l.q === 3 ? "'" : ''))
+    const state = layer(steps[0]).reduce(turn, SOLVED)
+    const checks = seen ? [{ state, from: 200, to: 400, count: 5 }] : []
+    return turnsOf({ steps, checks }, SOLVED).map((t) => t.moves.map((m) => m.move).join(' '))
+  }
+  const back = [slice(7, 0, 100), slice(7, 1, 400)]
+  assert.deepEqual(read(back, true), ["R L'", "R' L"])
+  assert.deepEqual(read(back, false), [])
+  // Only the second layer of this slice undoes the turn before it.
+  const second = [slice(4, 1, 100), slice(7, 1, 400)]
+  assert.deepEqual(read(second, true), ["L'", "R' L"])
+  assert.deepEqual(read([slice(7, 0, 100), slice(7, 0, 400)], true), ['R2 L2'])
+})
+
+test('a reverse reading splits at the same rest', () => {
+  const text = "R U U' F"
+  const trace = paused(text)
+  const forward = turnsOf(trace, before(text))
+  const reverse = turnsOf(trace, SOLVED, true)
+  assert.deepEqual(reverse, forward)
+  assert.deepEqual(
+    reverse.map((t) => t.first),
+    [0, 1, 2, 3],
+  )
 })
 
 // Six times R2 U2 is no change, so R2 U2 and five times U2 R2 join the same

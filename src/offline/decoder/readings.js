@@ -15,26 +15,41 @@ const SLACK_MS = 150
 // The same turn can look earlier or later while a hand hides its layer.
 const MATCH_MS = 600
 
-/** The turns of a trace, folded per axis, with the state on either side. */
-export function turnsOf({ steps, poses, blind = [] }, start, backward = false) {
-  let state = start
-  if (backward)
-    for (const { face, prime } of steps.toReversed())
-      for (const l of layers(face, 1 - prime)) state = turn(state, FACES[l.face] + (l.q === 3 ? "'" : ''))
-  const quarters = steps.flatMap(({ face, prime, from, to }, step) =>
-    layers(face, prime).map((l) => ({ ...l, from, to, step })),
+const follow = (state, face, prime) =>
+  layers(face, prime).reduce((s, l) => turn(s, FACES[l.face] + (l.q === 3 ? "'" : '')), state)
+
+// A layer springing back reads as a turn and its inverse, and folding drops
+// both. If the cube was seen at rest in between, both turns happened. They
+// lead back to the same state, so dropping them would not even leave a gap.
+// U2, rest, U would likewise fold to U'. Two equal quarter turns still make a
+// half turn. Judge a whole step, because a slice moves two layers at once.
+function losesTurns(group, { face, prime, from }, before, checks) {
+  const run = runs(group).at(-1)
+  return (
+    run?.axis === face % 3 &&
+    layers(face, prime).some((l) => ![0, l.q].includes(run.q[l.face < 3 ? 0 : 1])) &&
+    checks.some((c) => c.state === before && Math.min(c.to, from) - Math.max(c.from, run.to) >= CLEAR_MS)
   )
+}
+
+/** The turns of a trace, folded per axis, with the state on either side. */
+export function turnsOf({ steps, poses, blind = [], checks = [] }, start, backward = false) {
+  let state = start
+  if (backward) for (const { face, prime } of steps.toReversed()) state = follow(state, face, 1 - prime)
   // A turn in sight must not be combined with a guessed turn on the
   // same axis under the cover, even if together they cancel. A step
   // starting on the first frame back can explain the loss itself.
   // Keep it separate from the later, clearly visible turns.
   const groups = []
   let previous
-  for (const q of quarters) {
-    const region = blind.reduce((n, b) => n + Number(q.from > b.to) + Number(q.to > b.from), 0)
-    if (previous !== region) groups.push([])
-    groups.at(-1).push(q)
+  let before = state
+  for (const [i, step] of steps.entries()) {
+    const { face, prime, from, to } = step
+    const region = blind.reduce((n, b) => n + Number(from > b.to) + Number(to > b.from), 0)
+    if (previous !== region || losesTurns(groups.at(-1), step, before, checks)) groups.push([])
+    groups.at(-1).push(...layers(face, prime).map((l) => ({ ...l, from, to, step: i })))
     previous = region
+    before = follow(before, face, prime)
   }
   return groups.flatMap(runs).map((run) => {
     const before = state

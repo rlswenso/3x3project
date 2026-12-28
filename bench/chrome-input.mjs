@@ -3,17 +3,20 @@ import { solveClip } from '../tests/fixtures/solve-clip.js'
 import { cases } from './cases.mjs'
 
 export function chromeCase(id) {
-  const named = /^(warmup|visible|covered|late|desk|lookback|lookback-grip)-(30|60)$/.exec(id)
+  const named = /^(warmup|visible|covered|late|undo|desk|lookback|lookback-grip)-(30|60)$/.exec(id)
   if (!named && (!/^\d+$/.test(id) || !cases[id]))
     throw Error(
-      'Expected 0–23 or warmup, visible, covered, late, desk, lookback or lookback-grip with -30 or -60',
+      'Expected 0–23 or warmup, visible, covered, late, undo, desk, lookback or lookback-grip with -30 or -60',
     )
   const warmup = named?.[1] === 'warmup'
   const late = named?.[1] === 'late'
+  const undo = named?.[1] === 'undo'
   const desk = ['desk', 'lookback'].includes(named?.[1])
   const retry = named?.[1]?.startsWith('lookback')
-  const finalHold = late || desk || retry ? 'visible' : warmup ? undefined : named?.[1]
-  const moves = late ? 'U2 R2 F' : 'U2 R2'
+  const finalHold = late || undo || desk || retry ? 'visible' : warmup ? undefined : named?.[1]
+  // Taking a turn back restores the stickers, so only the rest between the
+  // two shows that either happened. The turn after them hides it again.
+  const moves = undo ? "R U U' F" : late ? 'U2 R2 F' : 'U2 R2'
   const clip = solveClip(
     named
       ? {
