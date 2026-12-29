@@ -4,7 +4,7 @@
 import { FACES, turn } from '../../cube.js'
 import { align, apart, predict, spin } from './camera.js'
 import { angularDistance } from '../../tracking/pose.js'
-import { BINS, Evidence, SLOTS, STEP, fitScore, quarter, slotInfo, slotOf } from './project.js'
+import { BINS, Evidence, SLOTS, STEP, fitMemo, fitScore, quarter, slotInfo, slotOf } from './project.js'
 import { layers } from './turns.js'
 
 export const defaults = {
@@ -100,8 +100,7 @@ export class Search {
     // Move history as a tree. Node zero is the scanned start.
     this.nodes = [{ parent: -1, face: -1, prime: 0, from: atMs, to: atMs, depth: 0, id: 0 }]
     this.pool = new Pool()
-    this.evidence = Array.from({ length: this.options.cameras }, () => new Evidence())
-    this.scratch = new Float32Array(SLOTS)
+    this.evidence = new Evidence(this.options.cameras)
     this.cameras = [{ camera, parent: -1, before: null }]
     this.frames = []
     this.size = camera.s
@@ -186,12 +185,11 @@ export class Search {
       }
       found.push({ camera, score, parent, before })
     }
-    for (const seed of this.seeds().slice(0, limit + 3)) {
-      const source = this.cameras[seed.camera]
-      const cells = this.states[seed.id].cells
-      const { face, prime, bin } = slotInfo[seed.slot]
-      // Try a few angles at the predicted camera before fitting it.
-      // Regrips spin the cube about its own axes much faster than it drifts.
+    // Try a few angles at the predicted camera before fitting it.
+    // Regrips spin the cube about its own axes much faster than it drifts.
+    // Seeds that share a camera share these, and most of what they show.
+    const plans = []
+    const plan = (source) => {
       const starts = [source.camera]
       if (source.before)
         starts.push(predict(source.camera, source.before, 0.8), predict(source.camera, source.before, 1.3))
@@ -199,14 +197,20 @@ export class Search {
         for (let axis = 0; axis < 3; axis++)
           for (const base of starts.slice(0, 2))
             starts.push(spin(base, axis, angle), spin(base, axis, -angle))
+      return starts.map((start) => ({ start, memo: fitMemo() }))
+    }
+    for (const seed of this.seeds().slice(0, limit + 3)) {
+      const source = this.cameras[seed.camera]
+      const cells = this.states[seed.id].cells
+      const { face, prime, bin } = slotInfo[seed.slot]
       const ranked = []
-      for (const start of starts) {
+      for (const { start, memo } of (plans[seed.camera] ??= plan(source))) {
         const options = [seed.slot]
         if (seed.slot)
           for (let k = 1; k <= 3 && bin + k < BINS; k++) options.push(slotOf(face, prime, bin + k))
         let pick = null
         for (const slot of options) {
-          const score = fitScore(start, view, cells, slot)
+          const score = fitScore(start, view, cells, slot, memo)
           if (!pick || score > pick.score) pick = { start, slot, score }
         }
         ranked.push(pick)
@@ -282,28 +286,35 @@ export class Search {
 
     // Camera motion between consecutive pictures, robust to a sudden regrip.
     const relax = Math.sqrt(Math.min(4, dt / 16.7))
-    const travel = this.cameras.map((from) =>
-      cameras.map(({ camera }) => {
-        const cost = (origin) => {
+    const travel = this.cameras.map((from) => {
+      const origins = [from.camera]
+      if (from.before) origins.push(predict(from.camera, from.before, 1))
+      return Float64Array.from(cameras, ({ camera }) => {
+        let c = Infinity
+        for (const origin of origins) {
           const e = apart(camera, origin)
-          return (
+          const cost =
             (e.angle / (5 * relax)) ** 2 + (e.shift / (0.3 * relax)) ** 2 + (e.zoom / (0.05 * relax)) ** 2
-          )
+          c = Math.min(c, cost)
         }
-        let c = cost(from.camera)
-        if (from.before) c = Math.min(c, cost(predict(from.camera, from.before, 1)))
         return -Math.min(14, 0.5 * c)
-      }),
+      })
+    })
+    this.evidence.measure(
+      cameras.map((c) => c.camera),
+      view,
     )
-    cameras.forEach((c, k) => this.evidence[k].measure(c.camera, view))
 
     this.profile?.('expand')
     this.measurePhase?.('expand')
     const next = new Map()
     const { start, slice, repeat, undo, stall, width, states } = this.options
-    const push = (id, slot, value, node, camera) => {
+    const reachRow = (id) => {
       let row = next.get(id)
       if (!row) next.set(id, (row = this.pool.take(id)))
+      return row
+    }
+    const push = (row, slot, value, node, camera) => {
       if (value > row.value[slot]) {
         row.value[slot] = value
         row.node[slot] = node
@@ -315,13 +326,16 @@ export class Search {
     const floor = this.top - width
     const onset = Math.log(Math.min(1, dt / 16.7))
     for (const row of this.rows) {
+      // Everything but a finished turn stays in the row of the same state.
+      let own = null
       for (let slot = 0; slot < SLOTS; slot++) {
         const value = row.value[slot]
         if (value < floor) continue
+        own ??= reachRow(row.id)
         const node = row.node[slot]
         const camera = row.camera[slot]
         if (!slot) {
-          push(row.id, 0, value, node, camera)
+          push(own, 0, value, node, camera)
           const last = this.nodes[node]
           for (let face = 0; face < 9; face++)
             for (let prime = 0; prime < 2; prime++) {
@@ -330,22 +344,22 @@ export class Search {
               if (value + cost < floor) continue
               if (this.options.only && !this.options.only(last.depth, face, prime)) continue
               for (let bin = 1; bin <= Math.min(reach, BINS - 1); bin++)
-                push(row.id, slotOf(face, prime, bin), value + cost - (bin > 3 ? 0.4 : 0), node, camera)
+                push(own, slotOf(face, prime, bin), value + cost - (bin > 3 ? 0.4 : 0), node, camera)
             }
           continue
         }
         const { face, prime, bin } = slotInfo[slot]
-        push(row.id, slot, value + stall, node, camera)
+        push(own, slot, value + stall, node, camera)
         // A layer can spring back a little or return to where it started.
-        if (bin > 1) push(row.id, slot - 1, value - 2.2, node, camera)
-        else push(row.id, 0, value - 2.2, node, camera)
+        if (bin > 1) push(own, slot - 1, value - 2.2, node, camera)
+        else push(own, 0, value - 2.2, node, camera)
         let finished = -1
         for (let k = 1; k <= reach; k++) {
           const cost = k > 3 ? 0.4 * (k - 3) : 0
-          if (bin + k < BINS) push(row.id, slot + k, value - cost, node, camera)
+          if (bin + k < BINS) push(own, slot + k, value - cost, node, camera)
           else {
             if (finished < 0) finished = this.extend(node, face, prime, atMs)
-            push(this.child(row.id, face, prime), 0, value - cost, finished, camera)
+            push(reachRow(this.child(row.id, face, prime)), 0, value - cost, finished, camera)
             break
           }
         }
@@ -356,31 +370,37 @@ export class Search {
     this.profile?.('score', next.size, cameras.length)
     this.measurePhase?.('score', next.size, cameras.length)
     const relaxSlice = this.options.glideTravel ?? this.options.glide
+    const count = cameras.length
+    const sizes = Float64Array.from(cameras, (c) => this.sizeCost(c.camera))
+    const areas = Float64Array.from(cameras, (c) => this.area(c.camera))
+    const eased = relaxSlice ? travel.map((list) => list.map((v) => Math.max(v, -3))) : travel
+    const { evidence } = this
+    const { scores } = evidence
     let top = -Infinity
     const rows = [...next.values()]
     for (const row of rows) {
-      const cells = this.states[row.id].cells
-      const before = row.value.slice()
-      const origin = row.camera.slice()
-      row.value.fill(-Infinity)
-      row.best = -Infinity
-      for (let k = 0; k < cameras.length; k++) {
-        this.evidence[k].score(cells, before, this.scratch)
-        const size = this.sizeCost(cameras[k].camera)
-        const area = this.area(cameras[k].camera)
-        for (let slot = 0; slot < SLOTS; slot++) {
-          if (before[slot] === -Infinity) continue
-          const moved = travel[origin[slot]][k]
-          const spun = slot >= FIRST_SLICE && relaxSlice ? Math.max(moved, -3) : moved
-          const value = before[slot] + spun + weight * (this.scratch[slot] * area - size)
-          if (value > row.value[slot]) {
-            row.value[slot] = value
-            row.camera[slot] = k
-            if (value > row.best) row.best = value
+      const { value: values, camera: chosen } = row
+      evidence.read(this.states[row.id].cells)
+      let best = -Infinity
+      for (let slot = 0; slot < SLOTS; slot++) {
+        const before = values[slot]
+        if (before === -Infinity) continue
+        const at = evidence.score(slot)
+        const moved = (slot >= FIRST_SLICE ? eased : travel)[chosen[slot]]
+        // Compare with the value as the row stores it, in single precision.
+        let held = -Infinity
+        for (let k = 0; k < count; k++) {
+          const value = before + moved[k] + weight * (scores[at + k] * areas[k] - sizes[k])
+          if (value > held) {
+            held = Math.fround(value)
+            chosen[slot] = k
+            if (value > best) best = value
           }
         }
+        values[slot] = held
       }
-      if (row.best > top) top = row.best
+      row.best = best
+      if (best > top) top = best
     }
     this.profile?.('prune')
     this.measurePhase?.('prune')
