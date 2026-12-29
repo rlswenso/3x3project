@@ -16,7 +16,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { cases, settings } from './cases.mjs'
 import { score, stateAt } from './score.mjs'
 import { MOVE } from '../operator/covered.mjs'
-import { turn } from '../src/cube.js'
+import { SOLVED, turn } from '../src/cube.js'
 import { defaults } from '../src/offline/decoder/search.js'
 import { readLog } from '../src/offline/record.js'
 import { solveClip } from '../tests/fixtures/solve-clip.js'
@@ -82,16 +82,31 @@ function* orders(moves, spans) {
     for (const tail of orders(moves.slice(n), rest)) yield [...moves.slice(0, n), gap, ...tail]
 }
 
+const MAX_RECONSTRUCTIONS = 3000
+
 // Rebuild the log behind a score and score it again, so that no field can
-// contradict the others or the case. Only the state after a wrong recovery is
-// unknown, so whether the ending is right is then taken from the record.
+// contradict the others or the case.
 function consistent(index, given) {
   const { truth, endMs, ...clip } = clipFor(index)
   const { confirmed, spans, ordered } = given
   const elapsedMs = Math.round(endMs)
-  const known = spans.findLast((s) => s.recovered)?.stateRight !== false
+  const lastRecovery = spans.findLast((s) => s.recovered)
+  const wrongRecovery = lastRecovery?.stateRight === false
   const pose = 'URFDLB'
+  let attempts = 0
   for (const order of orders(confirmed, spans)) {
+    attempts++
+    if (attempts > MAX_RECONSTRUCTIONS) throw Error('Validation could not complete: too many event orders')
+    if (wrongRecovery && ordered.endStateRight) {
+      // Turns are reversible. If the correct recovery solves with this suffix,
+      // only that recovery state can solve with it.
+      const suffix = order.slice(order.indexOf(lastRecovery) + 1)
+      const end = suffix.reduce(
+        (state, e) => (e.move ? turn(state, e.move) : state),
+        stateAt(truth, lastRecovery.to),
+      )
+      if (end === SOLVED) continue
+    }
     const events = [{ type: 'pose', pose, atMs: 0 }]
     for (const e of order) {
       if (e.move) {
@@ -109,7 +124,7 @@ function consistent(index, given) {
         ...clip,
         truth,
       })
-      if (!known) again.ordered.endStateRight = ordered.endStateRight
+      if (wrongRecovery) again.ordered.endStateRight = ordered.endStateRight
       if (isDeepStrictEqual(again, given)) return true
     } catch {
       // Not a log the decoder can write.

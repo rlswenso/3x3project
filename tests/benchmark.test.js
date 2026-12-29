@@ -287,6 +287,41 @@ const rescored = (index, edit) => (r) => {
 const verify = (events) => (events.at(-1).verified = true)
 const wrongState = (_, { recovery, clip }) => (recovery.state = clip.initialState)
 
+test('a wrong final recovery cannot solve with the correct suffix', (t) => {
+  const dir = scratch(t)
+  const wrongRecovery = rescored(2, wrongState)
+  store(dir, 2, wrongRecovery)
+  assert.equal(summary(dir).completed, 1)
+  store(dir, 2, (record) => {
+    wrongRecovery(record)
+    assert.equal(record.on.score.ordered.endStateRight, false)
+    record.on.score.ordered.endStateRight = true
+  })
+  assert.deepEqual(summary(dir).invalid, [{ index: 2, error: 'Contradictory score' }])
+})
+
+test('validation stops after too many tied gap and move orders', (t) => {
+  const dir = scratch(t)
+  const tied = rescored(2, (events, { gap, recovery }) => {
+    const atMs = gap.atMs
+    events.splice(
+      2,
+      0,
+      ...Array.from({ length: 8 }, () => ({ type: 'move', move: 'U', atMs })),
+      ...Array.from({ length: 7 }, () => [gap, { ...recovery, atMs }]).flat(),
+    )
+  })
+  store(dir, 2, tied)
+  assert.equal(summary(dir).completed, 1)
+  store(dir, 2, (record) => {
+    tied(record)
+    record.on.score.ordered.honest = true
+  })
+  const [invalid] = summary(dir).invalid
+  assert.equal(invalid.index, 2)
+  assert.match(invalid.error, /validation could not complete/i)
+})
+
 test('a complete set fails on one safe but worse case, or one case unsafe on both sides', (t) => {
   const [base, candidate] = [scratch(t), scratch(t)]
   for (const index of cases.keys()) {
