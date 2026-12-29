@@ -272,6 +272,56 @@ test('the first agreed turn must start at the same time in both searches', () =>
   }
 })
 
+test('known limit: only the first of the three agreed turns has its start time compared', () => {
+  // Known limit, not a goal: a later turn still counts when its starts differ by
+  // more than 80 ms. Its state and its end time do have to agree.
+  const turns = [
+    { face: 2, prime: 0, from: 740, to: 850 },
+    { face: 0, prime: 0, from: 1000, to: 1110 },
+    { face: 1, prime: 1, from: 1160, to: 1270 },
+  ]
+  const first = { face: 1, prime: 0, from: 80, to: 190 }
+  const initialState = ['R', "U'", "F'", "R'"].reduce(turn, SOLVED)
+  for (const [i, change, expected] of [
+    [1, { from: 860 }, ['R', 'F', 'U', "R'"]],
+    [2, { from: 1060 }, ['R', 'F', 'U', "R'"]],
+    [1, { to: 1110 + 81 }, ['R']],
+  ]) {
+    const r = new Readings({ ...options, initialState, endMs: 1600 })
+    r.add(reading({ checks: [], steps: [first, ...turns] }), false)
+    r.add(reading({ checks: [], steps: [first, ...turns.with(i, { ...turns[i], ...change })] }), true)
+    const log = readLog({ ...r.events(options), initialState })
+    assert.deepEqual(moves(log), expected, `turn ${i} with ${JSON.stringify(change)}`)
+    assert.equal(replay(log).gap, expected.length === 1)
+  }
+})
+
+test('three agreed turns out of time order do not resume the log', () => {
+  // The second reading puts U before R, but the U kept from the first one ends
+  // after that R. Only F U follow each other in the list, so the gap stays.
+  const first = { face: 1, prime: 0, from: 80, to: 190 }
+  const next = { face: 2, prime: 0, from: 740, to: 850 }
+  const initialState = ["U'", "F'", "R'"].reduce(turn, SOLVED)
+  const r = new Readings({ ...options, initialState, endMs: 1600 })
+  const blind = [gap, { from: 1231, to: 1500 }]
+  for (const later of [
+    [{ face: 0, prime: 0, from: 1100, to: 1150 }],
+    [
+      { face: 0, prime: 0, from: 900, to: 950 },
+      { face: 1, prime: 0, from: 1000, to: 1050 },
+      { face: 1, prime: 1, from: 1300, to: 1400 },
+    ],
+  ])
+    for (const backward of [false, true])
+      r.add(reading({ blind, checks: [], steps: [first, next, ...later] }), backward)
+  const log = readLog({ ...r.events(options), initialState })
+  assert.deepEqual(moves(log), ['R'])
+  assert.deepEqual(
+    log.events.slice(2).map((e) => e.type),
+    ['gap', 'finish'],
+  )
+})
+
 test('known limit: a turn just before the next cover is lost even after a rest showed the state', () => {
   // Known limit, not a goal: a turn that ends within 80 ms of a loss is not
   // logged, so the rest has no turn to resume at and the gap stays open.

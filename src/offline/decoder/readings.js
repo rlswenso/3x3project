@@ -338,9 +338,10 @@ export class Readings {
     // A step on the first frames back can be a guess that explains the cover.
     if (hidden(this.losses, start - MAX_INTERVAL_MS, start)) return null
     for (let n = 1; n < RESUME_TURNS; n++) {
-      const next = list.find((one, j) => j > i && last.to <= one.from + SLACK_MS && this.joined(last, one))
-      if (!next) return null
-      last = next
+      // Only move forward in the list, as chain() has to follow the same turns.
+      i = list.findIndex((one, j) => j > i && last.to <= one.from + SLACK_MS && this.joined(last, one))
+      if (i < 0) return null
+      last = list[i]
     }
     return start
   }
