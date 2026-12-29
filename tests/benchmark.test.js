@@ -473,11 +473,11 @@ test('opposite layers that turn together match in either order', () => {
     [1200, 1090, 1600],
   )
   assert.equal(result.first.expected, 'R')
-  // A swapped pair with one wrong token is not an omission and an invention.
+  // With one wrong token the order is not known to be a swap.
   log.events[1].move = "R'"
   const wrong = timing(log, clip)
-  assert.deepEqual(statuses(wrong), ['wrong-token', 'on-time', 'on-time'])
-  assert.equal(wrong.extra.length, 0)
+  assert.deepEqual(statuses(wrong), ['omitted', 'on-time', 'on-time'])
+  assert.deepEqual(wrong.extra, [{ atMs: 1200, move: "R'" }])
 })
 
 test('adjacent repeats each use one event, and no expected turn is matched twice', () => {
@@ -629,5 +629,96 @@ test('an estimate of another token never supplies a stage or an origin', () => {
     const { first } = timing(log, clip, estimates)
     assert.equal(first.origin, 'not isolated')
     assert.equal(first.stages[estimates.forward === wrong ? 'forward' : 'backward'], null)
+  }
+})
+
+test('an event that fits its own turn is not spent as a wrong token for another', () => {
+  const turns = [
+    ['F', 1000],
+    ['R', 1500],
+  ]
+  const { clip, log } = fabricated(turns, [
+    ['R', 1600],
+    ['R', 2500],
+  ])
+  const result = timing(log, clip)
+  assert.deepEqual(statuses(result), ['omitted', 'on-time'])
+  assert.deepEqual(result.extra, [{ atMs: 2500, move: 'R' }])
+  assert.equal(result.first, null)
+  assert.equal(result.scorerAgrees, true)
+  // A second event in the same interval is spare, so it can be the misread turn.
+  const together = fabricated(
+    [
+      ['R', 1000],
+      ['L', 1000],
+    ],
+    [
+      ['R', 1090],
+      ['R', 1100],
+    ],
+  )
+  const spare = timing(together.log, together.clip)
+  assert.deepEqual(statuses(spare), ['on-time', 'wrong-token'])
+  assert.equal(spare.extra.length, 0)
+})
+
+test('a late or early label without a scorer match is ambiguous whatever else is wrong', () => {
+  const turns = [
+    ['R', 1000],
+    ['U', 1500],
+    ['F', 2500],
+  ]
+  // R is omitted. F is late, or omitted with an invented F after it.
+  const { clip, log } = fabricated(turns, [
+    ['U', 1600],
+    ['F', 3500],
+  ])
+  const late = timing(log, clip)
+  assert.deepEqual(statuses(late), ['omitted', 'on-time', 'late'])
+  assert.equal(late.ambiguous, true)
+  assert.equal(late.sequenceRight, false)
+  log.events[1].atMs = 2600
+  const plain = timing(log, clip)
+  assert.deepEqual(statuses(plain), ['omitted', 'on-time', 'on-time'])
+  assert.equal(plain.ambiguous, false)
+})
+
+test('a turn that ends after a right recovery is not paired with an event before it', () => {
+  const turns = [
+    ['R', 1000],
+    ['U', 2500],
+  ]
+  const recovery = { type: 'recovery', atMs: 1800, state: reference("U'") }
+  const events = [['R', 1100], ['U', 1400], { type: 'gap', atMs: 1500 }, recovery]
+  const { clip, log } = fabricated(turns, events, { verified: false })
+  const result = timing(log, clip)
+  assert.deepEqual(statuses(result), ['on-time', 'omitted'])
+  assert.deepEqual(result.extra, [{ atMs: 1400, move: 'U' }])
+  assert.equal(result.first, null)
+  // A wrong recovery proves nothing about the turn.
+  recovery.state = reference('')
+  const wrong = timing(log, clip)
+  assert.deepEqual(statuses(wrong), ['on-time', 'early'])
+  assert.equal(wrong.ambiguous, true)
+})
+
+test('opposite layers swap only when both tokens match', () => {
+  const turns = [
+    ['F', 1000],
+    ['D', 1500],
+    ['U', 2000],
+  ]
+  // The second time is late for F, so only the swap rule can decide it.
+  for (const [atMs, status] of [
+    [1100, 'on-time'],
+    [1200, 'late'],
+  ]) {
+    const { clip, log } = fabricated(turns, [
+      ['U', 700],
+      ['F', atMs],
+    ])
+    const result = timing(log, clip)
+    assert.deepEqual(statuses(result), [status, 'omitted', 'omitted'])
+    assert.deepEqual(result.extra, [{ atMs: 700, move: 'U' }])
   }
 })
