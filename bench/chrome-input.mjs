@@ -1,12 +1,14 @@
 // Node only. Keep case selection separate from the allowlist served at /input.
 import { solveClip } from '../tests/fixtures/solve-clip.js'
-import { cases } from './cases.mjs'
+import { cases, weakCases } from './cases.mjs'
 
 export function chromeCase(id) {
+  // The forty-turn cases do not fit the frame limit here.
+  const weak = /^weak-10(-patch)?$/.test(id)
   const named = /^(warmup|visible|covered|late|undo|desk|lookback|lookback-grip)-(30|60)$/.exec(id)
-  if (!named && (!/^\d+$/.test(id) || !cases[id]))
+  if (!named && !weak && (!/^\d+$/.test(id) || !cases[id]))
     throw Error(
-      'Expected 0–23 or warmup, visible, covered, late, undo, desk, lookback or lookback-grip with -30 or -60',
+      'Expected 0–23, weak-10, weak-10-patch or warmup, visible, covered, late, undo, desk, lookback or lookback-grip with -30 or -60',
     )
   const warmup = named?.[1] === 'warmup'
   const late = named?.[1] === 'late'
@@ -27,7 +29,7 @@ export function chromeCase(id) {
           deskHold: desk,
           beforeLastMs: late ? 1000 : 0,
         }
-      : cases[id],
+      : (weakCases[id] ?? cases[id]),
   )
   const { initialState, colors, endMs, width, height, fps, times } = clip
   // Obscure the end and the entire post-roll, beyond the 600 ms
@@ -46,12 +48,12 @@ export function chromeCase(id) {
   }
   const startMs = -times[0]
   const input = {
-    useCoordinator: !!named,
+    useCoordinator: !!named || weak,
     width,
     height,
     fps,
     times: times.map((t) => t + startMs),
     options: { initialState, colors, startMs, endMs: endMs + startMs, source: 'automatic' },
   }
-  return { clip, input, warmup, finalHold }
+  return { clip, input, warmup, finalHold, weak }
 }

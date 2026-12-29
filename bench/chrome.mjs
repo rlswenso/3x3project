@@ -12,7 +12,7 @@ import { readLog } from '../src/offline/record.js'
 import { score, scoreEnding } from './score.mjs'
 
 const id = process.argv[2]
-const { clip, input, warmup, finalHold } = chromeCase(id)
+const { clip, input, warmup, finalHold, weak } = chromeCase(id)
 if (process.argv[3] !== undefined) {
   assert.equal(process.argv[3], '--profile')
   input.options.profileSearch = true
@@ -71,8 +71,9 @@ await once(server, 'listening')
 const host = '127.0.0.1:' + server.address().port
 const profile = await mkdtemp(join(tmpdir(), 'cube-chrome-'))
 // The longer 60 fps pair doubles the frame count and can exhaust all
-// three search stages. Give both members the same budget per frame.
-const timeoutMs = finalHold ? 180000 * (clip.fps / 30) : 180000
+// three search stages. Give both members the same budget per frame. The
+// weak-seam cases use them all too, on larger pictures.
+const timeoutMs = weak ? 280000 : finalHold ? 180000 * (clip.fps / 30) : 180000
 const deadline = setTimeout(() => hold?.writeHead(408).end(), timeoutMs)
 try {
   const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'

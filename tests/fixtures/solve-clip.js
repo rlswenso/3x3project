@@ -193,7 +193,8 @@ export function solveClip(options = {}) {
     const half = move.endsWith('2') ? 1.55 : 1
     const duration = ((ROTATE[m.letter] ? range(220, 380) : range(95, 185)) * half) / speed
     const extra = i === steps.length - 1 ? (options.beforeLastMs ?? 0) : 0
-    const from = t + pause / speed + range(0, 28) + holds[i] + extra
+    const rest = options.restMs ?? 0
+    const from = t + pause / speed + range(0, 28) + holds[i] + extra + rest
     const segment = { ...m, from, to: from + duration, core }
     centerTurns(m, core).forEach((turn) => truth.push({ move: turn, from, to: from + duration }))
     if (m.layers.includes(0)) {
@@ -207,6 +208,13 @@ export function solveClip(options = {}) {
     c.from = (segments[c.first - 1]?.to ?? lift) + 40
     c.to = segments[c.next].from - 40
   }
+  // A finger that lies over a few stickers of one side for a moment. The cube
+  // stays in view, so these are listed apart from the covers and need no gap.
+  const patches = (options.patches ?? []).map(({ step, during, ms, side }) => {
+    const { from, to } = segments[step]
+    const middle = during === 'turn' ? (from + to) / 2 : ((segments[step - 1]?.to ?? lift) + from) / 2
+    return { during, side, from: middle - ms / 2, to: middle + ms / 2 }
+  })
   const finalCore = core
   // Insert a rest without another move, a phantom next segment or any
   // extra random draws in the covered member of the pair.
@@ -328,12 +336,16 @@ export function solveClip(options = {}) {
     return parts
   }
 
-  const palette = palettes[options.palette ?? Math.floor(random() * palettes.length)]
+  // Optional look of a stickerless cube whose pieces touch: bright plastic in
+  // even light, thin and light lines between neighbors and a dark hole where
+  // four of them meet. The outer edges of the cube have no line.
+  const { seams } = options
+  const palette = seams?.palette ?? palettes[options.palette ?? Math.floor(random() * palettes.length)]
   const stickerless = options.stickerless ?? random() < 0.5
   const inset = stickerless ? 0.475 : range(0.44, 0.462)
   const gains = options.gains ?? [range(0.9, 1.12), range(0.95, 1.03), range(0.82, 1.1)]
   const light = unit([range(-0.6, 0.6), range(-1.2, -0.6), range(-0.9, -0.2)])
-  const ambient = range(0.45, 0.68)
+  const ambient = seams?.ambient ?? range(0.45, 0.68)
   const gloss = options.gloss ?? range(0.05, 0.4)
   const skin = [
     [214, 160, 132],
@@ -386,6 +398,13 @@ export function solveClip(options = {}) {
     const color = palette[FACES.indexOf(state[9 * face + 4 + 3 * row + col])]
     const du = Math.abs(u - col)
     const dv = Math.abs(v - row)
+    if (seams) {
+      // Distance to the nearest line between two stickers of this side.
+      const across = Math.abs(u) < 1 ? 0.5 - du : 1
+      const along = Math.abs(v) < 1 ? 0.5 - dv : 1
+      if (across + along < seams.hole) return seams.dark
+      return Math.min(across, along) < seams.width ? color.map((c) => c * seams.shade) : color
+    }
     const rounded = Math.max(du, dv) < inset && du + dv < inset * 1.78
     if (rounded) return color
     return stickerless ? color.map((c) => c * 0.35) : [15, 15, 17]
@@ -490,6 +509,24 @@ export function solveClip(options = {}) {
       const [across, below] = [mul(inverse, [1, 0, 0]), mul(inverse, [0, 1, 0])]
       const at = (x) => unit(eye).map((v, k) => 4.6 * v + x * across[k] + away * below[k])
       hidden.push({ a: at(-2), b: at(2), radius: 2.5 })
+    }
+    // Fingers in the grip frame, over the middle of the top or of the side
+    // that faces the camera. They slide in and out from behind and from below.
+    for (const { from, to, side } of patches) {
+      if (ms <= from || ms >= to) continue
+      const slide = Math.min(60, (to - from) / 3)
+      const away = 4 * (1 - Math.min(ease((ms - from) / slide), ease((to - ms) / slide)))
+      const [a, b] =
+        side === 'top'
+          ? [
+              [0.1, 2.1 + away, -3 - away],
+              [-0.1, 1.87 + away, 0.1 - away],
+            ]
+          : [
+              [0.3, -3 - away, -2.3],
+              [-0.1, 0.3 - away, -1.87],
+            ]
+      hidden.push({ a, b, radius: 0.3 })
     }
     for (const { a, b, radius } of [...grip(ms, segment, amount), ...hidden]) {
       const ends = [project(a), project(b)]
@@ -637,6 +674,7 @@ export function solveClip(options = {}) {
     colors,
     truth,
     covers,
+    patches,
     cameras,
     rotations: segments.filter((s) => ROTATE[s.letter]).length,
     script: steps.map((s) => s.move).join(' '),
