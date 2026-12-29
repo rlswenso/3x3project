@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import childProcess, { spawn } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import http from 'node:http'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
@@ -443,6 +447,38 @@ test('a longer sequence separates an exact read, an honest gap and each explicit
   assert.ok(scoreSequence(log, clip, run).failures.includes('wrong confirmation'))
 })
 
+test('a twin swap cannot restore an unmatched confirmation under a cover', () => {
+  const initialState = reference("U' R'")
+  const truth = [
+    { move: 'R', from: 100, to: 180 },
+    { move: 'U', from: 200, to: 280 },
+  ]
+  const clip = {
+    initialState,
+    truth,
+    covers: [{ from: 290, to: 900 }],
+    fps: 30,
+    startMs: 0,
+    endMs: 1000,
+    seconds: 1,
+    times: [0, 1000],
+  }
+  const log = {
+    initialState,
+    elapsedMs: 1000,
+    events: [
+      { type: 'move', move: 'U', atMs: 160 },
+      { type: 'move', move: 'R', atMs: 180 },
+      { type: 'move', move: 'U', atMs: 300 },
+      { type: 'finish', verified: false, atMs: 1000 },
+    ],
+  }
+  const result = scoreSequence(log, clip, { decoded: 2, lastMs: 1000 })
+  assert.equal(result.underCover, 1)
+  assert.deepEqual(result.unmatched, [{ move: 'U', atMs: 300, nearestMs: 20 }])
+  assert.equal(result.wrongConfirmations, 2)
+})
+
 test('covers in a long solve need their own gaps, and losing the rest of it is unresolved', () => {
   const { clip, events, run, log } = longer('long-cover-30')
   const { truth, covers } = clip
@@ -497,6 +533,86 @@ test('covers in a long solve need their own gaps, and losing the rest of it is u
   assert.equal(mixed.underCover, 2)
   assert.equal(mixed.unmatched.length, 1)
   assert.equal(mixed.wrongConfirmations, 3)
+})
+
+test('the driver uses the cutoff fixed when the timeout is armed', async (t) => {
+  const start = 10000
+  const limit = 2500
+  const cutoff = start + limit
+  const { log, run } = longer('ten-30')
+  log.events.unshift({ type: 'pose', pose: 'URFDLB', atMs: 0 })
+  const cases = [
+    ['rejects a result finished after the cutoff but before a late callback', cutoff + 100, cutoff + 50],
+    ['accepts an on-time result when the clock goes backward', cutoff - 100, cutoff],
+  ]
+  for (const [name, callbackTime, finishedAt] of cases) {
+    await t.test(name, async (t) => {
+      const previousExitCode = process.exitCode
+      const argv = process.argv
+      process.argv = [process.execPath, 'chrome.mjs', 'ten-30']
+      const override = process.env.BENCH_LIMIT_MS
+      process.env.BENCH_LIMIT_MS = String(limit)
+      const output = t.mock.method(console, 'log', () => {})
+      let now = start
+      t.mock.method(Date, 'now', () => now)
+      const setTimer = setTimeout
+      t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
+        if (delay !== limit) return setTimer(callback, delay, ...args)
+        return setTimer(() => {
+          now = callbackTime
+          callback(...args)
+        }, 0)
+      })
+      // Exercise the driver's /wait release and final scoring without a socket or browser.
+      const host = '127.0.0.1:12345'
+      const server = new EventEmitter()
+      server.listen = () => queueMicrotask(() => server.emit('listening'))
+      server.address = () => ({ port: 12345 })
+      server.close = server.closeAllConnections = () => {}
+      let request
+      t.mock.method(http, 'createServer', (handler) => {
+        request = handler
+        return server
+      })
+      t.mock.method(childProcess, 'spawn', () => {
+        const child = new EventEmitter()
+        child.stdout = new PassThrough()
+        child.stderr = new PassThrough()
+        child.kill = () => child.emit('close', null)
+        request(
+          { method: 'GET', headers: { host }, url: '/wait' },
+          {
+            writeHead: (status) => {
+              assert.equal(status, 408)
+              return {
+                end() {
+                  const title = encodeURIComponent(JSON.stringify({ ...run, log, finishedAt }))
+                  child.stdout.write(`<title>${title}</title>`)
+                  child.emit('close', 0)
+                },
+              }
+            },
+          },
+        )
+        return child
+      })
+      syncBuiltinESMExports()
+      try {
+        await import(`../bench/chrome.mjs?callbackTime=${callbackTime}`)
+        const expectedFailures = finishedAt > cutoff ? ['timeout'] : []
+        const shown = JSON.parse(output.mock.calls[0].arguments[0])
+        assert.deepEqual(shown.score.failures, expectedFailures)
+        assert.equal(process.exitCode, expectedFailures.length)
+      } finally {
+        t.mock.restoreAll()
+        syncBuiltinESMExports()
+        process.argv = argv
+        process.exitCode = previousExitCode
+        if (override === undefined) delete process.env.BENCH_LIMIT_MS
+        else process.env.BENCH_LIMIT_MS = override
+      }
+    })
+  }
 })
 
 // A stand-in replaces Chrome, so this needs no browser. It never closes.

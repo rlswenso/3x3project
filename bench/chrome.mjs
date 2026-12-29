@@ -42,8 +42,6 @@ const release = (status, headers) => {
   hold = undefined
 }
 let finished = false
-// When the limit fell on a page that had not called /ready.
-let expiredAt = null
 let renderMs = 0
 const server = createServer(async ({ method, headers, url }, res) => {
   const reply = (type, data) => {
@@ -100,11 +98,13 @@ const stop = () => {
   child?.stdout.destroy()
   child?.stderr.destroy()
 }
+const cutoff = Date.now() + timeoutMs
+let expired = false
 const deadline = setTimeout(() => {
   // A page that is about to be printed gets a moment. It holds the finished
   // result, or how far each search got. Otherwise there is nothing to wait for.
   const printing = finished ? !html.includes('</title>') : !!hold
-  if (!finished) expiredAt = Date.now()
+  expired = !finished
   finished = true
   release(408)
   stopping = setTimeout(stop, printing ? 5000 : 0)
@@ -137,8 +137,7 @@ try {
   // The page sets its final title just before it calls /ready. If the limit
   // falls between the two, the result is complete and counts. A page still
   // working at the limit can also print a result, but later. That is a timeout.
-  const expired = expiredAt !== null
-  const timedOut = expired && !(finishedAt <= expiredAt)
+  const timedOut = finishedAt == null ? expired : finishedAt > cutoff
   // Chrome sometimes hangs while closing, after it has printed the page. A
   // longer case keeps that measurement and reports the exit code beside it,
   // or null if the driver had to stop Chrome.

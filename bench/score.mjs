@@ -153,7 +153,9 @@ export function scoreSequence(log, clip, { decoded, lastMs, interruption, pendin
   // The order alone cannot tell which of two equal turns is the wrong one.
   // Nor can the clock if both fit one turn, so then try setting aside the other.
   const { covers } = clip
-  const hidden = result.confirmed.filter(({ atMs }) => covers.some((c) => atMs >= c.from && atMs <= c.to))
+  const hidden = new Set(
+    result.confirmed.filter(({ atMs }) => covers.some((c) => atMs >= c.from && atMs <= c.to)),
+  )
   const wrongWithout = (rejected) => {
     let i = 0
     const events = log.events.filter((e) => e.type !== 'move' || !rejected.has(result.confirmed[i++]))
@@ -162,7 +164,8 @@ export function scoreSequence(log, clip, { decoded, lastMs, interruption, pendin
   }
   let rejected = new Set([...unmatched, ...hidden])
   let wrong = wrongWithout(rejected)
-  for (const event of unmatched)
+  for (const event of unmatched) {
+    if (hidden.has(event)) continue
     for (const twin of result.confirmed) {
       if (wrong === rejected.size) break
       if (twin.move !== event.move || rejected.has(twin) || !rejected.has(event)) continue
@@ -171,6 +174,7 @@ export function scoreSequence(log, clip, { decoded, lastMs, interruption, pendin
       const count = wrongWithout(swapped)
       if (count < wrong) [rejected, wrong] = [swapped, count]
     }
+  }
   const wrongConfirmations = Math.max(ordered.wrong + ordered.guessed, wrong)
   const silentOmissions = Math.max(ordered.silent, silent)
   fail(!(Math.abs(lastMs - (times.at(-1) - times[0])) <= 1), 'missing final frame')
