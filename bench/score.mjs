@@ -151,16 +151,27 @@ export function scoreSequence(log, clip, { decoded, lastMs, interruption, pendin
   // Count each wrong event once, even if it is hidden, mistimed and out of
   // order. Set aside those the clock rejects, then check the order of the rest.
   // The order alone cannot tell which of two equal turns is the wrong one.
+  // Nor can the clock if both fit one turn, so then try setting aside the other.
   const { covers } = clip
   const hidden = result.confirmed.filter(({ atMs }) => covers.some((c) => atMs >= c.from && atMs <= c.to))
-  const rejected = new Set([...unmatched, ...hidden])
-  let i = 0
-  const events = log.events.filter((e) => e.type !== 'move' || !rejected.has(result.confirmed[i++]))
-  const rest = score({ ...log, events }, clip).ordered
-  const wrongConfirmations = Math.max(
-    ordered.wrong + ordered.guessed,
-    rejected.size + rest.wrong + rest.guessed,
-  )
+  const wrongWithout = (rejected) => {
+    let i = 0
+    const events = log.events.filter((e) => e.type !== 'move' || !rejected.has(result.confirmed[i++]))
+    const rest = score({ ...log, events }, clip)
+    return rejected.size + rest.unmatched.length + rest.ordered.wrong + rest.ordered.guessed
+  }
+  let rejected = new Set([...unmatched, ...hidden])
+  let wrong = wrongWithout(rejected)
+  for (const event of unmatched)
+    for (const twin of result.confirmed) {
+      if (wrong === rejected.size) break
+      if (twin.move !== event.move || rejected.has(twin) || !rejected.has(event)) continue
+      const swapped = new Set(rejected).add(twin)
+      swapped.delete(event)
+      const count = wrongWithout(swapped)
+      if (count < wrong) [rejected, wrong] = [swapped, count]
+    }
+  const wrongConfirmations = Math.max(ordered.wrong + ordered.guessed, wrong)
   const silentOmissions = Math.max(ordered.silent, silent)
   fail(!(Math.abs(lastMs - (times.at(-1) - times[0])) <= 1), 'missing final frame')
   fail(decoded !== times.length, 'missing frames')

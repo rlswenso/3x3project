@@ -418,6 +418,15 @@ test('a longer sequence separates an exact read, an honest gap and each explicit
   assert.equal(twice.unmatched.length, 1)
   assert.equal(twice.wrongConfirmations, 1)
   events.splice(4, 1)
+  // Two events for one turn, both within its time. The earlier one takes the
+  // turn on the clock but is out of order. That is still one wrong event.
+  const { clip: long, events: solve, run: whole, log: solved } = longer('long-clean-30')
+  const real = solve.findIndex((e) => e.move === 'U' && e.atMs === 22446)
+  solve.splice(real - 1, 0, { type: 'move', move: 'U', atMs: 22050 })
+  assert.ok(solve[real].atMs > 22050 && solve[real].atMs < 22446)
+  const early = scoreSequence(solved, long, whole)
+  assert.ok(early.failures.includes('wrong confirmation'))
+  assert.equal(early.wrongConfirmations, 1)
 
   const [omitted] = events.splice(9, 1)
   const silent = scoreSequence(log, clip, run)
@@ -526,20 +535,31 @@ test('the driver stops a Chrome that stalls or will not close, and keeps a finis
   assert.equal(late.code, 0, late.err)
   assert.equal(late.shown.score.outcome, 'exact')
   assert.equal(late.shown.chromeExit, null)
+  assert.equal(late.shown.expired, false)
   // The older cases have always required a clean exit as well.
   assert.equal(oldLate.code, 1)
   assert.match(oldLate.err, /Chrome did not close cleanly/)
 
   // A page with its final result counts, even if the limit beat its last request.
-  const [unready, oldUnready, partial, oldPartial] = await Promise.all([
+  const [unready, oldUnready, partial, oldPartial, overtime, oldOvertime] = await Promise.all([
     drive('ten-30', 'unready'),
     drive('undo-30', 'unready'),
     drive('ten-30', 'partial'),
     drive('undo-30', 'partial'),
+    drive('ten-30', 'overtime'),
+    drive('undo-30', 'overtime'),
   ])
   assert.equal(unready.code, 0, unready.err)
   assert.equal(unready.shown.score.outcome, 'exact')
+  assert.equal(unready.shown.expired, true)
   assert.equal(oldUnready.code, 0, oldUnready.err)
+  assert.equal(oldUnready.shown.expired, true)
+  // One that was still working at the limit does not, however good its result.
+  assert.equal(overtime.code, 1)
+  assert.deepEqual(overtime.shown.score.failures, ['timeout'])
+  assert.equal(overtime.shown.expired, true)
+  assert.equal(oldOvertime.code, 1)
+  assert.match(oldOvertime.err, /Timed out after 2500 ms/)
   // Progress is not a result.
   assert.equal(partial.code, 1)
   assert.deepEqual(partial.shown.score, { outcome: 'failed', failures: ['timeout'] })

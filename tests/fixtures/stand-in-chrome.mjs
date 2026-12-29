@@ -3,6 +3,7 @@
 // `stall` requests nothing. `late` prints a finished page with a perfect log.
 // `unready` has that page too, but reaches the time limit before it calls
 // /ready, then closes. `partial` does the same with only a progress report.
+// `overtime` is still working at the limit and finishes shortly after it.
 import { chromeCase } from '../../bench/chrome-input.mjs'
 
 const url = process.argv.at(-1)
@@ -26,7 +27,9 @@ if (mode !== 'stall') {
   }
   const shown = mode === 'partial' ? { pending: true, directions: [] } : finished
   const wait = fetch(url + 'wait')
+  if (mode === 'overtime') await wait
   await new Promise((resolve) => setTimeout(resolve, 100))
+  finished.finishedAt = Date.now()
   if (mode === 'late') await fetch(url + 'ready')
   await wait
   process.stdout.write(`<title>${encodeURIComponent(JSON.stringify(shown))}</title>`, () => {

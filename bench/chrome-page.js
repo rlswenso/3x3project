@@ -127,9 +127,10 @@ async function run() {
 }
 
 try {
-  report(await run())
+  const result = await run()
+  report({ ...result, finishedAt: Date.now() })
 } catch (error) {
-  report({ error: error.stack ?? error.message })
+  report({ error: error.stack ?? error.message, finishedAt: Date.now() })
 } finally {
   await fetch('/ready')
 }

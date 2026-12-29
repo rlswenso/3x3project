@@ -42,7 +42,8 @@ const release = (status, headers) => {
   hold = undefined
 }
 let finished = false
-let expired = false
+// When the limit fell on a page that had not called /ready.
+let expiredAt = null
 let renderMs = 0
 const server = createServer(async ({ method, headers, url }, res) => {
   const reply = (type, data) => {
@@ -103,7 +104,7 @@ const deadline = setTimeout(() => {
   // A page that is about to be printed gets a moment. It holds the finished
   // result, or how far each search got. Otherwise there is nothing to wait for.
   const printing = finished ? !html.includes('</title>') : !!hold
-  expired = !finished
+  if (!finished) expiredAt = Date.now()
   finished = true
   release(408)
   stopping = setTimeout(stop, printing ? 5000 : 0)
@@ -132,10 +133,12 @@ try {
   const [code] = await once(child, 'close')
   const title = html.match(/<title>([^<]+)<\/title>/)?.[1]
   const shown = title && title !== 'pending' ? JSON.parse(decodeURIComponent(title)) : { pending: true }
-  const { log, error, pending, ...metrics } = shown
+  const { log, error, pending, finishedAt, ...metrics } = shown
   // The page sets its final title just before it calls /ready. If the limit
-  // falls between the two, the result is complete and counts.
-  const timedOut = expired && !!pending
+  // falls between the two, the result is complete and counts. A page still
+  // working at the limit can also print a result, but later. That is a timeout.
+  const expired = expiredAt !== null
+  const timedOut = expired && !(finishedAt <= expiredAt)
   // Chrome sometimes hangs while closing, after it has printed the page. A
   // longer case keeps that measurement and reports the exit code beside it,
   // or null if the driver had to stop Chrome.
@@ -149,6 +152,7 @@ try {
       JSON.stringify({
         id,
         chromeExit: code,
+        expired,
         frames: times.length,
         renderMs,
         error,
@@ -164,7 +168,7 @@ try {
     assert.equal(metrics.decoded, times.length)
     const checked = readLog(log)
     const result = finalHold ? scoreEnding(checked, clip, metrics.suggested) : score(checked, clip)
-    console.log(JSON.stringify({ id, renderMs, ...metrics, score: result }))
+    console.log(JSON.stringify({ id, expired, renderMs, ...metrics, score: result }))
     if (
       log.elapsedMs !== Math.round(endMs) ||
       !result.safe ||
