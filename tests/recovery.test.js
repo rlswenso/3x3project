@@ -212,6 +212,25 @@ test('three agreed turns after a cover resume the log without a rest', () => {
   assert.equal(r.complete(), false)
 })
 
+test('a dead-end successor does not block three agreed turns after a cover', () => {
+  const first = { face: 1, prime: 0, from: 80, to: 190 }
+  const [front, up] = later
+  const left = { face: 4, prime: 0, from: 960, to: 1070 }
+  const down = { face: 3, prime: 0, from: 1120, to: 1230 }
+  const initialState = ["D'", "L'", "F'", "R'"].reduce(turn, SOLVED)
+  const r = new Readings({ ...options, initialState, endMs: 1600 })
+
+  r.retryFrom(['R', 'F', 'U'].reduce(turn, initialState))
+  for (const backward of [false, true]) r.add(reading({ checks: [], steps: [first, front, up] }), backward)
+  r.retryFrom(SOLVED)
+  for (const backward of [false, true])
+    r.add(reading({ checks: [], steps: [first, front, left, down] }), backward)
+
+  const log = readLog({ ...r.events(options), initialState })
+  assert.deepEqual(moves(log), ['R', 'F', 'L', 'D'])
+  assert.equal(replay(log).gap, false)
+})
+
 test('weaker agreement after a cover leaves one open gap', () => {
   const guess = [{ face: 3, prime: 0, from: 300, to: 500 }]
   for (const [name, turns, change] of [

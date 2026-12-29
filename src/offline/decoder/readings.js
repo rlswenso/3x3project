@@ -332,18 +332,24 @@ export class Readings {
   // searches holding the same states through several turns in a row shows it
   // too. The cover stays a gap, and the log resumes where the first turn starts.
   agreedStart(list, i) {
-    let last = list[i]
-    const start = Math.min(last.from, last.reverseFrom)
-    if (!timedAlike(last) || !this.losses.some((b) => b.to <= start)) return null
+    const first = list[i]
+    const start = Math.min(first.from, first.reverseFrom)
+    if (!timedAlike(first) || !this.losses.some((b) => b.to <= start)) return null
     // A step on the first frames back can be a guess that explains the cover.
     if (hidden(this.losses, start - MAX_INTERVAL_MS, start)) return null
-    for (let n = 1; n < RESUME_TURNS; n++) {
+
+    const hasRun = (index, remaining) => {
+      if (remaining === 0) return true
+      const last = list[index]
       // Only move forward in the list, as chain() has to follow the same turns.
-      i = list.findIndex((one, j) => j > i && last.to <= one.from + SLACK_MS && this.joined(last, one))
-      if (i < 0) return null
-      last = list[i]
+      for (let j = index + 1; j < list.length; j++) {
+        const one = list[j]
+        if (last.to <= one.from + SLACK_MS && this.joined(last, one) && hasRun(j, remaining - 1))
+          return true
+      }
+      return false
     }
-    return start
+    return hasRun(i, RESUME_TURNS - 1) ? start : null
   }
 
   /** The longest consistent run of confirmed turns, in order. */
