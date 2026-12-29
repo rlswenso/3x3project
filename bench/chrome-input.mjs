@@ -48,7 +48,7 @@ export function chromeCase(id) {
   }
   const startMs = -times[0]
   const input = {
-    useCoordinator: !!named || weak,
+    useCoordinator: !!named,
     width,
     height,
     fps,

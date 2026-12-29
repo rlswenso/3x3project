@@ -23,7 +23,8 @@ test('weak-seam cases stand apart from the numbered pilot and keep to their fram
     assert.equal(patches.length, spec.patches?.length ?? 0, id)
     assert.ok(truth.length >= (spec.turns ?? spec.moves.split(' ').length), id)
   }
-  assert.equal(chromeCase('weak-10').input.useCoordinator, true)
+  // One bounded pair of searches: with every stage this decoder outlasts the page.
+  assert.equal(chromeCase('weak-10').input.useCoordinator, false)
   assert.throws(() => chromeCase('weak-40'), /Expected/)
 })
 

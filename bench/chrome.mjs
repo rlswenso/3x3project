@@ -72,7 +72,7 @@ const host = '127.0.0.1:' + server.address().port
 const profile = await mkdtemp(join(tmpdir(), 'cube-chrome-'))
 // The longer 60 fps pair doubles the frame count and can exhaust all
 // three search stages. Give both members the same budget per frame. The
-// weak-seam cases use them all too, on larger pictures.
+// weak-seam cases run one serial pair of searches on larger pictures.
 const timeoutMs = weak ? 280000 : finalHold ? 180000 * (clip.fps / 30) : 180000
 const deadline = setTimeout(() => hold?.writeHead(408).end(), timeoutMs)
 try {
