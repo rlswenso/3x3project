@@ -79,7 +79,7 @@ node bench/chrome.mjs weak-10
 - `patches` lays a finger over two to four stickers of one side for 100 to 600 ms, at rest or during a turn. The cube stays in view, so a patch is not a cover and the score asks for no gap. A patch case differs from its partner only by those fingers.
 - The pictures are 640x480 at 30 fps with 66 pixels to a sticker. At 480x270 lines this light are too faint for the resting check to find the cube at all.
 - [The test suite](../tests/weak-seams.test.js) decodes `weak-10` and records today's lost turns as a known limit. `weak-40` runs in Node only and has its own limits of 1,200 frames and 60 minutes.
-- Each direction in the output lists the `steps` it read and its count of `unseen` pictures. Compare the steps with `score.confirmed` to tell turns that were lost to gaps from turns that were misread.
+- Each direction in the output lists the `steps` it read and its count of `unseen` pictures. That count includes pictures where the decoder held the beam and pictures the search evaluated with fewer than three stickers seen. Compare the steps with `score.confirmed` to tell turns that were lost to gaps from turns that were misread.
 
 The look is matched to one real clip and one camera distance. It says nothing about other cubes, light or motion blur.
 

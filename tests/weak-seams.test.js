@@ -4,10 +4,14 @@ import { cases, settings, weakCases } from '../bench/cases.mjs'
 import { chromeCase } from '../bench/chrome-input.mjs'
 import { score } from '../bench/score.mjs'
 import { decode } from '../bench/search.mjs'
+import { SOLVED } from '../src/cube.js'
 import { stickers } from '../src/geometry.js'
+import { Decoder } from '../src/offline/decoder/decoder.js'
 import { defaults } from '../src/offline/decoder/search.js'
 import { visibleStickers } from '../src/offline/decoder/project.js'
 import { pixel } from '../src/tracking/pose.js'
+import { DEFAULT } from '../src/vision/colors.js'
+import { renderFree } from './fixtures/free-fixture.js'
 import { solveClip } from './fixtures/solve-clip.js'
 
 test('weak-seam cases stand apart from the numbered pilot and keep to their frame budgets', () => {
@@ -56,20 +60,70 @@ test('a finger patch covers two to four stickers of one side and leaves the turn
   assert.deepEqual(clip.render(0), clear.render(0))
 })
 
+// The generated clip took 86 seconds on a quiet machine and 509 under heavy load.
+const minutes = 15
+const timeout = minutes * 60 * 1000
+
+function deadline() {
+  const started = performance.now()
+  return () => {
+    if (performance.now() - started > timeout) throw Error(`Exceeded ${minutes} minutes for weak seams`)
+  }
+}
+
+function decodeClip({ width, height, times, initialState, colors, endMs, render }, options, check) {
+  const frames = times.map((pts, index) => {
+    check()
+    return { pts, index, data: render(index), width, height }
+  })
+  return decode({ frames, initialState, colors, endMs }, options, check)
+}
+
+for (const phase of ['rendering', 'decoding']) {
+  test(`weak-seam budget stops synchronous ${phase}`, (t) => {
+    let elapsed = 0
+    let rendered = 0
+    let stepped = 0
+    t.mock.method(performance, 'now', () => elapsed)
+    const step = Decoder.prototype.step
+    t.mock.method(Decoder.prototype, 'step', function (...args) {
+      if (++stepped === 1 && phase === 'decoding') elapsed = timeout + 1
+      return step.apply(this, args)
+    })
+    const data = renderFree(SOLVED)
+    const clip = {
+      width: 640,
+      height: 360,
+      times: [-20, 0, 20, 40, 60],
+      initialState: SOLVED,
+      colors: DEFAULT,
+      endMs: 40,
+      render() {
+        if (++rendered === 1 && phase === 'rendering') elapsed = timeout + 1
+        return data
+      },
+    }
+    const options = { states: 7, cameras: 4, keep: 1, rounds: 1, regrips: 0 }
+    assert.throws(() => decodeClip(clip, options, deadline()), /Exceeded 15 minutes/)
+    assert.equal(rendered, phase === 'rendering' ? 1 : clip.times.length)
+    assert.equal(stepped, phase === 'rendering' ? 0 : 1)
+  })
+}
+
 test(
   'known limit: weak seams hide a cube in plain view and lose turns that were read',
   {
-    timeout: 240000,
+    timeout,
   },
   () => {
+    const check = deadline()
     // Known limit, not a goal: nothing covers the cube in this clip, but few of
     // its sticker edges are dark, so moving pictures count as unseen. A decoder
     // that stops doing so should keep all ten turns and flip this test.
     const clip = solveClip(weakCases['weak-10'])
-    const { width, height, times, initialState, colors, endMs, truth } = clip
-    const frames = times.map((pts, index) => ({ pts, index, data: clip.render(index), width, height }))
+    const { truth } = clip
     const options = { ...defaults, ...settings, glide: true }
-    const { log, directions } = decode({ frames, initialState, colors, endMs }, options, () => {})
+    const { log, directions } = decodeClip(clip, options, check)
     const [forward] = directions
     // A half turn is read as two quarters.
     const names = forward.steps.map((s) => 'URFDLB'[s.face] + (s.prime ? "'" : ''))
@@ -86,5 +140,6 @@ test(
     assert.equal(result.safe, true)
     assert.equal(result.exact, false)
     assert.equal(log.events.at(-1).verified, false)
+    check()
   },
 )

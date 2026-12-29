@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { decode } from '../bench/search.mjs'
 import { SOLVED } from '../src/cube.js'
 import { Decoder } from '../src/offline/decoder/decoder.js'
 import { readProfile, searchProfile } from '../src/offline/decoder/profile.js'
@@ -8,6 +9,28 @@ import { restingCamera } from '../src/offline/decoder/resting.js'
 import { DEFAULT } from '../src/vision/colors.js'
 import { renderFree } from './fixtures/free-fixture.js'
 import { detectedFrame } from './fixtures/frame.js'
+
+test('benchmark unseen totals include every held picture in both directions', () => {
+  const { data, width, height } = detectedFrame(renderFree(SOLVED))
+  const blank = new Uint8ClampedArray(data.length).fill(120)
+  const frames = [-20, 0, 40, 80, 120, 160, 180].map((pts, index) => ({
+    pts,
+    index,
+    width,
+    height,
+    data: pts >= 40 && pts <= 120 ? blank : data,
+  }))
+  const options = { states: 7, cameras: 4, keep: 1, rounds: 1, regrips: 0 }
+  const { directions } = decode(
+    { frames, initialState: SOLVED, colors: DEFAULT, endMs: 160 },
+    options,
+    () => {},
+  )
+  for (const direction of directions) {
+    assert.equal(direction.heldFrames, 3, direction.name)
+    assert.equal(direction.unseen, 3, direction.name)
+  }
+})
 
 test('phase totals publish only completed steps and drop stale or malformed worker snapshots', () => {
   let now = 0
