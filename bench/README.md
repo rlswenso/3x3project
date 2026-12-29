@@ -27,7 +27,9 @@ node bench/pilot.mjs compare "$work/new" off "$work/new" on glide=false
 
 Each set is a results directory and the variant to read from it. Every `NAME=BASE_VALUE` declares one difference and the value the base set has. `source` is the fingerprint printed by `stage` or `summary` in the older tree, and it is stored in each of its results. Any other name is a search option, and `absent` means that the base did not have that option. The candidate set must come from the tree that runs the command, with its current settings.
 
-A pair is compared only if case, seed, clip settings, input digest, machine type and Node version match, and the options differ exactly as declared. One report holds one machine type and one Node version. Everything else is listed by index and set under `missing`, `failed`, `stale` (another source fingerprint), `invalid` (unreadable or malformed) or `mismatched`, and stays out of the totals.
+A pair is compared only if case, seed, clip settings, input digest, machine type and Node version match, and the options differ exactly as declared. One report holds one machine type and one Node version. Everything else is listed by index and set under `missing`, `failed`, `stale` (another source fingerprint), `invalid` (unreadable, malformed or contradictory) or `mismatched`, and stays out of the totals.
+
+A saved score is not taken on trust. The report rebuilds the log from the confirmed moves, the gaps and the finish flag, scores it again against the fixture of that case with this tree's [scorer](score.mjs), and rejects the record if any field differs. `safe` beside a verified gap, or an extra move with old counts, is therefore invalid. Two things cannot be rebuilt: the stickers after a wrong recovery, so whether that ending is right is taken from the record, and time, memory and suggestions. A change to the scorer or the fixture makes older results invalid, so measure them again. `case` and `summary` make the same check.
 
 For a tiny example, measure case 0 and compare its two variants:
 
@@ -40,7 +42,7 @@ node bench/pilot.mjs compare "$work/results" off "$work/results" on glide=false
 The report starts with `"label": "PARTIAL: 1 of 24 cases compared"` and `"passed": false`, lists the 23 missing cases for each set, and exits 1. Then each case has:
 
 - `searchMs` per direction and `peakKiB`, each with base, candidate and ratio. A ratio below 1 is faster or smaller. One pair is one noisy measurement, so do not read a small change as a speed gain.
-- `worse` and `better`: the checks that moved. More wrong turns, guesses, silent omissions, missed turns, recovery errors or gaps are worse. So is losing a right turn, an exact sequence, a cover pass, a verified finish or the right ending. Time and memory never appear here.
+- `worse` and `better`: the checks that moved. More wrong turns, guesses, silent omissions, missed turns, recovery errors or gaps are worse. So is losing a right turn, an exact sequence, a cover pass or the right ending. Losing a verified finish is worse only if the base case was safe, and gaining one is better only if the candidate case is safe: to stop verifying a log with a gap is not a loss. Time and memory never appear here.
 - `base` and `candidate`: the confirmed `moves`, each blind interval in `intervals`, and the counts behind those checks. `openMs` is the total length of the intervals. It is shown but not judged. The finish time is not judged either, and the report leaves it out.
 
 `passed` needs all 24 cases compared, no case that got worse and no unsafe candidate case. A candidate that replaces a guess with an honest gap is listed as both better and worse, so read that case. Speed cannot make up for either list.

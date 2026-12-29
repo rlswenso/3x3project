@@ -14,8 +14,12 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { cases, settings } from './cases.mjs'
+import { score, stateAt } from './score.mjs'
 import { MOVE } from '../operator/covered.mjs'
+import { turn } from '../src/cube.js'
 import { defaults } from '../src/offline/decoder/search.js'
+import { readLog } from '../src/offline/record.js'
+import { solveClip } from '../tests/fixtures/solve-clip.js'
 
 const root = realpathSync(fileURLToPath(new URL('../', import.meta.url)))
 const sources = readFileSync(join(root, 'bench/sources.txt'), 'utf8').trim().split('\n')
@@ -57,6 +61,62 @@ const finite = (...values) => values.every(Number.isFinite)
 const boolean = (...values) => values.every((v) => typeof v === 'boolean')
 const count = (n) => Number.isInteger(n) && n >= 0
 const interval = ({ from, to }) => finite(from, to) && from <= to
+
+const clips = new Map()
+function clipFor(index) {
+  if (!clips.has(index)) {
+    const { initialState, truth, covers, fps, endMs } = solveClip(cases[index])
+    clips.set(index, { initialState, truth, covers, fps, endMs })
+  }
+  return clips.get(index)
+}
+
+// The event orders a score can come from. A turn at the start of a gap was
+// confirmed before it. Only a gap of no length leaves that open.
+function* orders(moves, spans) {
+  if (!spans.length) return yield moves
+  const [gap, ...rest] = spans
+  const last = moves.filter((m) => m.atMs <= gap.from).length
+  const first = gap.from === gap.to ? moves.filter((m) => m.atMs < gap.from).length : last
+  for (let n = last; n >= first; n--)
+    for (const tail of orders(moves.slice(n), rest)) yield [...moves.slice(0, n), gap, ...tail]
+}
+
+// Rebuild the log behind a score and score it again, so that no field can
+// contradict the others or the case. Only the state after a wrong recovery is
+// unknown, so whether the ending is right is then taken from the record.
+function consistent(index, given) {
+  const { truth, endMs, ...clip } = clipFor(index)
+  const { confirmed, spans, ordered } = given
+  const elapsedMs = Math.round(endMs)
+  const known = spans.findLast((s) => s.recovered)?.stateRight !== false
+  const pose = 'URFDLB'
+  for (const order of orders(confirmed, spans)) {
+    const events = [{ type: 'pose', pose, atMs: 0 }]
+    for (const e of order) {
+      if (e.move) {
+        events.push({ ...e, type: 'move' })
+        continue
+      }
+      events.push({ type: 'gap', atMs: e.from, reason: '', lastConfirmedIndex: events.length - 1 })
+      if (!e.recovered) continue
+      const right = stateAt(truth, e.to)
+      events.push({ type: 'recovery', atMs: e.to, state: e.stateRight ? right : turn(right, 'U'), pose })
+    }
+    events.push({ type: 'finish', atMs: elapsedMs, verified: ordered.markedVerified })
+    try {
+      const again = score(readLog({ initialState: clip.initialState, elapsedMs, events }), {
+        ...clip,
+        truth,
+      })
+      if (!known) again.ordered.endStateRight = ordered.endStateRight
+      if (isDeepStrictEqual(again, given)) return true
+    } catch {
+      // Not a log the decoder can write.
+    }
+  }
+  return false
+}
 
 // Checks everything the reports read, so one malformed case cannot stop them.
 function wellFormed(record) {
@@ -115,6 +175,7 @@ function wellFormed(record) {
       )
     )
       throw Error('Invalid measurement')
+    if (!consistent(record.index, result.score)) throw Error('Contradictory score')
   }
   return record
 }
@@ -290,8 +351,9 @@ const harms = [
   'gaps',
   'unrecovered',
 ]
+// A verified finish is only worth something on a safe log.
 const worse = (from, to) => [
-  ...goods.filter((k) => to[k] < from[k]),
+  ...goods.filter((k) => to[k] < from[k] && (k !== 'verified' || from.safe)),
   ...harms.filter((k) => to[k] > from[k]),
 ]
 
