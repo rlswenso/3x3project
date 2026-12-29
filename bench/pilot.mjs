@@ -84,12 +84,21 @@ function* orders(moves, spans) {
 
 const MAX_RECONSTRUCTIONS = 3000
 
-// Rebuild the log behind a score and score it again, so that no field can
-// contradict the others or the case.
-function consistent(index, given) {
-  const { truth, endMs, ...clip } = clipFor(index)
-  const { confirmed, spans, ordered } = given
+function consistent(index, { score: given, log }) {
+  const { endMs, ...clip } = clipFor(index)
   const elapsedMs = Math.round(endMs)
+  if (log !== undefined) {
+    const checked = readLog(log)
+    return (
+      checked.elapsedMs === elapsedMs &&
+      checked.initialState === clip.initialState &&
+      isDeepStrictEqual(score(checked, clip), given)
+    )
+  }
+
+  // Older records need their logs reconstructed from the score.
+  const { truth } = clip
+  const { confirmed, spans, ordered } = given
   const lastRecovery = spans.findLast((s) => s.recovered)
   const wrongRecovery = lastRecovery?.stateRight === false
   const pose = 'URFDLB'
@@ -120,10 +129,7 @@ function consistent(index, given) {
     }
     events.push({ type: 'finish', atMs: elapsedMs, verified: ordered.markedVerified })
     try {
-      const again = score(readLog({ initialState: clip.initialState, elapsedMs, events }), {
-        ...clip,
-        truth,
-      })
+      const again = score(readLog({ initialState: clip.initialState, elapsedMs, events }), clip)
       if (wrongRecovery) again.ordered.endStateRight = ordered.endStateRight
       if (isDeepStrictEqual(again, given)) return true
     } catch {
@@ -190,7 +196,7 @@ function wellFormed(record) {
       )
     )
       throw Error('Invalid measurement')
-    if (!consistent(record.index, result.score)) throw Error('Contradictory score')
+    if (!consistent(record.index, result)) throw Error('Contradictory score')
   }
   return record
 }

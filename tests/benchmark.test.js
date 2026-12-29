@@ -10,6 +10,7 @@ import { chromeCase } from '../bench/chrome-input.mjs'
 import { score, scoreEnding } from '../bench/score.mjs'
 import { reference } from '../operator/scan.mjs'
 import { defaults } from '../src/offline/decoder/search.js'
+import { readLog } from '../src/offline/record.js'
 import { solveClip } from './fixtures/solve-clip.js'
 
 function scratch(t) {
@@ -320,6 +321,50 @@ test('validation stops after too many tied gap and move orders', (t) => {
   const [invalid] = summary(dir).invalid
   assert.equal(invalid.index, 2)
   assert.match(invalid.error, /validation could not complete/i)
+})
+
+test('paired reports rescore tied events in the saved log order', (t) => {
+  const [base, candidate] = [scratch(t), scratch(t)]
+  const clip = solveClip(cases[0])
+  const { initialState, truth, endMs } = clip
+  const elapsedMs = Math.round(endMs)
+  const moves = truth.map(({ move }) => ({ type: 'move', move, atMs: 0 }))
+  const pose = { type: 'pose', pose: 'URFDLB', atMs: 0 }
+  const finish = { type: 'finish', atMs: elapsedMs, verified: false }
+  const gaps = (before) =>
+    Array.from({ length: 14 }, (_, i) => [
+      { type: 'gap', atMs: 0, reason: '', lastConfirmedIndex: before + 2 * i },
+      { type: 'recovery', atMs: 0, state: initialState, pose: pose.pose },
+    ]).flat()
+  const log = readLog({
+    initialState,
+    elapsedMs,
+    events: [pose, ...gaps(0), ...moves, finish],
+  })
+  const given = score(log, clip)
+  assert.equal(given.ordered.endStateRight, true)
+
+  const legacy = scratch(t)
+  store(legacy, 0, (r) => (r.on.score = given))
+  assert.match(summary(legacy).invalid[0].error, /too many event orders/)
+
+  const result = runCase(0, candidate, (index, variant) => ({
+    ...sample(index, variant),
+    log,
+    score: given,
+  }))
+  assert.deepEqual(result.on.log, log)
+  assert.equal(summary(candidate).completed, 1)
+  store(base, 0, undefined, old)
+  const report = () => compare(...sides(base, candidate), { source: old })
+  assert.equal(report().compared, 1)
+
+  // This score matches a legal ordering of the same events, but not the saved log.
+  const reordered = readLog({ ...log, events: [pose, ...moves, ...gaps(moves.length), finish] })
+  assert.equal(score(reordered, clip).ordered.endStateRight, false)
+  result.on.score = score(reordered, clip)
+  writeFileSync(join(candidate, '0.json'), JSON.stringify(result))
+  assert.deepEqual(report().invalid, [{ index: 0, set: 'candidate', error: 'Contradictory score' }])
 })
 
 test('a complete set fails on one safe but worse case, or one case unsafe on both sides', (t) => {
