@@ -231,6 +231,30 @@ test('a dead-end successor does not block three agreed turns after a cover', () 
   assert.equal(replay(log).gap, false)
 })
 
+test('a resumed log follows three agreed turns even when a folded dead end scores higher', () => {
+  const first = { face: 1, prime: 0, from: 80, to: 190 }
+  const [front, up] = later
+  const down = { face: 3, prime: 0, from: 1040, to: 1090 }
+  const left = { face: 4, prime: 0, from: 960, to: 1070 }
+  const back = { face: 5, prime: 0, from: 1120, to: 1230 }
+  const initialState = ["B'", "L'", "F'", "R'"].reduce(turn, SOLVED)
+  const r = new Readings({ ...options, initialState, endMs: 1600 })
+  const deadEnd = ['R', 'F', 'U', 'D'].reduce(turn, initialState)
+
+  r.retryFrom(deadEnd)
+  for (const backward of [false, true])
+    r.add(reading({ checks: [], steps: [first, front, up, down] }), backward)
+  r.retryFrom(SOLVED)
+  for (const backward of [false, true])
+    r.add(reading({ checks: [], steps: [first, front, left, back] }), backward)
+  // Both branches contribute three moves, but only the dead end gets the final-state bonus.
+  r.retryFrom(deadEnd)
+
+  const log = readLog({ ...r.events(options), initialState })
+  assert.deepEqual(moves(log), ['R', 'F', 'L', 'B'])
+  assert.equal(log.events.find((e) => e.type === 'recovery')?.atMs, front.from)
+})
+
 test('weaker agreement after a cover leaves one open gap', () => {
   const guess = [{ face: 3, prime: 0, from: 300, to: 500 }]
   for (const [name, turns, change] of [
