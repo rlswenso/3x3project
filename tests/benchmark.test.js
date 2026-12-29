@@ -632,6 +632,20 @@ test('an estimate of another token never supplies a stage or an origin', () => {
   }
 })
 
+test('timing keeps every turn in an ordered trace with a sustained delay', () => {
+  const turns = 'R U R U R U R U'.split(' ').map((move, i) => [move, 1000 + 300 * i])
+  const { clip, log } = fabricated(
+    turns,
+    turns.map(([move, from]) => [move, from + 700]),
+  )
+  const result = timing(log, clip)
+  assert.deepEqual(statuses(result), Array(8).fill('late'))
+  assert.deepEqual(result.extra, [])
+  assert.equal(result.first, result.moves[0])
+  assert.equal(result.first.departsMs, 560)
+  assert.equal(result.ambiguous, true)
+})
+
 test('an event that fits its own turn is not spent as a wrong token for another', () => {
   const turns = [
     ['F', 1000],
@@ -700,6 +714,31 @@ test('a turn that ends after a right recovery is not paired with an event before
   const wrong = timing(log, clip)
   assert.deepEqual(statuses(wrong), ['on-time', 'early'])
   assert.equal(wrong.ambiguous, true)
+})
+
+test('a right recovery leaves early cancelling turns ambiguous', () => {
+  const turns = [
+    ['R', 1000],
+    ['U', 2500],
+    ["U'", 2800],
+  ]
+  const { clip, log } = fabricated(
+    turns,
+    [
+      ['R', 1100],
+      ['U', 1300],
+      ["U'", 1400],
+      { type: 'gap', atMs: 1500 },
+      { type: 'recovery', atMs: 1800, state: reference('') },
+    ],
+    { verified: false },
+  )
+  assert.equal(score(log, clip).spans[0].stateRight, true)
+  const result = timing(log, clip)
+  assert.deepEqual(statuses(result), ['on-time', 'early', 'early'])
+  assert.deepEqual(result.extra, [])
+  assert.equal(result.first, result.moves[1])
+  assert.equal(result.ambiguous, true)
 })
 
 test('opposite layers swap only when both tokens match', () => {

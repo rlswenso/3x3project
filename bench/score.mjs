@@ -186,17 +186,44 @@ export function timing(log, clip, estimates = {}) {
     const pairs = pairTurns(estimates[name]?.turns ?? [], truth, departure, () => false)
     return [name, new Map(pairs.filter(([e, t]) => t && e?.move === t.move).map(([e, t]) => [t, e.atMs]))]
   })
-  // A right recovery state already holds every turn finished by then, so a later
-  // event is another turn. A turn hidden by a gap can only be an event inside its
-  // interval, unless the gap recovered to a wrong state that may lack the turn.
-  // Nor does a right state hold a turn that ends later, so an event before it is
-  // not that turn.
+  const crossesEarly = (e, t, atMs) => e.atMs < atMs && t.to > atMs
+  const rightRecoveries = spans.filter((s) => s.stateRight)
+  const solved = reference('')
+  const cancelsAcross = (e, t, atMs) => {
+    const i = confirmed.indexOf(e)
+    const j = truth.indexOf(t)
+    const matches = (offset) => {
+      const event = confirmed[i + offset]
+      const turn = truth[j + offset]
+      return event && turn && event.move === turn.move && crossesEarly(event, turn, atMs)
+    }
+    if (!matches(0)) return false
+    // Look for a consecutive matching block containing this pair. A recovery
+    // cannot distinguish whether a block that leaves the state unchanged ran early.
+    for (let start = 0; matches(start); start--) {
+      for (let end = Math.max(0, start + 1); matches(end); end++) {
+        const sequence = truth.slice(j + start, j + end + 1).map((turn) => turn.move)
+        if (reference(sequence.join(' ')) === solved) return true
+      }
+    }
+    return false
+  }
+  // A right recovery constrains pairs that cross it. For a turn hidden by a
+  // gap, require an event in its interval unless recovery reached a wrong state.
   const barred = (e, t) => {
-    if (spans.some((s) => s.stateRight && t.to <= s.to === e.atMs >= s.to)) return true
+    for (const { to } of rightRecoveries) {
+      if (t.to <= to && e.atMs >= to) return true
+      if (crossesEarly(e, t, to) && !cancelsAcross(e, t, to)) return true
+    }
     const gap = gapOver(t)
     return !!gap && gap.stateRight !== false && departure(e.atMs, t) !== 0
   }
-  const pairs = pairTurns(confirmed, truth, departure, gapOver, barred)
+  // Keep an exact token sequence paired by index when recovery permits it.
+  const pairs =
+    confirmed.length === truth.length &&
+    confirmed.every((e, i) => e.move === truth[i].move && !barred(e, truth[i]))
+      ? confirmed.map((e, i) => [e, truth[i]])
+      : pairTurns(confirmed, truth, departure, gapOver, barred)
   const moves = truth.map((t) => {
     const event = pairs.find((p) => p[1] === t)[0]
     const base = {
@@ -229,6 +256,9 @@ export function timing(log, clip, estimates = {}) {
   const doubtful = pairs.some(
     (p) => p[1] && p[0]?.move === p[1].move && !fits(p) && unmatched.includes(p[0]),
   )
+  const inconclusiveRecovery = pairs.some(
+    ([e, t]) => e && t && rightRecoveries.some((s) => crossesEarly(e, t, s.to)),
+  )
   return {
     // Reported beside the times. Neither one can excuse a departure.
     verified: ordered.markedVerified,
@@ -236,7 +266,7 @@ export function timing(log, clip, estimates = {}) {
     // An unmatched event paired by order is a late or early turn, or an invented
     // turn beside an omitted one. Order alone cannot tell which.
     sequenceRight: inOrder && !unmatched.length,
-    ambiguous: doubtful || (inOrder && unmatched.length > 0),
+    ambiguous: doubtful || inconclusiveRecovery || (inOrder && unmatched.length > 0),
     // False if the scorer matched other events than those on time here.
     scorerAgrees: confirmed.every((e) => matched.has(e) !== unmatched.includes(e)),
     onTime: !extra.length && moves.every((m) => m.status === 'on-time'),
