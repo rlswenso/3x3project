@@ -131,13 +131,37 @@ export function scoreEnding(log, clip, suggested) {
   }
 }
 
+const crossesEarly = (e, t, atMs) => e.atMs < atMs && t.to > atMs
+const solved = reference('')
+
+function cancelsAcross(pairs, recoveries) {
+  return recoveries.every(({ to }) => {
+    const early = pairs.filter(([e, t]) => crossesEarly(e, t, to)).map(([, t]) => t.move)
+    return !early.length || reference(early.join(' ')) === solved
+  })
+}
+
 // Pair reported turns with expected turns in order, each at most once. A late or
 // early turn stays paired, but costs enough that a wrong token beside it loses to
 // an omitted turn, a turn on time and an extra one. Distance only breaks ties.
 // Opposite layers commute, so two neighbors may swap if both tokens match. A
 // barred pair is never made.
-function pairTurns(events, truth, departure, excused, barred = () => false) {
+function pairTurns(events, truth, departure, excused, barred = () => false, recoveries = []) {
+  // Keep an exact token sequence paired by index when recovery permits it.
+  if (events.length === truth.length && events.every((e, i) => e.move === truth[i].move)) {
+    const exact = events.map((e, i) => [e, truth[i]])
+    if (exact.every(([e, t]) => !barred(e, t)) && cancelsAcross(exact, recoveries)) return exact
+  }
   const opposite = (a, b) => a && b && a.move[0] !== b.move[0] && axis(a.move) === axis(b.move)
+  const swap = (e, f, t, u) => {
+    if (opposite(t, u) && f && e.move === u.move && f.move === t.move) {
+      return [
+        [f, t],
+        [e, u],
+      ]
+    }
+  }
+  const early = (e, t) => recoveries.some(({ to }) => crossesEarly(e, t, to))
   const memo = new Map()
   const best = (i, j) => {
     if (i === events.length && j === truth.length) return { cost: 0, pairs: [] }
@@ -151,13 +175,26 @@ function pairTurns(events, truth, departure, excused, barred = () => false) {
     const [t, u] = truth.slice(j, j + 2)
     const unlike = (e, t) => (e.move !== t.move ? 1.5 : departure(e.atMs, t) ? 0.6 : 0)
     const match = (e, t) => (barred(e, t) ? Infinity : unlike(e, t) + apart(e, t))
-    if (e && t) add(match(e, t), [[e, t]], best(i + 1, j + 1))
-    if (opposite(t, u) && f && e.move === u.move && f.move === t.move) {
-      const swapped = [
-        [f, t],
-        [e, u],
-      ]
+    if (e && t && !early(e, t)) add(match(e, t), [[e, t]], best(i + 1, j + 1))
+    const swapped = swap(e, f, t, u)
+    if (swapped && !early(f, t) && !early(e, u)) {
       add(match(f, t) + match(e, u), swapped, best(i + 2, j + 2))
+    }
+    // Select an early block together so its turns cannot serve two cancellations.
+    const block = []
+    let cost = 0
+    while (recoveries.length && i + block.length < events.length && j + block.length < truth.length) {
+      const [e, f] = events.slice(i + block.length, i + block.length + 2)
+      const [t, u] = truth.slice(j + block.length, j + block.length + 2)
+      const next = e.move === t.move ? [[e, t]] : swap(e, f, t, u)
+      if (!next || !next.some(([e, t]) => early(e, t)) || next.some(([e, t]) => barred(e, t))) break
+      block.push(...next)
+      cost += next.reduce((sum, [e, t]) => sum + match(e, t), 0)
+      if (cancelsAcross(block, recoveries)) {
+        // Any longer cancelling block can start its next block here.
+        add(cost, block, best(i + block.length, j + block.length))
+        break
+      }
     }
     if (e) add(1, [[e, null]], best(i + 1, j))
     if (t) add(excused(t) ? 0.01 : 1, [[null, t]], best(i, j + 1))
@@ -186,44 +223,15 @@ export function timing(log, clip, estimates = {}) {
     const pairs = pairTurns(estimates[name]?.turns ?? [], truth, departure, () => false)
     return [name, new Map(pairs.filter(([e, t]) => t && e?.move === t.move).map(([e, t]) => [t, e.atMs]))]
   })
-  const crossesEarly = (e, t, atMs) => e.atMs < atMs && t.to > atMs
   const rightRecoveries = spans.filter((s) => s.stateRight)
-  const solved = reference('')
-  const cancelsAcross = (e, t, atMs) => {
-    const i = confirmed.indexOf(e)
-    const j = truth.indexOf(t)
-    const matches = (offset) => {
-      const event = confirmed[i + offset]
-      const turn = truth[j + offset]
-      return event && turn && event.move === turn.move && crossesEarly(event, turn, atMs)
-    }
-    if (!matches(0)) return false
-    // Look for a consecutive matching block containing this pair. A recovery
-    // cannot distinguish whether a block that leaves the state unchanged ran early.
-    for (let start = 0; matches(start); start--) {
-      for (let end = Math.max(0, start + 1); matches(end); end++) {
-        const sequence = truth.slice(j + start, j + end + 1).map((turn) => turn.move)
-        if (reference(sequence.join(' ')) === solved) return true
-      }
-    }
-    return false
-  }
   // A right recovery constrains pairs that cross it. For a turn hidden by a
   // gap, require an event in its interval unless recovery reached a wrong state.
   const barred = (e, t) => {
-    for (const { to } of rightRecoveries) {
-      if (t.to <= to && e.atMs >= to) return true
-      if (crossesEarly(e, t, to) && !cancelsAcross(e, t, to)) return true
-    }
+    if (rightRecoveries.some(({ to }) => t.to <= to && e.atMs >= to)) return true
     const gap = gapOver(t)
     return !!gap && gap.stateRight !== false && departure(e.atMs, t) !== 0
   }
-  // Keep an exact token sequence paired by index when recovery permits it.
-  const pairs =
-    confirmed.length === truth.length &&
-    confirmed.every((e, i) => e.move === truth[i].move && !barred(e, truth[i]))
-      ? confirmed.map((e, i) => [e, truth[i]])
-      : pairTurns(confirmed, truth, departure, gapOver, barred)
+  const pairs = pairTurns(confirmed, truth, departure, gapOver, barred, rightRecoveries)
   const moves = truth.map((t) => {
     const event = pairs.find((p) => p[1] === t)[0]
     const base = {

@@ -646,6 +646,21 @@ test('timing keeps every turn in an ordered trace with a sustained delay', () =>
   assert.equal(result.ambiguous, true)
 })
 
+test('timing keeps directional estimates aligned through a sustained delay', () => {
+  const turns = 'R U R U R U R U'.split(' ').map((move, i) => [move, 1000 + 300 * i])
+  const delayed = turns.map(([move, from]) => [move, from + 700])
+  const { clip, log } = fabricated(turns, delayed)
+  const result = timing(log, clip, { forward: estimate(...delayed), backward: estimate(...delayed) })
+  assert.deepEqual(
+    result.moves.map((move) => move.origin),
+    Array(8).fill('both directions'),
+  )
+  for (const { stages } of result.moves) {
+    assert.deepEqual(stages.forward, stages.joined)
+    assert.deepEqual(stages.backward, stages.joined)
+  }
+})
+
 test('an event that fits its own turn is not spent as a wrong token for another', () => {
   const turns = [
     ['F', 1000],
@@ -738,6 +753,60 @@ test('a right recovery leaves early cancelling turns ambiguous', () => {
   assert.deepEqual(statuses(result), ['on-time', 'early', 'early'])
   assert.deepEqual(result.extra, [])
   assert.equal(result.first, result.moves[1])
+  assert.equal(result.ambiguous, true)
+})
+
+test('early cancelling pairs cannot reuse a turn across a right recovery', () => {
+  const { clip, log } = fabricated(
+    [
+      ['U', 2500],
+      ["U'", 2800],
+      ['U', 3100],
+    ],
+    [
+      ['U', 1100],
+      ["U'", 1200],
+      ['U', 1300],
+      { type: 'gap', atMs: 1500 },
+      { type: 'recovery', atMs: 1800, state: reference("U'") },
+    ],
+    { verified: false },
+  )
+  assert.equal(score(log, clip).spans[0].stateRight, true)
+  const result = timing(log, clip)
+  const early = result.moves.filter((move) => move.status === 'early')
+  assert.equal(reference(early.map((move) => move.expected).join(' ')), reference(''))
+  assert.equal(early.length, 2)
+  assert.equal(result.extra.length, 1)
+  assert.equal(statuses(result).filter((status) => status === 'omitted').length, 1)
+})
+
+test('early cancelling turns can swap opposite layers across a right recovery', () => {
+  const { clip, log } = fabricated(
+    [
+      ['U', 2500],
+      ['D', 2500],
+      ["U'", 2800],
+      ["D'", 2800],
+    ],
+    [
+      ['D', 1100],
+      ['U', 1200],
+      ["U'", 1300],
+      ["D'", 1400],
+      { type: 'gap', atMs: 1500 },
+      { type: 'recovery', atMs: 1800, state: reference('') },
+    ],
+    { verified: false },
+  )
+  assert.equal(score(log, clip).spans[0].stateRight, true)
+  const result = timing(log, clip)
+  assert.deepEqual(statuses(result), Array(4).fill('early'))
+  assert.deepEqual(
+    result.moves.map((move) => move.atMs),
+    [1200, 1100, 1300, 1400],
+  )
+  assert.deepEqual(result.extra, [])
   assert.equal(result.ambiguous, true)
 })
 
