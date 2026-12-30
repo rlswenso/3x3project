@@ -407,8 +407,10 @@ export class Readings {
       const needed = rest == null ? RESUME_TURNS - 1 : 0
       const ending = []
       paths.push(ending)
+      // A turn that will be left out still scores. Otherwise a path that misses
+      // the pair altogether could win and look complete.
       const keep = (remaining, priorScore, back, recovery = null) => {
-        const score = priorScore + (left.has(one) ? 0 : one.moves.length)
+        const score = priorScore + one.moves.length
         if (!ending[remaining] || score > ending[remaining].score)
           ending[remaining] = { one, score, back, recovery }
       }

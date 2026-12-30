@@ -492,23 +492,102 @@ test('a rest still dates the next turn when the one before it is left out', () =
   assert.equal(shown(seen.log), "R gap at 900 U R' finish")
 })
 
-test('a turn that is left out does not outweigh one that stays', () => {
-  const first = { face: 1, prime: 0, from: 80, to: 190 }
-  const [front] = later
-  const up = { ...front, face: 0 }
-  const r = new Readings(options)
-  for (const [end, steps] of [
-    [turn(state, 'U'), [first, up]],
-    [SOLVED, [first, ...hiding(front)]],
-  ]) {
-    r.retryFrom(end)
-    for (const side of [false, true]) {
-      r.add(reading({ steps }), side)
-      r.finish(reading({ steps }), side)
-    }
+// Pairs of searches of one clip without a cover, forward first. Each turn is a
+// name and its start. Two stars mark a turn that hides a pair.
+function uncovered(truth, searches, rests) {
+  const states = [truth.map((m) => (m.endsWith("'") ? m[0] : m + "'")).reduceRight(turn, SOLVED)]
+  for (const m of truth) states.push(turn(states.at(-1), m))
+  const checks = rests.map(([i, from, to]) => ({ state: states[i], from, to, count: 5 }))
+  const clip = { ...options, initialState: states[0], endMs: 1500 }
+  const r = new Readings(clip)
+  for (const { end = SOLVED, turns } of searches) {
+    r.retryFrom(end === SOLVED ? end : turn(states[0], end))
+    turns.forEach((side, i) => {
+      const steps = side.flatMap(([name, from]) => {
+        const one = { face: FACES.indexOf(name[0]), prime: +name.includes("'"), from, to: from + 100 }
+        return name.endsWith('**') ? hiding(one) : [one]
+      })
+      r.add(reading({ steps, checks, blind: [] }), !!i)
+      r.finish(reading({ steps, checks, blind: [] }), !!i)
+    })
   }
-  // The rest at 720 allows either turn. Only F would reach the final state.
-  assert.equal(shown(read(r)), 'R gap at 720 U gap finish')
+  r.retryFrom(SOLVED)
+  const log = readLog({ ...r.events(clip), initialState: states[0] })
+  assert.equal(r.complete(), replay(log).verified)
+  return log
+}
+
+test('a path without a pair cannot replace the one whose turns were left out', () => {
+  // The first two searches read every turn, but some of them hide a pair. The
+  // next two miss the pair, so they join up without it. That is not a full log.
+  const shortUp = [
+    ["U'", 410],
+    ['F', 600],
+  ]
+  const shortLeft = [
+    ['L', 100],
+    ["R'", 700],
+  ]
+  for (const [truth, rests, forward, backward, short, expected] of [
+    [
+      ['U', "U'", "U'", 'F'],
+      [[1, 205, 295]],
+      [['U**', 100], ["U'**", 300], ...shortUp],
+      [['U**', 100], ["U'**", 300], ...shortUp],
+      shortUp,
+      'gap at 600 F finish',
+    ],
+    [
+      ['U', "U'", "U'", 'F'],
+      [[1, 205, 295]],
+      [['U**', 100], ["U'", 300], ...shortUp],
+      [['U', 100], ["U'**", 300], ...shortUp],
+      shortUp,
+      'gap at 600 F finish',
+    ],
+    [
+      ['L', "D'", 'D', "R'"],
+      [[2, 405, 495]],
+      [
+        ['L**', 100],
+        ["D'", 300],
+        ['D**', 500],
+        ["R'", 700],
+      ],
+      [
+        ['L', 100],
+        ["D'**", 300],
+        ['D', 500],
+        ["R'**", 700],
+      ],
+      shortLeft,
+      'gap finish',
+    ],
+  ]) {
+    const log = uncovered(truth, [{ turns: [forward, backward] }, { turns: [short, short] }], rests)
+    assert.equal(shown(log), expected, truth.join(' '))
+    assert.equal(replay(log).verified, false, truth.join(' '))
+  }
+})
+
+test('a wrong route cannot replace a true turn that was left out', () => {
+  // Two searches agree on a single R that never happened. The later ones read
+  // the true turns, but F' hides a pair, so the log cannot show it.
+  const wrong = [['R', 110]]
+  const steps = [
+    ["F'**", 100],
+    ["U'", 320],
+    ['R', 440],
+    ["R'", 580],
+    ['R', 720],
+  ]
+  const log = uncovered(
+    ["F'", "U'", 'R', "R'", 'R'],
+    [{ end: 'R', turns: [wrong, wrong] }, { turns: [steps, steps.with(4, ['R**', 720])] }],
+    [[1, 205, 316]],
+  )
+  assert.equal(shown(log), "gap at 316 U' gap finish")
+  assert.equal(replay(log).verified, false)
 })
 
 test('agreed turns resume nothing when the cube was never covered', () => {
