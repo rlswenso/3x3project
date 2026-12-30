@@ -65,7 +65,7 @@ Each task generates its pictures on that machine twice, once in each fresh Node 
 
 ## Weak seams
 
-On the ordinary clips 87 to 93% of the sticker-edge points the decoder checks are dark. On one public clip of a stickerless cube only about a quarter are, and a cube in plain view is then taken for hidden. The named `weakCases` in [the case table](cases.mjs) show that fault on generated pixels. They sit outside the numbered pilot and are never staged as tasks.
+On the ordinary clips 87 to 93% of the sticker-edge points the decoder checks are dark. On a stickerless cube with weak grooves far fewer are, and a cube in plain view is then taken for hidden. The named `weakCases` in [the case table](cases.mjs) show that fault on generated pixels. They sit outside the numbered pilot and are never staged as tasks.
 
 ```sh
 node bench/run.mjs weak-10 on
@@ -81,7 +81,7 @@ node bench/chrome.mjs weak-10
 - [The test suite](../tests/weak-seams.test.js) decodes `weak-10` and records today's lost turns as a known limit. `weak-40` runs in Node only and has its own limits of 1,200 frames and 60 minutes.
 - Each direction in the output lists the `steps` it read and its count of `unseen` pictures. That count includes pictures where the decoder held the beam and pictures the search evaluated with fewer than three stickers seen. Compare the steps with `score.confirmed` to tell turns that were lost to gaps from turns that were misread.
 
-The look is matched to one real clip and one camera distance. It says nothing about other cubes, light or motion blur.
+The look imitates one kind of stickerless cube at one camera distance. It says nothing about other cubes, light or motion blur.
 
 ## Reading the score
 

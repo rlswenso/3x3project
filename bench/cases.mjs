@@ -22,9 +22,9 @@ export const cases = [801, 802, 803, 804].flatMap((seed) =>
 
 export const settings = { states: 700, width: 60, cameras: 32 }
 
-// A stickerless cube whose pieces touch, as seen from close by. The look is
-// matched to what the decoder measures on one public clip of such a cube, not
-// to any score. See the README for both sets of numbers.
+// A stickerless cube whose pieces touch, as seen from close by. The look
+// imitates what the decoder measures on such a cube, not any score. See the
+// README.
 const weakLook = {
   seams: {
     width: 0.014,
