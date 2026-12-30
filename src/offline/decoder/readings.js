@@ -388,36 +388,40 @@ export class Readings {
 
   /**
    * The longest consistent run of confirmed turns, in order. A turn that hides
-   * others is left out at the end, when it has already linked its neighbors.
+   * others is left out. It can only link its neighbors in a proven stretch.
    */
   chain() {
     const list = this.confirmed
       .filter((one) => this.eligible(one))
       .sort((a, b) => a.from + a.to - b.from - b.to)
+    const left = new Set(list.filter((one) => this.dropsInside(one)))
     // Keep the best path for each number of joined turns still needed to
-    // prove a resume. Only a path with none left can end or cross another gap.
+    // prove a resume. Only a path with none left can end, cross another gap or
+    // go on where the log breaks because turns were dropped.
     const paths = []
     let best = null
     for (const [i, one] of list.entries()) {
       const after = Math.max(this.startMs, ...this.losses.filter((b) => b.to <= one.from).map((b) => b.to))
       const rest = recoveryTime(this.checks, one, after)
-      const recovery = rest ?? this.agreedStart(one)
+      const recovery = rest ?? (left.has(one) ? null : this.agreedStart(one))
       const needed = rest == null ? RESUME_TURNS - 1 : 0
       const ending = []
       paths.push(ending)
       const keep = (remaining, priorScore, back, recovery = null) => {
-        const score = priorScore + one.moves.length
+        const score = priorScore + (left.has(one) ? 0 : one.moves.length)
         if (!ending[remaining] || score > ending[remaining].score)
           ending[remaining] = { one, score, back, recovery }
       }
-      if (this.joined(null, one)) keep(0, 0.5, null)
+      if (this.joined(null, one)) keep(0, 0.5, null, rest)
       else if (recovery != null) keep(needed, 0, null, recovery)
       for (let j = 0; j < i; j++) {
         const last = list[j]
         if (last.to > one.from + SLACK_MS) continue
         if (this.joined(last, one)) {
+          const proving = paths[j].length > 1 && !left.has(one) && !this.dropsBetween(last, one)
           for (const [remaining, path] of paths[j].entries())
-            if (path) keep(Math.max(0, remaining - 1), path.score + 0.5, path)
+            if (path && (!remaining || proving))
+              keep(Math.max(0, remaining - 1), path.score + 0.5, path, rest)
         } else {
           const path = paths[j][0]
           if (path && recovery != null && recovery > last.to)
@@ -431,8 +435,8 @@ export class Readings {
     }
     const chain = []
     for (let path = best?.path; path; path = path.back)
-      chain.unshift({ ...path.one, recovery: path.recovery })
-    return chain.filter((one) => !this.dropsInside(one))
+      if (!left.has(path.one)) chain.unshift({ ...path.one, recovery: path.recovery })
+    return chain
   }
 
   // Inspect an already selected chain without rescoring or mutating it.

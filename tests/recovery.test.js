@@ -402,6 +402,115 @@ test('a turn and its inverse without a rest leave a gap in a resumed stretch', (
   assert.equal(replay(log).verified, false)
 })
 
+// A turn read as itself twice and then taken back once. It ends where the
+// single turn ends, but hides a pair, so the log leaves it out.
+const hiding = (one) => {
+  const [a, b] = [one.from + 40, one.from + 75]
+  return [
+    { ...one, to: a },
+    { ...one, from: a, to: b },
+    { ...one, from: b, prime: 1 - one.prime },
+  ]
+}
+const shown = (log) =>
+  log.events
+    .slice(1)
+    .map((e) => (e.type === 'move' ? e.move : e.type === 'recovery' ? `at ${e.atMs}` : e.type))
+    .join(' ')
+
+test('only turns that stay in the log count towards the three agreed turns', () => {
+  const [front, up, right] = later
+  const down = { face: 3, prime: 0, from: 1220, to: 1330 }
+  for (const [name, turns, expected] of [
+    ['the first hides a pair', [...hiding(front), up, right], 'R gap finish'],
+    ['the middle one', [front, ...hiding(up), right], 'R gap finish'],
+    ['the last one', [front, up, ...hiding(right)], 'R gap finish'],
+    ['the first two', [...hiding(front), ...hiding(up), right], 'R gap finish'],
+    ['three clean turns follow', [...hiding(front), up, right, down], "R gap at 900 U R' D finish"],
+    ['three clean turns came before', [...later, ...hiding(down)], "R gap at 740 F U R' gap finish"],
+  ])
+    assert.equal(shown(resumed(turns).log), expected, name)
+})
+
+test('one search reading the pair is enough to keep a turn out of the count', () => {
+  const [front, up, right] = later
+  const first = { face: 1, prime: 0, from: 80, to: 190 }
+  const initialState = ['R', "U'", "F'", "R'"].reduce(turn, SOLVED)
+  const steps = [
+    [first, front, up, right],
+    [first, front, up, ...hiding(right)],
+  ]
+  for (const [forward, backward] of [steps, steps.toReversed()]) {
+    const r = new Readings({ ...options, initialState, endMs: 1600 })
+    r.add(reading({ checks: [], steps: forward }), false)
+    r.add(reading({ checks: [], steps: backward }), true)
+    assert.equal(shown(readLog({ ...r.events(options), initialState })), 'R gap finish')
+  }
+})
+
+test('three agreed turns do not add up across a dropped pair', () => {
+  const at = (from, face, prime = 0) => ({ face, prime, from, to: from + 60 })
+  const split = [at(740, 2), at(820, 0), at(900, 1), at(980, 1, 1), at(1060, 5)]
+  assert.equal(shown(resumed(split).log), 'R gap finish')
+  // Three turns after the pair still resume the log, without the two before it.
+  const more = [...split, at(1140, 4), at(1220, 3)]
+  assert.equal(shown(resumed(more).log), 'R gap at 1060 B L D finish')
+})
+
+test('a resume follows other agreed turns when the best path would lose one', () => {
+  const first = { face: 1, prime: 0, from: 80, to: 190 }
+  const [front, up, right] = later
+  const left = { face: 4, prime: 0, from: 960, to: 1070 }
+  const down = { face: 3, prime: 0, from: 1120, to: 1230 }
+  const initialState = ["D'", "L'", "F'", "R'"].reduce(turn, SOLVED)
+  const r = new Readings({ ...options, initialState, endMs: 1600 })
+  const deadEnd = ['R', 'F', 'U', "R'"].reduce(turn, initialState)
+  for (const [state, steps] of [
+    [deadEnd, [first, front, up, ...hiding(right)]],
+    [SOLVED, [first, front, left, down]],
+  ]) {
+    r.retryFrom(state)
+    for (const side of [false, true]) {
+      r.add(reading({ checks: [], steps }), side)
+      r.finish(reading({ checks: [], steps }), side)
+    }
+  }
+  // Both paths hold three turns, but only the dead end gets the final-state bonus.
+  r.retryFrom(deadEnd)
+  assert.equal(shown(readLog({ ...r.events(options), initialState })), 'R gap at 740 F L D gap finish')
+})
+
+test('a rest still dates the next turn when the one before it is left out', () => {
+  const [front, up, right] = later
+  const rested = ['R', "U'"].reduce(turn, SOLVED)
+  const checks = checkpoints([860, 880, 898].map((ms) => view(ms, rested)))
+  const { log } = resumed([...hiding(front), up, right], { checks })
+  assert.equal(shown(log), "R gap at 898 U R' finish")
+  // A rest before the left-out turn also shows the state, so no count is needed.
+  const before = checkpoints([680, 700, 720].map((ms) => view(ms, turn(rested, "F'"))))
+  const seen = resumed([...hiding(front), up, right], { checks: before })
+  assert.equal(shown(seen.log), "R gap at 900 U R' finish")
+})
+
+test('a turn that is left out does not outweigh one that stays', () => {
+  const first = { face: 1, prime: 0, from: 80, to: 190 }
+  const [front] = later
+  const up = { ...front, face: 0 }
+  const r = new Readings(options)
+  for (const [end, steps] of [
+    [turn(state, 'U'), [first, up]],
+    [SOLVED, [first, ...hiding(front)]],
+  ]) {
+    r.retryFrom(end)
+    for (const side of [false, true]) {
+      r.add(reading({ steps }), side)
+      r.finish(reading({ steps }), side)
+    }
+  }
+  // The rest at 720 allows either turn. Only F would reach the final state.
+  assert.equal(shown(read(r)), 'R gap at 720 U gap finish')
+})
+
 test('agreed turns resume nothing when the cube was never covered', () => {
   // The searches place D too far apart to confirm it.
   const down = { face: 3, prime: 0, from: 200, to: 260 }
