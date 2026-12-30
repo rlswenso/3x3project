@@ -554,6 +554,13 @@ export class Readings {
     return result
   }
 
+  /** The agreed turns that hide a pair. No log of the searches shows them. */
+  hiding() {
+    return this.route()
+      .map(({ one }) => one)
+      .filter((one) => this.dropsInside(one))
+  }
+
   /** The events with the turns that prove no resume still in them. */
   agreedEvents(options) {
     const chain = this.route().map(({ one, recovery }, i, route) => ({
@@ -631,7 +638,9 @@ export class Readings {
     const verified = join.firstRejected === null
     if (join.final.reason !== 'joined') {
       open(chain.at(-1))
-      const recovery = terminalRecovery(this, this.startMs + latest)
+      // Do not jump to the end state from before a turn that was left out.
+      const last = this.route().at(-1)?.one.from ?? this.startMs
+      const recovery = terminalRecovery(this, Math.max(this.startMs + latest, last))
       if (recovery) {
         const { atMs, state, pose } = recovery
         add('recovery', atMs, { source: 'offline', state, pose })
