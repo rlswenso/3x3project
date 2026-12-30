@@ -205,6 +205,26 @@ function pairTurns(events, truth, departure, excused, barred = () => false, reco
   return best(0, 0).pairs
 }
 
+// The time each turn has in one direction's estimate. A list with a turn missing can
+// slide along a repeated sequence, and a late list then looks on time beside later
+// turns. So use a pair only if every longest match by order alone also makes it.
+function placed(events, truth, departure) {
+  const never = () => false
+  const matches = (out) =>
+    pairTurns(
+      events,
+      truth,
+      () => 0,
+      never,
+      (e, t) => e.move !== t.move || out(e, t),
+    ).filter(([e, t]) => e && t).length
+  const most = matches(never)
+  const pairs = pairTurns(events, truth, departure, never).filter(
+    ([e, t]) => e && t && e.move === t.move && matches((x, y) => x === e && y === t) < most,
+  )
+  return new Map(pairs.map(([e, t]) => [t, e.atMs]))
+}
+
 /**
  * Diagnosis only. Where did a reported time first leave its expected interval?
  * The interval is the one in score(): the generated motion and two frame
@@ -219,10 +239,10 @@ export function timing(log, clip, estimates = {}) {
   // Milliseconds outside the interval. Negative is early, zero is inside.
   const departure = (atMs, t) =>
     atMs < t.from - slack ? atMs - (t.from - slack) : atMs > t.to + slack ? atMs - (t.to + slack) : 0
-  const sides = ['forward', 'backward'].map((name) => {
-    const pairs = pairTurns(estimates[name]?.turns ?? [], truth, departure, () => false)
-    return [name, new Map(pairs.filter(([e, t]) => t && e?.move === t.move).map(([e, t]) => [t, e.atMs]))]
-  })
+  const sides = ['forward', 'backward'].map((name) => [
+    name,
+    placed(estimates[name]?.turns ?? [], truth, departure),
+  ])
   const rightRecoveries = spans.filter((s) => s.stateRight)
   // A right recovery constrains pairs that cross it. For a turn hidden by a
   // gap, require an event in its interval unless recovery reached a wrong state.

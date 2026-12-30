@@ -14,7 +14,8 @@ const spec = { ...cases[id], ...(moves ? { moves } : {}) }
 const source = snapshot()
 const result = { source, node: process.version, case: Number(id), spec, settings }
 const ms = (n) => Math.round(n * 10) / 10
-const show = (s) => (s ? ms(s.atMs) + (s.departsMs ? ` (${ms(s.departsMs)} outside)` : '') : 'not read')
+const show = (s) =>
+  s ? ms(s.atMs) + (s.departsMs ? ` (${ms(s.departsMs)} outside)` : '') : 'not read or not placed'
 const lines = []
 for (const variant of ['on', 'off']) {
   const options = { ...defaults, ...settings, glide: variant === 'on' }

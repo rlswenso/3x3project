@@ -661,6 +661,65 @@ test('timing keeps directional estimates aligned through a sustained delay', () 
   }
 })
 
+test('a turn missing from a delayed estimate does not blame the other direction', () => {
+  const turns = 'R U R U R U R U'.split(' ').map((move, i) => [move, 1000 + 300 * i])
+  const delayed = turns.map(([move, from]) => [move, from + 700])
+  const { clip, log } = fabricated(turns, delayed)
+  const origins = (forward, backward) =>
+    timing(log, clip, { forward: estimate(...forward), backward: estimate(...backward) }).moves.map(
+      (m) => m.origin,
+    )
+  // Both searches are late. Six turns were blamed on the complete one.
+  assert.deepEqual(origins(delayed, delayed.slice(0, -1)), Array(8).fill('not isolated'))
+  for (let missing = 0; missing < 8; missing++) {
+    const partial = delayed.filter((_, i) => i !== missing)
+    for (const found of [origins(delayed, partial), origins(partial, delayed)]) {
+      assert.equal(found[missing], 'not isolated')
+      assert.ok(found.every((o) => ['both directions', 'not isolated'].includes(o)))
+    }
+  }
+})
+
+test('an estimate that fits only one place still isolates the other turns', () => {
+  const turns = 'R U R U'.split(' ').map((move, i) => [move, 1000 + 300 * i])
+  const delayed = turns.map(([move, from]) => [move, from + 700])
+  const onTime = turns.map(([move, from]) => [move, from + 100])
+  const { clip, log } = fabricated(turns, delayed)
+  const read = (...backward) =>
+    timing(log, clip, { forward: estimate(...delayed), backward: estimate(...backward) }).moves
+  assert.deepEqual(
+    read(...onTime.slice(0, 3)).map((m) => m.origin),
+    ['forward', 'forward', 'forward', 'not isolated'],
+  )
+  // R U can be the first pair or the second. Its times do not decide which.
+  const twice = read(...onTime.slice(2))
+  assert.deepEqual(
+    twice.map((m) => m.origin),
+    Array(4).fill('not isolated'),
+  )
+  assert.ok(twice.every((m) => m.stages.backward === null))
+})
+
+test('opposite layers read in the other order still supply an estimate', () => {
+  const turns = [
+    ['L', 1000],
+    ["R'", 1000],
+    ['U', 1500],
+  ]
+  const { clip, log } = fabricated(turns, [
+    ['L', 1200],
+    ["R'", 1210],
+    ['U', 1600],
+  ])
+  const forward = estimate(['L', 1200], ["R'", 1210])
+  const backward = estimate(["R'", 1090], ['L', 1100])
+  const { moves } = timing(log, clip, { forward, backward })
+  assert.deepEqual(
+    moves.map((m) => m.origin),
+    ['forward', 'forward', undefined],
+  )
+})
+
 test('an event that fits its own turn is not spent as a wrong token for another', () => {
   const turns = [
     ['F', 1000],

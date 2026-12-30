@@ -92,7 +92,7 @@ Some labels remain a guess. An invented turn inside the interval of an omitted o
 
 The scorer pairs by time and this diagnostic by order, so they can disagree, mostly on close repeats of one turn. `scorerAgrees` is then false, even if `onTime` is true. The score is the result that counts.
 
-`origin` compares that turn with the time each direction read before the join. It names a direction only if that direction also departs the same way and its time, or the average of both, gives the logged time. It says `join` if both directions were inside the interval, and `not isolated` if a direction did not read the turn or the times do not explain the log. The printed steps are each direction's reading before turns on one axis are folded together. These estimates cannot tell why a search finished a turn late.
+`origin` compares that turn with the time each direction read before the join. It names a direction only if that direction also departs the same way and its time, or the average of both, gives the logged time. It says `join` if both directions were inside the interval, and `not isolated` if a direction has no sure reading of the turn or the times do not explain the log. A direction that missed a turn can fit a repeated sequence such as `R U R U` in more than one place, or fit it by time in one place and by order in another. Its reading of those turns is then left out (`null` in `stages`) instead of guessed. The printed steps are each direction's reading before turns on one axis are folded together. These estimates cannot tell why a search finished a turn late.
 
 Findings on generated clips, seeds 802 and 804:
 
