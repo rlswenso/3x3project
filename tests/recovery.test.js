@@ -212,6 +212,49 @@ test('three agreed turns after a cover resume the log without a rest', () => {
   assert.equal(r.complete(), false)
 })
 
+test('a dead-end successor does not block three agreed turns after a cover', () => {
+  const first = { face: 1, prime: 0, from: 80, to: 190 }
+  const [front, up] = later
+  const left = { face: 4, prime: 0, from: 960, to: 1070 }
+  const down = { face: 3, prime: 0, from: 1120, to: 1230 }
+  const initialState = ["D'", "L'", "F'", "R'"].reduce(turn, SOLVED)
+  const r = new Readings({ ...options, initialState, endMs: 1600 })
+
+  r.retryFrom(['R', 'F', 'U'].reduce(turn, initialState))
+  for (const backward of [false, true]) r.add(reading({ checks: [], steps: [first, front, up] }), backward)
+  r.retryFrom(SOLVED)
+  for (const backward of [false, true])
+    r.add(reading({ checks: [], steps: [first, front, left, down] }), backward)
+
+  const log = readLog({ ...r.events(options), initialState })
+  assert.deepEqual(moves(log), ['R', 'F', 'L', 'D'])
+  assert.equal(replay(log).gap, false)
+})
+
+test('a resumed log follows three agreed turns even when a folded dead end scores higher', () => {
+  const first = { face: 1, prime: 0, from: 80, to: 190 }
+  const [front, up] = later
+  const down = { face: 3, prime: 0, from: 1040, to: 1090 }
+  const left = { face: 4, prime: 0, from: 960, to: 1070 }
+  const back = { face: 5, prime: 0, from: 1120, to: 1230 }
+  const initialState = ["B'", "L'", "F'", "R'"].reduce(turn, SOLVED)
+  const r = new Readings({ ...options, initialState, endMs: 1600 })
+  const deadEnd = ['R', 'F', 'U', 'D'].reduce(turn, initialState)
+
+  r.retryFrom(deadEnd)
+  for (const backward of [false, true])
+    r.add(reading({ checks: [], steps: [first, front, up, down] }), backward)
+  r.retryFrom(SOLVED)
+  for (const backward of [false, true])
+    r.add(reading({ checks: [], steps: [first, front, left, back] }), backward)
+  // Both branches contribute three moves, but only the dead end gets the final-state bonus.
+  r.retryFrom(deadEnd)
+
+  const log = readLog({ ...r.events(options), initialState })
+  assert.deepEqual(moves(log), ['R', 'F', 'L', 'B'])
+  assert.equal(log.events.find((e) => e.type === 'recovery')?.atMs, front.from)
+})
+
 test('weaker agreement after a cover leaves one open gap', () => {
   const guess = [{ face: 3, prime: 0, from: 300, to: 500 }]
   for (const [name, turns, change] of [
@@ -270,6 +313,56 @@ test('the first agreed turn must start at the same time in both searches', () =>
     assert.deepEqual(moves(log), expected)
     assert.equal(replay(log).gap, expected.length === 1)
   }
+})
+
+test('known limit: only the first of the three agreed turns has its start time compared', () => {
+  // Known limit, not a goal: a later turn still counts when its starts differ by
+  // more than 80 ms. Its state and its end time do have to agree.
+  const turns = [
+    { face: 2, prime: 0, from: 740, to: 850 },
+    { face: 0, prime: 0, from: 1000, to: 1110 },
+    { face: 1, prime: 1, from: 1160, to: 1270 },
+  ]
+  const first = { face: 1, prime: 0, from: 80, to: 190 }
+  const initialState = ['R', "U'", "F'", "R'"].reduce(turn, SOLVED)
+  for (const [i, change, expected] of [
+    [1, { from: 860 }, ['R', 'F', 'U', "R'"]],
+    [2, { from: 1060 }, ['R', 'F', 'U', "R'"]],
+    [1, { to: 1110 + 81 }, ['R']],
+  ]) {
+    const r = new Readings({ ...options, initialState, endMs: 1600 })
+    r.add(reading({ checks: [], steps: [first, ...turns] }), false)
+    r.add(reading({ checks: [], steps: [first, ...turns.with(i, { ...turns[i], ...change })] }), true)
+    const log = readLog({ ...r.events(options), initialState })
+    assert.deepEqual(moves(log), expected, `turn ${i} with ${JSON.stringify(change)}`)
+    assert.equal(replay(log).gap, expected.length === 1)
+  }
+})
+
+test('three agreed turns out of time order do not resume the log', () => {
+  // The second reading puts U before R, but the U kept from the first one ends
+  // after that R. Only F U follow each other in the list, so the gap stays.
+  const first = { face: 1, prime: 0, from: 80, to: 190 }
+  const next = { face: 2, prime: 0, from: 740, to: 850 }
+  const initialState = ["U'", "F'", "R'"].reduce(turn, SOLVED)
+  const r = new Readings({ ...options, initialState, endMs: 1600 })
+  const blind = [gap, { from: 1231, to: 1500 }]
+  for (const later of [
+    [{ face: 0, prime: 0, from: 1100, to: 1150 }],
+    [
+      { face: 0, prime: 0, from: 900, to: 950 },
+      { face: 1, prime: 0, from: 1000, to: 1050 },
+      { face: 1, prime: 1, from: 1300, to: 1400 },
+    ],
+  ])
+    for (const backward of [false, true])
+      r.add(reading({ blind, checks: [], steps: [first, next, ...later] }), backward)
+  const log = readLog({ ...r.events(options), initialState })
+  assert.deepEqual(moves(log), ['R'])
+  assert.deepEqual(
+    log.events.slice(2).map((e) => e.type),
+    ['gap', 'finish'],
+  )
 })
 
 test('known limit: a turn just before the next cover is lost even after a rest showed the state', () => {

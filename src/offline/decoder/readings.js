@@ -375,20 +375,14 @@ export class Readings {
     }).some(undone)
   }
 
-  // Turning can go on right after a cover, so no rest shows the state. Both
-  // searches holding the same states through several turns in a row shows it
-  // too. The cover stays a gap, and the log resumes where the first turn starts.
-  agreedStart(list, i) {
-    let last = list[i]
-    const start = Math.min(last.from, last.reverseFrom)
-    if (!timedAlike(last) || !this.losses.some((b) => b.to <= start)) return null
+  // Without a rest, agreement can resume the log at the first turn's start.
+  // Check that start here. The chain must still join the full run of turns.
+  agreedStart(first) {
+    const start = Math.min(first.from, first.reverseFrom)
+    if (!timedAlike(first) || !this.losses.some((b) => b.to <= start)) return null
     // A step on the first frames back can be a guess that explains the cover.
     if (hidden(this.losses, start - MAX_INTERVAL_MS, start)) return null
-    for (let n = 1; n < RESUME_TURNS; n++) {
-      const next = list.find((one, j) => j > i && last.to <= one.from + SLACK_MS && this.joined(last, one))
-      if (!next) return null
-      last = next
-    }
+
     return start
   }
 
@@ -400,26 +394,44 @@ export class Readings {
     const list = this.confirmed
       .filter((one) => this.eligible(one))
       .sort((a, b) => a.from + a.to - b.from - b.to)
+    // Keep the best path for each number of joined turns still needed to
+    // prove a resume. Only a path with none left can end or cross another gap.
+    const paths = []
     let best = null
     for (const [i, one] of list.entries()) {
       const after = Math.max(this.startMs, ...this.losses.filter((b) => b.to <= one.from).map((b) => b.to))
-      one.recovery = recoveryTime(this.checks, one, after) ?? this.agreedStart(list, i)
-      one.score = this.joined(null, one) ? 0.5 : one.recovery == null ? -Infinity : 0
-      one.back = null
+      const rest = recoveryTime(this.checks, one, after)
+      const recovery = rest ?? this.agreedStart(one)
+      const needed = rest == null ? RESUME_TURNS - 1 : 0
+      const ending = []
+      paths.push(ending)
+      const keep = (remaining, priorScore, back, recovery = null) => {
+        const score = priorScore + one.moves.length
+        if (!ending[remaining] || score > ending[remaining].score)
+          ending[remaining] = { one, score, back, recovery }
+      }
+      if (this.joined(null, one)) keep(0, 0.5, null)
+      else if (recovery != null) keep(needed, 0, null, recovery)
       for (let j = 0; j < i; j++) {
         const last = list[j]
         if (last.to > one.from + SLACK_MS) continue
-        if (!this.joined(last, one) && (one.recovery == null || one.recovery <= last.to)) continue
-        const score = last.score + (last.after === one.before ? 0.5 : 0)
-        if (score > one.score) Object.assign(one, { score, back: last })
+        if (this.joined(last, one)) {
+          for (const [remaining, path] of paths[j].entries())
+            if (path) keep(Math.max(0, remaining - 1), path.score + 0.5, path)
+        } else {
+          const path = paths[j][0]
+          if (path && recovery != null && recovery > last.to)
+            keep(needed, path.score + (last.after === one.before ? 0.5 : 0), path, recovery)
+        }
       }
-      if (one.score === -Infinity) continue
-      one.score += one.moves.length
-      const total = one.score + (one.after === this.finalState ? 0.5 : 0)
-      if (!best || total > best.total) best = { total, one }
+      const path = ending[0]
+      if (!path) continue
+      const total = path.score + (one.after === this.finalState ? 0.5 : 0)
+      if (!best || total > best.total) best = { total, path }
     }
     const chain = []
-    for (let one = best?.one; one; one = one.back) chain.unshift(one)
+    for (let path = best?.path; path; path = path.back)
+      chain.unshift({ ...path.one, recovery: path.recovery })
     return chain.filter((one) => !this.dropsInside(one))
   }
 
