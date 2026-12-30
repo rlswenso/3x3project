@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { reference } from '../operator/scan.mjs'
 import { score } from '../bench/score.mjs'
 import { FACES, SOLVED, turn } from '../src/cube.js'
-import { merge } from '../src/offline/analysis.js'
+import { Analysis, merge } from '../src/offline/analysis.js'
 import { Decoder } from '../src/offline/decoder/decoder.js'
 import { Readings, turnsOf } from '../src/offline/decoder/readings.js'
 import {
@@ -1517,6 +1517,179 @@ test('a first reading gives way to a verified log, but not to one without any tu
     const { log } = merge({ options: clip, log: first, stats: {} }, r, 2)
     assert.equal(shown(log), expected)
     assert.equal(replay(log).verified, seen.length > 0)
+  }
+})
+
+// The whole analysis with made-up workers. Worker 0 is the first reader. The
+// others come in the order in which the searches start.
+function analysed(clip, log, play) {
+  const workers = []
+  const results = []
+  const analysis = new Analysis(() => {
+    const worker = { postMessage: (job) => (worker.job = job), terminate() {} }
+    workers.push(worker)
+    return worker
+  })
+  analysis.onmessage = ({ data }) => data.log && results.push(data)
+  analysis.postMessage({ blob: null, options: clip })
+  const send = (i, data) => workers[i].onmessage({ data })
+  send(0, { log, stats: { suggestions: [] } })
+  play(send, analysis, workers, results)
+  assert.equal(results.length, 1)
+  return { ...results[0], searches: workers.length - 1 }
+}
+
+test('an analysis that ends early keeps a pair that only the first reader saw', () => {
+  const names = ['R', 'F', "F'", 'U', 'L', "D'"]
+  const start = ['D', "L'", "U'", "R'"].reduce(turn, SOLVED)
+  const clip = { ...options, initialState: start, endMs: 2000, initialSource: 'scan' }
+  const at = [180, 330, 480, 780, 1080, 1380]
+  const first = (extra = []) => firstLog(clip, [...names.map((move, i) => [move, at[i]]), ...extra])
+  const missed = stepsOf([
+    ['R', 100],
+    ['U', 700],
+    ['L', 1000],
+    ["D'", 1300],
+  ])
+  const trace = reading({ steps: missed, checks: [], blind: [] })
+  const ended = (log, end) => shown(analysed(clip, log, end).log)
+  const partly = (send, from = 1) => {
+    send(from, { trace })
+    send(from + 1, { covered: 0.8, trace })
+  }
+  const ways = {
+    'stopped by the user': (send, analysis) => (partly(send), analysis.settle()),
+    'time limit': (send, analysis) => (partly(send), analysis.settle(true)),
+    'the backward search fails every time': (send) => {
+      for (const from of [1, 3, 5]) {
+        partly(send, from)
+        send(from + 1, { error: 'x' })
+      }
+    },
+  }
+  for (const [name, end] of Object.entries(ways)) {
+    assert.equal(ended(first(), end), "R F F' U L D' gap finish", name)
+    // A further turn that is not taken back ends in another state.
+    assert.equal(ended(first([['B', 1450]]), end), "R U L D' gap finish", name)
+  }
+})
+
+test('the first log does not change how many searches an undone turn needs', () => {
+  const start = ["F'", 'U', "U'", "R'"].reduce(turn, SOLVED)
+  const clip = { ...options, initialState: start, endMs: 2000, initialSource: 'scan' }
+  const all = [
+    ['R', 100],
+    ['U', 400],
+    ["U'", 700],
+    ['F', 1000],
+  ]
+  const without = [all[0], all[3]]
+  // The cube rests between the two, or no search could tell that they happened.
+  const rest = { state: ['R', 'U'].reduce(turn, start), from: 490, to: 690, count: 6 }
+  const log = (turns) =>
+    firstLog(
+      clip,
+      turns.map(([move, from]) => [move, from + 80]),
+    )
+  const firsts = [log(all), log(without), log([['L', 100]])]
+  // Three stages of two searches, and never more, where only one sees the pair.
+  for (const [seen, searches, text] of [
+    [[all, all], 2, "R U U' F finish"],
+    [[all, without], 6, 'R gap at 1000 F finish'],
+    [[without, all], 6, 'R gap at 1000 F finish'],
+  ]) {
+    for (const first of firsts) {
+      const result = analysed(clip, first, (send, _, workers, results) => {
+        for (let i = 1; i < workers.length && i < 50 && !results.length; i++) {
+          const { backward, span } = workers[i].job.settings
+          const steps = stepsOf(seen[+backward])
+          const checks = seen[+backward] === all ? [rest] : []
+          send(i, span ? { error: 'x' } : { trace: reading({ steps, checks, blind: [] }) })
+        }
+      })
+      assert.equal(result.searches, searches, text)
+      assert.equal(shown(result.log), text)
+    }
+  }
+})
+
+test('a pair missed by an unfinished search does not hide one that a search saw', () => {
+  // Both searches missed B B'. One also saw F F', or a pair hidden by U.
+  const all = [
+    ['R', 100],
+    ['F', 250],
+    ["F'", 400],
+    ['U', 700],
+    ['L', 1000],
+    ['B', 1150],
+    ["B'", 1300],
+    ["D'", 1600],
+  ]
+  const without = (faces) => all.filter(([move]) => !faces.includes(move[0]))
+  const log = (turns) => turns.map(([move, from]) => [move, from + 80])
+  const hidden = without('FB').map(([move, from]) => [move === 'U' ? 'U**' : move, from])
+  for (const [name, truth, seen, right, wrong] of [
+    ['a pair between two turns', "R F F' U L B B' D'", without('B'), all, without('F')],
+    ['a pair inside a turn', "R U L B B' D'", hidden, without('F'), without('FU')],
+  ]) {
+    const { r, kept } = coveredBefore(
+      truth,
+      [{ turns: seen }, { backward: true, progress: true, turns: without('FB') }],
+      { endMs: 2300 },
+    )
+    r.awaitingFinal = true
+    assert.equal(kept(log(right)), true, name)
+    assert.equal(kept(log(wrong)), false, name)
+    // The end state shows that something is wrong.
+    assert.equal(kept([...log(right), ['L', 1750]]), false, name)
+    r.awaitingFinal = false
+    assert.equal(kept(log(right)), false, name)
+  }
+})
+
+test('a first reading must reach each agreed turn in the state that the searches agreed on', () => {
+  // The searches disagree about the first two turns and agree on L D' B.
+  const turns = (first, second) => [
+    [first, 100],
+    [second, 300],
+    ['L', 600],
+    ["D'", 900],
+    ['B', 1200],
+  ]
+  const { kept } = coveredBefore("R F L D' B", [
+    { turns: turns('R', 'F') },
+    { backward: true, turns: turns('R', 'U') },
+  ])
+  const log = (...names) => turns(...names).map(([move, from]) => [move, from + 80])
+  assert.equal(kept(log('R', 'F')), true)
+  assert.equal(kept(log('R', 'D')), false)
+})
+
+test('a first reading can hold a dropped pair at the end or after two layers in one go', () => {
+  for (const turns of [
+    [
+      ['R', 100],
+      ['U', 300],
+      ['F', 500],
+      ["F'", 700],
+    ],
+    [
+      ['R', 100],
+      ['L', 100],
+      ['F', 400],
+      ["F'", 600],
+      ['U', 1000],
+    ],
+  ]) {
+    const without = turns.filter(([move]) => move[0] !== 'F')
+    const { r, kept } = coveredBefore(turns.map(([move]) => move).join(' '), [
+      { turns },
+      { backward: true, progress: true, turns: without },
+    ])
+    r.awaitingFinal = true
+    const log = (list) => list.map(([move, from]) => [move, from + 80])
+    assert.equal(kept(log(turns)), true)
+    assert.equal(kept(log(without)), false)
   }
 })
 

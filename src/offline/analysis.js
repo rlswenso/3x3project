@@ -39,15 +39,35 @@ function turnsIn({ initialState, events }) {
   return turns
 }
 
-// Whether a log holds all of these turns, in order. The same name from another
-// state, or at another time, is another turn. The log may hold more turns.
-function holds(log, turns) {
-  let found = 0
-  for (const { move, atMs, before } of turnsIn(log)) {
-    const next = turns[found]
-    if (next?.move === move && next.before === before && Math.abs(next.atMs - atMs) <= MATCH_MS) found++
+// Where a log holds these turns, in order, or null unless it holds them all.
+// The same name from another state, or at another time, is another turn. The
+// log may hold more turns.
+function places(log, turns) {
+  const found = []
+  for (const [i, { move, atMs, before }] of turnsIn(log).entries()) {
+    const next = turns[found.length]
+    if (next?.move === move && next.before === before && Math.abs(next.atMs - atMs) <= MATCH_MS)
+      found.push(i)
   }
-  return found === turns.length
+  return found.length === turns.length ? found : null
+}
+
+// Whether a log that holds the agreed turns fits them where they join from
+// start to end. It must have moves of its own wherever the searches saw a pair
+// dropped. While a search is unfinished it can have others too, as both can have
+// missed a pair. They must cancel: places() has checked the state before each
+// agreed turn, so here only the end is left.
+function fits(log, found, chain, readings) {
+  const held = turnsIn(log)
+  const last = held.at(-1)
+  if (held.length > found.length && !readings.awaitingFinal) return false
+  if (turn(last.before, last.move) !== readings.finalState) return false
+  let turns = 0
+  return [...chain, undefined].every((one, i) => {
+    const more = (found[turns] ?? held.length) - (found[turns - 1] ?? -1) > 1
+    turns += one?.moves.length ?? 0
+    return more || !readings.dropsBetween(chain[i - 1], one)
+  })
 }
 
 /** Merge what both directions confirmed into the result of the first reader. */
@@ -77,13 +97,10 @@ export function merge(base, readings, searches, stopped = false, bridged = 0) {
         !base.log.events.some((e) => e.type === 'recovery' && e.atMs >= firstGap.atMs)),
   )
   const agreed = readings.agreedEvents(options)
-  const agrees = holds(base.log, turnsIn({ initialState: options.initialState, events: agreed }))
-  // Where the agreed turns join from start to end, a further move contradicts
-  // them, and a dropped pair needs the gap of the searches' log.
+  const found = places(base.log, turnsIn({ initialState: options.initialState, events: agreed }))
   const chain = readings.agreedChain()
-  const same = count(base.log.events, 'move') === count(agreed, 'move') && readings.complete(chain)
-  const fits = same || !readings.joinsAll(chain)
-  if (coversLoss && agrees && fits && count(base.log.events, 'move') && !verified) {
+  const agrees = found && (!readings.joinsAll(chain) || fits(base.log, found, chain, readings))
+  if (coversLoss && agrees && count(base.log.events, 'move') && !verified) {
     // On identical timed prefixes keep the first reader's original gap and
     // append only the independently supported terminal checkpoint.
     const recovery = agreed.at(-2)
