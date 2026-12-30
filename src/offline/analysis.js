@@ -50,29 +50,6 @@ function holds(log, turns) {
   return found === turns.length
 }
 
-// The turns that a first reading must hold to be kept: those the searches agree
-// on, and those they left out for hiding a pair. A gap of the first reading over
-// the time in which both directions saw a left-out turn will also do.
-function required(log, readings, agreed, { initialState, startMs }) {
-  const covered = ({ from, to, reverseFrom, reverseTo }) => {
-    const begin = Math.round(Math.max(from, reverseFrom) - startMs)
-    const end = Math.round(Math.min(to, reverseTo) - startMs)
-    return log.events.some(({ type, atMs }, i) => {
-      if (type !== 'gap' || atMs > begin) return false
-      const recovery = log.events.slice(i).find((e) => e.type === 'recovery')
-      return !recovery || recovery.atMs >= end
-    })
-  }
-  const hiding = readings.hiding().filter((one) => !covered(one))
-  const left = hiding.flatMap(({ before, moves }) =>
-    turnsIn({
-      initialState: before,
-      events: moves.map(({ move, to }) => ({ type: 'move', move, atMs: Math.round(to - startMs) })),
-    }),
-  )
-  return [...turnsIn({ initialState, events: agreed }), ...left].sort((a, b) => a.atMs - b.atMs)
-}
-
 /** Merge what both directions confirmed into the result of the first reader. */
 export function merge(base, readings, searches, stopped = false, bridged = 0) {
   const { options, ...result } = base
@@ -85,9 +62,8 @@ export function merge(base, readings, searches, stopped = false, bridged = 0) {
   const { deskView, suggestions: earlier, ...stats } = base.stats
   // The first reader can hold a few turns that the searches could not confirm.
   // Use it only if it also holds every turn that they did confirm. That
-  // includes turns the log leaves out because they prove no resume. Leaving
-  // turns out must not change when, or how, a first reading is kept. Where a
-  // turn hides a pair, it may not hold another move or pass over the turn.
+  // includes turns the log leaves out because they prove no resume or hide a
+  // pair. A gap of its own does not excuse a turn that is not in it.
   // Never replace a measured loss with a longer but unsupported first
   // reading. Its open gap must already contain the entire loss.
   const firstGap = base.log.events.find((e) => e.type === 'gap')
@@ -101,8 +77,13 @@ export function merge(base, readings, searches, stopped = false, bridged = 0) {
         !base.log.events.some((e) => e.type === 'recovery' && e.atMs >= firstGap.atMs)),
   )
   const agreed = readings.agreedEvents(options)
-  const agrees = holds(base.log, required(base.log, readings, agreed, options))
-  if (coversLoss && agrees && count(base.log.events, 'move') && !agreed.at(-1).verified) {
+  const agrees = holds(base.log, turnsIn({ initialState: options.initialState, events: agreed }))
+  // Where the agreed turns join from start to end, a further move contradicts
+  // them, and a dropped pair needs the gap of the searches' log.
+  const chain = readings.agreedChain()
+  const same = count(base.log.events, 'move') === count(agreed, 'move') && readings.complete(chain)
+  const fits = same || !readings.joinsAll(chain)
+  if (coversLoss && agrees && fits && count(base.log.events, 'move') && !verified) {
     // On identical timed prefixes keep the first reader's original gap and
     // append only the independently supported terminal checkpoint.
     const recovery = agreed.at(-2)

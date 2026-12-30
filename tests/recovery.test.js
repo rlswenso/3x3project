@@ -1066,7 +1066,8 @@ test('a left-out turn that was taken back later leaves a gap even where its neig
   assert.equal(r.complete(), false)
   // Without the left-out turn the reading is whole. The first reader's log
   // must not stand in for one that only now has a gap.
-  assert.equal(r.agreedEvents(clip).at(-1).verified, true)
+  const rest = r.agreedChain().filter((one) => !r.dropsInside(one))
+  assert.equal(r.joinsAll(rest), true)
   const { log: merged } = merge({ options: clip, log: firstLog(clip, end), stats: {} }, r, 2)
   assert.equal(shown(merged), "gap at 820 R' U L finish")
 })
@@ -1246,7 +1247,7 @@ test('a first reading is timed against the turns as the log would show them', ()
   assert.equal(moved(late(1281)), 'gap at 640 U F D finish')
 })
 
-test('a first reading need not hold a turn that hides a pair', () => {
+test('a first reading must hold a turn that hides a pair', () => {
   const { kept, log } = coveredBefore('R U', [
     {
       turns: [
@@ -1263,8 +1264,14 @@ test('a first reading need not hold a turn that hides a pair', () => {
     },
   ])
   assert.equal(shown(log), 'R gap finish')
-  assert.equal(kept([['R', 180]]), true)
+  // Both logs hold R and a gap. Only the gap of the searches is at the turn.
+  assert.equal(kept([['R', 180]]), false)
   assert.equal(kept([['U', 180]]), false)
+  const both = [
+    ['R', 180],
+    ['U', 380],
+  ]
+  assert.equal(kept(both), true)
 })
 
 test('a first reading must not hold another move where a turn that hides a pair was left out', () => {
@@ -1281,12 +1288,13 @@ test('a first reading must not hold another move where a turn that hides a pair 
   assert.equal(shown(log), 'R U F L gap finish')
   const first = turns.map(([move, from]) => [move, from + 80])
   assert.equal(kept([...first, ['B', 1380]]), false)
-  // The same move, or a gap from before the turn, is no contradiction.
+  // The same move is no contradiction. Without it the searches' log, which
+  // has the same moves and a gap, is used.
   assert.equal(kept([...first, ['D', 1380]]), true)
-  assert.equal(kept(first), true)
+  assert.equal(kept(first), false)
 })
 
-test('a first reading must have a gap where it lacks a turn that hides a pair', () => {
+test('a gap of its own does not replace a turn that hides a pair in a first reading', () => {
   const turns = [
     ['R', 100],
     ['U**', 400],
@@ -1306,8 +1314,7 @@ test('a first reading must have a gap where it lacks a turn that hides a pair', 
   const { log } = merge({ options: clip, log: first, stats: {} }, r, 2)
   assert.equal(shown(log), 'R gap at 1300 F gap finish')
   assert.equal(log.events[2].atMs, 180)
-  // With its own gap over both turns the first reading can stay. The gap need
-  // only cover the time in which both directions saw them: 420 to 760.
+  // Nor does it stay with its own gap over both turns, however wide.
   const state = r.route().at(-2).one.before
   const keeps = (gapMs, recoveryMs) => {
     const events = structuredClone(first.events)
@@ -1321,10 +1328,8 @@ test('a first reading must have a gap where it lacks a turn that hides a pair', 
     const own = readLog({ ...first, events })
     return isDeepStrictEqual(merge({ options: clip, log: own, stats: {} }, r, 2).log, own)
   }
-  assert.equal(keeps(180, 1290), true)
-  assert.equal(keeps(420, 760), true)
-  assert.equal(keeps(421, 760), false)
-  assert.equal(keeps(420, 759), false)
+  assert.equal(keeps(180, 1290), false)
+  assert.equal(keeps(420, 760), false)
 })
 
 test('one turn of a first reading does not stand for two turns of the searches', () => {
@@ -1357,10 +1362,100 @@ test('one turn of a first reading does not stand for two turns of the searches',
   assert.equal(kept(once), false)
 })
 
-test('a first reading is timed from the start of a turn that joins the turn before it', () => {
-  // A pair was dropped between R and U. The rest before U does not date it, as
-  // R and U join. It is logged at its forward end, 680.
-  const { kept } = coveredBefore(
+test('a gap of its own does not let a first reading hold a move the searches did not', () => {
+  // D hides a pair, and the first reader logged B at the gap over it.
+  const turns = [
+    ['R', 100],
+    ['U', 400],
+    ['F', 700],
+    ['L', 1000],
+  ]
+  const { r, clip } = coveredBefore('R U F L D', [
+    { turns: [...turns, ['D**', 1300]] },
+    { backward: true, turns: [...turns, ['D', 1360]] },
+  ])
+  const first = firstLog(clip, [...turns.map(([move, from]) => [move, from + 80]), ['B', 1360]])
+  const { log } = merge({ options: clip, log: first, stats: {} }, r, 2)
+  assert.equal(shown(log), 'R U F L gap finish')
+})
+
+test('a first reading must not hold another move next to its own gap in the middle', () => {
+  const turns = [
+    ['R', 100],
+    ['U**', 400],
+    ['F', 900],
+    ['L', 1200],
+  ]
+  const { r, clip } = coveredBefore(
+    'R U F L',
+    [
+      { turns },
+      { backward: true, turns: turns.map(([move, from]) => [move, move === 'U**' ? 480 : from]) },
+    ],
+    { endMs: 1700 },
+  )
+  const own = firstLog(clip, [
+    ['R', 180],
+    ['B', 480],
+    ['F', 980],
+    ['L', 1280],
+  ])
+  const state = r.route().at(-2).one.before
+  own.events.splice(
+    3,
+    0,
+    { type: 'gap', atMs: 480, reason: 'First reader loss', lastConfirmedIndex: 2 },
+    { type: 'recovery', atMs: 890, source: 'offline', state, pose },
+  )
+  own.events.at(-2).lastConfirmedIndex = 6
+  const { log } = merge({ options: clip, log: readLog(own), stats: {} }, r, 2)
+  assert.equal(shown(log), 'R gap at 900 F L finish')
+})
+
+test('a first reading must not hold another move where a loop of turns was left out', () => {
+  // R2 L2 U2 D2 twice leads back to the same state. The whole loop is left out.
+  const start = [
+    ["B'", 100],
+    ['U', 340],
+    ['F', 580],
+  ]
+  const loop = [
+    ['R2L2**', 820],
+    ['U2D2', 970],
+    ['R2L2', 1120],
+    ['U2D2', 1270],
+  ]
+  const first = [
+    ["B'", 180],
+    ['U', 420],
+    ['F', 660],
+  ]
+  for (const [name, from, more] of [
+    ['D before the loop', 820, ['D', 740]],
+    ['D where only one direction saw the loop', 880, ['D', 860]],
+  ]) {
+    const { r, clip } = coveredBefore(
+      "B' U F R2 L2 U2 D2 R2 L2 U2 D2",
+      [
+        { progress: true, turns: [...start, ['R2L2', from]] },
+        { turns: start },
+        { backward: true, turns: loop },
+        { turns: start },
+        { backward: true, turns: start },
+      ],
+      { endMs: 1700 },
+    )
+    // Stopped by hand while a third search still ran.
+    r.awaitingFinal = true
+    const log = firstLog(clip, [...first, more])
+    const { log: merged } = merge({ options: clip, log, stats: {} }, r, 3)
+    assert.equal(shown(merged), "B' U F gap finish", name)
+  }
+})
+
+test('a first reading must not stand in for a log with a gap where a pair was dropped', () => {
+  // F F' was dropped between R and U, which join. Only the gap tells of it.
+  const { r, clip } = coveredBefore(
     "R F F' U L",
     [
       {
@@ -1383,13 +1478,46 @@ test('a first reading is timed from the start of a turn that joins the turn befo
     ],
     { checks: [[1, 470, 630]] },
   )
-  const late = (atMs) => [
-    ['R', 180],
-    ['U', atMs],
-    ['L', 1300],
-  ]
-  assert.equal(kept(late(1281)), true)
-  assert.equal(kept(late(1300)), true)
+  for (const atMs of [710, 1280, 1281, 1300]) {
+    const log = firstLog(clip, [
+      ['R', 180],
+      ['U', atMs],
+      ['L', 1300],
+    ])
+    assert.equal(
+      shown(merge({ options: clip, log, stats: {} }, r, 2).log),
+      'R gap at 630 U L finish',
+      `U at ${atMs}`,
+    )
+  }
+})
+
+test('a first reading gives way to a verified log, but not to one without any turn', () => {
+  // U and its inverse lead back to the start, so even no turn at all would join.
+  const clip = { ...options, initialState: SOLVED, endMs: 1000 }
+  const steps = stepsOf([
+    ['U', 100],
+    ["U'", 600],
+  ])
+  const checks = [{ state: turn(SOLVED, 'U'), from: 250, to: 550, count: 6 }]
+  const first = firstLog(clip, [
+    ['U', 180],
+    ["U'", 680],
+  ])
+  for (const [seen, expected] of [
+    [steps, "U U' finish"],
+    [[], "U U' gap finish"],
+  ]) {
+    const r = new Readings(clip)
+    for (const backward of [false, true]) {
+      const trace = reading({ steps: seen, checks: seen.length ? checks : [], blind: [] })
+      r.add(trace, backward)
+      r.finish(trace, backward)
+    }
+    const { log } = merge({ options: clip, log: first, stats: {} }, r, 2)
+    assert.equal(shown(log), expected)
+    assert.equal(replay(log).verified, seen.length > 0)
+  }
 })
 
 test('a first reading must hold the left-out turns even where the log shows others', () => {
@@ -1628,7 +1756,7 @@ test('a crowded search keeps all rivals or withholds the entire sample', () => {
   assert.equal(sample(65), null)
 })
 
-test('a tied first reading keeps the terminal jump when the log leaves its turns out', () => {
+test('a tied first reading is not kept without a turn that hides a pair', () => {
   const traces = []
   const { clock } = terminalExample(['U', 'F'], ({ trace }) => {
     trace.steps = [...trace.steps.slice(0, 2), ...hiding(trace.steps[2])]
@@ -1651,17 +1779,15 @@ test('a tied first reading keeps the terminal jump when the log leaves its turns
     shown(readLog({ ...r.events(clock), initialState: clock.initialState })),
     'gap at 790 finish',
   )
-  const merged = (at) => {
-    const log = firstLog(clock, [
-      ['R', at],
-      ['U', 390],
-    ])
-    return merge({ options: clock, log, stats: {} }, r, 2).log
-  }
-  assert.equal(shown(merged(190)), 'R U gap at 790 finish')
-  assert.equal(merged(190).events[3].reason, 'First reader loss')
-  // Not identically timed, so nothing is appended.
-  assert.equal(shown(merged(191)), 'R U gap finish')
+  // The first reader has R and U right, but not F. Its gap does not say why, so
+  // the two right moves are lost with it. The terminal jump stays.
+  const log = firstLog(clock, [
+    ['R', 190],
+    ['U', 390],
+  ])
+  const { log: merged } = merge({ options: clock, log, stats: {} }, r, 2)
+  assert.equal(shown(merged), 'gap at 790 finish')
+  assert.equal(merged.events[1].reason, 'Turns not seen from both directions')
 })
 
 test('a tied first reading preserves its open boundary and accepts only the supported terminal jump', () => {

@@ -554,23 +554,21 @@ export class Readings {
     return result
   }
 
-  /** The agreed turns that hide a pair. No log of the searches shows them. */
-  hiding() {
-    return this.route()
-      .map(({ one }) => one)
-      .filter((one) => this.dropsInside(one))
+  /** The events with every agreed turn, also those the log leaves out. */
+  agreedEvents(options) {
+    return this.events(options, this.agreedChain()).events
   }
 
-  /** The events with the turns that prove no resume still in them. */
-  agreedEvents(options) {
-    const chain = this.route().map(({ one, recovery }, i, route) => ({
+  agreedChain() {
+    return this.route().map(({ one, recovery }, i, route) => ({
       ...one,
       recovery: this.joined(route[i - 1]?.one, one) ? null : recovery,
     }))
-    return this.events(
-      options,
-      chain.filter((one) => !this.dropsInside(one)),
-    ).events
+  }
+
+  /** Whether the agreed turns join from start to end, dropped pairs or not. */
+  joinsAll(chain) {
+    return chain.length > 0 && [...chain, undefined].every((one, i) => this.joined(chain[i - 1], one))
   }
 
   replay({ initialSource = 'scan', source }, chain) {
