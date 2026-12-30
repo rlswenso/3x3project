@@ -840,9 +840,10 @@ test('an interrupted search still shows the gap for a pair it dropped', () => {
   for (const i of [1, 2]) send(i, { covered: 0.9, trace: paused(text, { unseen: [1] }) })
   analysis.settle(true)
   const { events } = results[0].log
+  // The end stays open too, as the last search did not finish.
   assert.deepEqual(
     events.filter((e) => ['move', 'gap'].includes(e.type)).map((e) => e.move ?? 'gap'),
-    ['R', 'gap', 'F'],
+    ['R', 'gap', 'F', 'gap'],
   )
   assert.equal(replay(results[0].log).verified, false)
 })
@@ -875,7 +876,8 @@ test('confirmed turns replace a first reading that disagrees, however the search
       assert.equal(stats.decoder.interruption, stop === 'failure' ? null : stop)
       assert.equal(log.events.at(-2).type, 'gap')
       assert.equal(replay(log).verified, false)
-      assert.deepEqual([stats.moves, stats.gaps], [3, 1])
+      // D D' may be true, so it leaves gaps around the R that it was read at.
+      assert.deepEqual([stats.moves, stats.gaps], [3, first.startsWith('D') ? 3 : 1])
     }
 })
 

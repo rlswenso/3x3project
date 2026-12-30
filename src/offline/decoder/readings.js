@@ -18,7 +18,7 @@ import {
 import { layers, moves, runs } from './turns.js'
 
 // Successive turns may overlap a little because their boundaries are blurred.
-const SLACK_MS = 150
+export const SLACK_MS = 150
 // The same turn can look earlier or later while a hand hides its layer.
 export const MATCH_MS = 600
 // Turns in a row that both searches must agree on to resume without a rest.
@@ -538,14 +538,19 @@ export class Readings {
     return end < 0 ? best.span : best.span.slice(0, end)
   }
 
-  /** Replay events and suggestions. Spans read only once stay open gaps. */
-  events(options, chain = this.chain()) {
-    const result = this.replay(options, chain)
-    const { events } = result
+  /**
+   * Replay events and suggestions. Spans read only once stay open gaps. A last
+   * gap stays open at least until openMs, on the clock of the log.
+   */
+  events(options, chain = this.chain(), openMs = 0) {
+    const result = this.replay(options, chain, openMs)
+    const { events, join } = result
     const finish = events.at(-1)
     // Agreement on every move so far is still provisional on worker
-    // failure, cancellation or timeout. Keep the moves and open the tail.
-    if (this.awaitingFinal && finish.verified) {
+    // failure, cancellation or timeout. Keep the moves and open the tail, also
+    // when a turn that was left out has already opened a gap before it.
+    const closed = finish.verified || (join.final.reason === 'joined' && this.leavesOut(chain))
+    if (this.awaitingFinal && closed) {
       finish.verified = false
       const lastConfirmedIndex = events.length - 2
       const atMs = events[lastConfirmedIndex].atMs
@@ -554,24 +559,19 @@ export class Readings {
     return result
   }
 
-  /** The events with every agreed turn, also those the log leaves out. */
-  agreedEvents(options) {
-    return this.events(options, this.agreedChain()).events
+  /** Whether the log lacks agreed turns, a pair that a search read, or a cut. */
+  leavesOut(chain = this.chain()) {
+    return (
+      chain.length < this.route().length ||
+      chain.some(({ cutBefore, cutAfter }) => cutBefore || cutAfter) ||
+      [...chain, undefined].some((one, i) => {
+        const last = chain[i - 1]
+        return this.joined(last, one) && this.dropsBetween(last, one)
+      })
+    )
   }
 
-  agreedChain() {
-    return this.route().map(({ one, recovery }, i, route) => ({
-      ...one,
-      recovery: this.joined(route[i - 1]?.one, one) ? null : recovery,
-    }))
-  }
-
-  /** Whether the agreed turns join from start to end, dropped pairs or not. */
-  joinsAll(chain) {
-    return chain.length > 0 && [...chain, undefined].every((one, i) => this.joined(chain[i - 1], one))
-  }
-
-  replay({ initialSource = 'scan', source }, chain) {
+  replay({ initialSource = 'scan', source }, chain, openMs) {
     const elapsedMs = Math.round(this.endMs - this.startMs)
     const events = []
     const suggestions = []
@@ -638,7 +638,7 @@ export class Readings {
       open(chain.at(-1))
       // Do not jump to the end state from before a turn that was left out.
       const last = this.route().at(-1)?.one.from ?? this.startMs
-      const recovery = terminalRecovery(this, Math.max(this.startMs + latest, last))
+      const recovery = terminalRecovery(this, Math.max(this.startMs + Math.max(latest, openMs), last))
       if (recovery) {
         const { atMs, state, pose } = recovery
         add('recovery', atMs, { source: 'offline', state, pose })

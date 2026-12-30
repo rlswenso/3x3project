@@ -7,7 +7,7 @@
 import { SOLVED, turn } from '../cube.js'
 import { readProfile } from './decoder/profile.js'
 import { readLog } from './record.js'
-import { MATCH_MS, endEvidence, Readings } from './decoder/readings.js'
+import { MATCH_MS, SLACK_MS, endEvidence, Readings } from './decoder/readings.js'
 
 export const STAGES = [
   { states: 2500, width: 90, cameras: 48 },
@@ -39,51 +39,117 @@ function turnsIn({ initialState, events }) {
   return turns
 }
 
-// Where a log holds these turns, in order, or null unless it holds them all.
-// The same name from another state, or at another time, is another turn. The
-// log may hold more turns.
-function places(log, turns) {
-  const found = []
-  for (const [i, { move, atMs, before }] of turnsIn(log).entries()) {
-    const next = turns[found.length]
-    if (next?.move === move && next.before === before && Math.abs(next.atMs - atMs) <= MATCH_MS)
-      found.push(i)
+// Whether a log holds all of these turns, in order. The same name from another
+// state, or at another time, is another turn. The log may hold more turns.
+function holds(log, turns) {
+  let found = 0
+  for (const { move, atMs, before } of turnsIn(log)) {
+    const next = turns[found]
+    if (next?.move === move && next.before === before && Math.abs(next.atMs - atMs) <= MATCH_MS) found++
   }
-  return found.length === turns.length ? found : null
+  return found === turns.length
 }
 
-// Whether a log that holds the agreed turns fits them where they join from
-// start to end. It must have moves of its own wherever the searches saw a pair
-// dropped. While a search is unfinished it can have others too, as both can have
-// missed a pair. They must cancel: places() has checked the state before each
-// agreed turn, so here only the end is left.
-function fits(log, found, chain, readings) {
-  const held = turnsIn(log)
-  const last = held.at(-1)
-  if (held.length > found.length && !readings.awaitingFinal) return false
-  if (turn(last.before, last.move) !== readings.finalState) return false
-  let turns = 0
-  return [...chain, undefined].every((one, i) => {
-    const more = (found[turns] ?? held.length) - (found[turns - 1] ?? -1) > 1
-    turns += one?.moves.length ?? 0
-    return more || !readings.dropsBetween(chain[i - 1], one)
+// For each turn of the first log, the index of the turn with the same name in
+// the second, or -1. Order counts, and the closer in time the better.
+function pairs(first, second) {
+  const score = [...first, null].map(() => Array(second.length + 1).fill(0))
+  const paired = (i, j) => {
+    const [a, b] = [first[i], second[j]]
+    const off = Math.abs(a.atMs - b.atMs) / MATCH_MS
+    if (a.move !== b.move || off > 1) return -1
+    return score[i + 1][j + 1] + 1.001 - off
+  }
+  for (let i = first.length - 1; i >= 0; i--)
+    for (let j = second.length - 1; j >= 0; j--)
+      score[i][j] = Math.max(score[i + 1][j], score[i][j + 1], paired(i, j))
+  let j = 0
+  return first.map((_, i) => {
+    while (j < second.length && score[i][j] === score[i][j + 1]) j++
+    return j < second.length && score[i][j] === paired(i, j) ? j++ : -1
   })
+}
+
+// Mark where the first reader saw turns that the log of the searches does not
+// show, or lost the cube between two turns of it. Nothing tells a true turn
+// that only it saw from a misread one, so show neither and leave a gap. The log
+// resumes at a later rest or at the start of the next agreed turn, in the state
+// that both searches had there.
+function doubted(chain, turns, log, startMs) {
+  const marked = chain.map((one) => ({ ...one }))
+  const from = chain.flatMap((one, i) => one.moves.map(() => i))
+  const partners = pairs(turnsIn(log), turns)
+  const inside = new Set()
+  let openMs = 0
+  let seen = 0
+  let next = 0
+  const resume = (i, atMs) => {
+    const { recovery } = chain[i]
+    const later = recovery != null && recovery - startMs >= atMs
+    Object.assign(marked[i], { cutBefore: true, recovery: later ? recovery : null })
+  }
+  const cut = (at, fromMs, toMs = fromMs) => {
+    // The order counts where the times are close. A turn far away in time can
+    // have been taken for another one of the same name.
+    while (at < turns.length && turns[at].atMs + SLACK_MS < fromMs) at++
+    while (at && turns[at - 1].atMs - SLACK_MS > toMs) at--
+    // There is no agreed state between two layers that turned in one go, or in
+    // the middle of a turn. That turn is then in the gap too. Close to its end
+    // the gap follows it.
+    const late = at < turns.length && toMs - (chain[from[at]].from - startMs) > SLACK_MS
+    const middle = late && turns[at].atMs - fromMs > SLACK_MS
+    if (middle || (at && from[at - 1] === from[at])) inside.add(from[at])
+    else if (late) at++
+    const i = from[at] ?? chain.length
+    if (i === chain.length) openMs = Math.max(openMs, fromMs)
+    if (i) marked[i - 1].cutAfter = true
+    if (i < chain.length) resume(i, toMs)
+  }
+  for (const [index, { type, atMs }] of log.events.entries()) {
+    if (type !== 'move' && type !== 'gap') continue
+    const partner = type === 'move' ? partners[seen++] : -1
+    if (partner >= 0) {
+      next = partner + 1
+      continue
+    }
+    const end = partners.slice(seen).find((i) => i >= 0) ?? turns.length
+    let at = next
+    while (at < end && turns[at].atMs <= atMs) at++
+    const found = log.events[index + 1]
+    const toMs = type === 'move' ? atMs : found.type === 'recovery' ? found.atMs : Infinity
+    // The searches agree on turns that the first reader lost the cube at.
+    if (type === 'gap' && at < end && turns[at].atMs <= toMs) continue
+    cut(at, atMs, toMs)
+  }
+  for (const i of inside) {
+    if (i) marked[i - 1].cutAfter = true
+    if (i + 1 < chain.length) resume(i + 1, turns[from.lastIndexOf(i)].atMs)
+    else openMs = Math.max(openMs, turns.at(-1).atMs)
+  }
+  return { chain: marked.filter((_, i) => !inside.has(i)), openMs }
 }
 
 /** Merge what both directions confirmed into the result of the first reader. */
 export function merge(base, readings, searches, stopped = false, bridged = 0) {
   const { options, ...result } = base
-  const { events, suggestions, elapsedMs, join } = readings.events(options)
-  const { verified } = events.at(-1)
+  const chain = readings.chain()
+  let searched = readings.events(options, chain)
+  const { verified } = searched.events.at(-1)
+  const turns = turnsIn({ initialState: options.initialState, events: searched.events })
+  const kept = !readings.leavesOut(chain) && holds(base.log, turns)
+  if (!verified && !kept) {
+    const marked = doubted(chain, turns, base.log, options.startMs)
+    searched = readings.events(options, marked.chain, marked.openMs)
+  }
+  const { events, suggestions, elapsedMs, join } = searched
   const confirmed = count(events, 'move')
   const solved = readings.finalState === SOLVED
   const decoder = { searches, bridged, confirmed, complete: verified, solved, stopped, join }
   decoder.endEvidence = endEvidence(readings)
   const { deskView, suggestions: earlier, ...stats } = base.stats
   // The first reader can hold a few turns that the searches could not confirm.
-  // Use it only if it also holds every turn that they did confirm. That
-  // includes turns the log leaves out because they prove no resume or hide a
-  // pair. A gap of its own does not excuse a turn that is not in it.
+  // Use it only if it also holds every turn that they did confirm, and none of
+  // those had to be left out.
   // Never replace a measured loss with a longer but unsupported first
   // reading. Its open gap must already contain the entire loss.
   const firstGap = base.log.events.find((e) => e.type === 'gap')
@@ -96,26 +162,22 @@ export function merge(base, readings, searches, stopped = false, bridged = 0) {
         firstGap.atMs <= Math.round(b.from - options.startMs) &&
         !base.log.events.some((e) => e.type === 'recovery' && e.atMs >= firstGap.atMs)),
   )
-  const agreed = readings.agreedEvents(options)
-  const found = places(base.log, turnsIn({ initialState: options.initialState, events: agreed }))
-  const chain = readings.agreedChain()
-  const agrees = found && (!readings.joinsAll(chain) || fits(base.log, found, chain, readings))
-  if (coversLoss && agrees && count(base.log.events, 'move') && !verified) {
+  if (coversLoss && kept && count(base.log.events, 'move') && !verified) {
     // On identical timed prefixes keep the first reader's original gap and
     // append only the independently supported terminal checkpoint.
-    const recovery = agreed.at(-2)
+    const recovery = events.at(-2)
     const first = base.log.events
     const prefix = first.filter((e) => e.type === 'move')
     if (
       recovery.type === 'recovery' &&
       first.at(-2) === firstGap &&
       firstGap.atMs < recovery.atMs &&
-      prefix.length === count(agreed, 'move') &&
-      agreed
+      prefix.length === confirmed &&
+      events
         .filter((e) => e.type === 'move')
         .every((e, i) => e.move === prefix[i].move && e.atMs === prefix[i].atMs)
     ) {
-      const log = readLog({ ...base.log, events: [...first.slice(0, -1), recovery, agreed.at(-1)] })
+      const log = readLog({ ...base.log, events: [...first.slice(0, -1), recovery, events.at(-1)] })
       return { ...result, log, stats: { ...base.stats, recoveries: 1, decoder } }
     }
     return { ...result, stats: { ...base.stats, decoder } }
