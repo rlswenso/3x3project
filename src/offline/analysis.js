@@ -63,7 +63,7 @@ export function merge(base, readings, searches, stopped = false, bridged = 0) {
   // The first reader can hold a few turns that the searches could not confirm.
   // Use it only if it also holds every turn that they did confirm. That
   // includes turns the log leaves out because they prove no resume. Leaving
-  // turns out must not make it easier to keep a first reading without them.
+  // turns out must not change when, or how, a first reading is kept.
   // Never replace a measured loss with a longer but unsupported first
   // reading. Its open gap must already contain the entire loss.
   const firstGap = base.log.events.find((e) => e.type === 'gap')
@@ -78,22 +78,22 @@ export function merge(base, readings, searches, stopped = false, bridged = 0) {
   )
   const agreed = readings.agreedEvents(options)
   const agrees = holds(base.log, turnsIn({ initialState: options.initialState, events: agreed }))
-  if (coversLoss && agrees && count(base.log.events, 'move') && !verified) {
+  if (coversLoss && agrees && count(base.log.events, 'move') && !agreed.at(-1).verified) {
     // On identical timed prefixes keep the first reader's original gap and
     // append only the independently supported terminal checkpoint.
-    const recovery = events.at(-2)
+    const recovery = agreed.at(-2)
     const first = base.log.events
     const prefix = first.filter((e) => e.type === 'move')
     if (
       recovery.type === 'recovery' &&
       first.at(-2) === firstGap &&
       firstGap.atMs < recovery.atMs &&
-      prefix.length === confirmed &&
-      events
+      prefix.length === count(agreed, 'move') &&
+      agreed
         .filter((e) => e.type === 'move')
         .every((e, i) => e.move === prefix[i].move && e.atMs === prefix[i].atMs)
     ) {
-      const log = readLog({ ...base.log, events: [...first.slice(0, -1), recovery, events.at(-1)] })
+      const log = readLog({ ...base.log, events: [...first.slice(0, -1), recovery, agreed.at(-1)] })
       return { ...result, log, stats: { ...base.stats, recoveries: 1, decoder } }
     }
     return { ...result, stats: { ...base.stats, decoder } }

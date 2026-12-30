@@ -330,7 +330,7 @@ export class Readings {
       hidden(this.losses, from, to)
     )
       return 'visibility-loss'
-    if (last?.cut) return 'dropped-turns'
+    if (last?.cutAfter || one?.cutBefore) return 'dropped-turns'
     if (last && !one && conflictingRest(this.checks, last.after, Math.max(last.to, last.reverseTo), to))
       return 'conflicting-rest'
     return 'joined'
@@ -453,6 +453,7 @@ export class Readings {
     }
     const chain = []
     let proven = true
+    let cutBefore = false
     for (const [i, { one, rest, recovery }] of route.entries()) {
       let at = rest
       if (!this.joined(route[i - 1]?.one, one)) proven = false
@@ -462,9 +463,15 @@ export class Readings {
         if (turns === RESUME_TURNS) at = recovery
         proven = at != null
       }
-      if (proven && !left[i]) chain.push({ ...one, recovery: at })
-      // The turns on both sides may still join, so mark the gap.
-      else if (!proven && chain.length) chain.at(-1).cut = true
+      if (proven && !left[i]) {
+        chain.push({ ...one, recovery: at, cutBefore })
+        cutBefore = false
+        continue
+      }
+      // What is left can still join, also to the start or the end of the
+      // solve, so mark the gap on both sides.
+      cutBefore = true
+      if (chain.length) chain.at(-1).cutAfter = true
     }
     return chain
   }
@@ -532,8 +539,8 @@ export class Readings {
   }
 
   /** Replay events and suggestions. Spans read only once stay open gaps. */
-  events(options) {
-    const result = this.replay(options)
+  events(options, chain = this.chain()) {
+    const result = this.replay(options, chain)
     const { events } = result
     const finish = events.at(-1)
     // Agreement on every move so far is still provisional on worker
@@ -549,12 +556,17 @@ export class Readings {
 
   /** The events with the turns that prove no resume still in them. */
   agreedEvents(options) {
-    const turns = this.route().map(({ one }) => one)
-    const chain = turns.filter((one) => !this.dropsInside(one))
-    return this.replay(options, chain).events
+    const chain = this.route().map(({ one, recovery }, i, route) => ({
+      ...one,
+      recovery: this.joined(route[i - 1]?.one, one) ? null : recovery,
+    }))
+    return this.events(
+      options,
+      chain.filter((one) => !this.dropsInside(one)),
+    ).events
   }
 
-  replay({ initialSource = 'scan', source }, chain = this.chain()) {
+  replay({ initialSource = 'scan', source }, chain) {
     const elapsedMs = Math.round(this.endMs - this.startMs)
     const events = []
     const suggestions = []
