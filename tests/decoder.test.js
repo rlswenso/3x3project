@@ -750,6 +750,27 @@ test('confirmed turns replace a first reading that disagrees, however the search
     }
 })
 
+test('confirmed turns also replace a wrong first reading when every search finishes without verifying', () => {
+  const options = clip("R U F' D")
+  for (const first of ['R U B', "R U F'"]) {
+    const { opened, results, send } = race(options)
+    send(0, partly(options, first))
+    // The forward search always ends one turn short, so no pair can verify.
+    for (let i = 1; i < opened.length; i++) send(i, { trace: reading(i % 2 ? "R U F'" : "R U F' D") })
+    assert.equal(results.length, 1)
+    const [{ log, stats }] = results
+    assert.deepEqual(named(log.events), ['R', 'U', "F'"], 'after ' + first)
+    assert.equal(log.events.at(-2).type, 'gap')
+    assert.equal(replay(log).verified, false)
+    // Nothing was interrupted. All three stages ran to their final reports.
+    assert.equal(stats.decoder.interruption, null)
+    assert.deepEqual(
+      stats.decoder.runs.map((r) => r.status),
+      Array(2 * STAGES.length).fill('finished'),
+    )
+  }
+})
+
 test('a first reading stays only when it holds every confirmed turn in order, state and time', () => {
   const options = clip("R U F' D")
   const kept = (first, confirmed, at) => {
