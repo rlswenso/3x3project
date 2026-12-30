@@ -14,6 +14,10 @@ const stateAt = (truth, atMs) =>
       .join(' '),
   )
 
+// Math.round gives -0 just below zero, but JSON saves it as 0. Adding 0 makes it
+// plain, so that a saved score strictly equals a fresh one.
+const signedMs = (ms) => Math.round(ms) + 0
+
 export function score(log, { initialState, truth, covers, fps, seconds, transitionMs = 260 }) {
   // Preserve parentheses even for an empty cover or a cancelling inverse pair.
   const tokens = [
@@ -64,7 +68,7 @@ export function score(log, { initialState, truth, covers, fps, seconds, transiti
       (t) => t.move === move && atMs >= t.from - 2000 / fps && atMs <= t.to + 2000 / fps,
     )
     const nearest = candidates.sort((a, b) => Math.abs(a.to - atMs) - Math.abs(b.to - atMs))[0]
-    if (remaining.delete(nearest)) offsets.push(Math.round(atMs - nearest.to))
+    if (remaining.delete(nearest)) offsets.push(signedMs(atMs - nearest.to))
     else unmatched.push(event)
     if (covers.some((c) => atMs >= c.from && atMs <= c.to)) underCover++
   }
@@ -201,7 +205,7 @@ export function scoreSequence(log, clip, { decoded, lastMs, interruption, pendin
   const nearest = ({ move, atMs }) =>
     truth
       .filter((t) => t.move === move)
-      .map((t) => Math.round(atMs - t.to))
+      .map((t) => signedMs(atMs - t.to))
       .sort((a, b) => Math.abs(a) - Math.abs(b))[0] ?? null
   return {
     ...result,

@@ -13,10 +13,23 @@ import { isDeepStrictEqual } from 'node:util'
 import { cases, settings } from '../bench/cases.mjs'
 import { runCase, snapshot, summary } from '../bench/pilot.mjs'
 import { chromeCase } from '../bench/chrome-input.mjs'
-import { score, scoreEnding, scoreSequence } from '../bench/score.mjs'
+import * as scorer from '../bench/score.mjs'
 import { reference } from '../operator/scan.mjs'
 import { defaults } from '../src/offline/decoder/search.js'
 import { solveClip } from './fixtures/solve-clip.js'
+
+// Scores are saved as JSON and compared strictly with a fresh score later, so
+// every score in this file must survive the trip unchanged.
+const saved =
+  (scoreWith) =>
+  (...args) => {
+    const result = scoreWith(...args)
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(result)), result)
+    return result
+  }
+const score = saved(scorer.score)
+const scoreEnding = saved(scorer.scoreEnding)
+const scoreSequence = saved(scorer.scoreSequence)
 
 function scratch(t) {
   const dir = mkdtempSync(join(tmpdir(), 'cube-pilot-test-'))
@@ -445,6 +458,21 @@ test('a longer sequence separates an exact read, an honest gap and each explicit
   assert.equal(open.gapMs, log.elapsedMs - gap.atMs)
   events.splice(9, 0, { ...omitted, move: 'L' })
   assert.ok(scoreSequence(log, clip, run).failures.includes('wrong confirmation'))
+})
+
+test('an event just before its turn ends is saved with a plain zero', () => {
+  const { clip, events, run, log } = longer('ten-30')
+  const { truth } = clip
+  for (const [i, t] of truth.entries()) events[i].atMs = t.to - 0.25
+  const zeros = truth.map(() => 0)
+  // Strict equality tells -0 from 0, and JSON keeps only 0.
+  assert.deepStrictEqual(scorer.score(log, clip).offsets, zeros)
+  assert.deepStrictEqual(scorer.scoreSequence(log, clip, run).offsets, zeros)
+  // A repeated event has no turn left to match, but still names the nearest one.
+  events.splice(5, 0, { ...events[4] })
+  const [repeated] = scorer.scoreSequence(log, clip, run).unmatched
+  assert.equal(repeated.atMs, events[4].atMs)
+  assert.deepStrictEqual(repeated.nearestMs, 0)
 })
 
 test('a twin swap cannot restore an unmatched confirmation under a cover', () => {
