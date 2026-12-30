@@ -457,27 +457,23 @@ test('three agreed turns do not add up across a dropped pair', () => {
   assert.equal(shown(resumed(more).log), 'R gap at 1060 B L D finish')
 })
 
-test('a resume follows other agreed turns when the best path would lose one', () => {
-  const first = { face: 1, prime: 0, from: 80, to: 190 }
-  const [front, up, right] = later
-  const left = { face: 4, prime: 0, from: 960, to: 1070 }
-  const down = { face: 3, prime: 0, from: 1120, to: 1230 }
-  const initialState = ["D'", "L'", "F'", "R'"].reduce(turn, SOLVED)
-  const r = new Readings({ ...options, initialState, endMs: 1600 })
-  const deadEnd = ['R', 'F', 'U', "R'"].reduce(turn, initialState)
-  for (const [state, steps] of [
-    [deadEnd, [first, front, up, ...hiding(right)]],
-    [SOLVED, [first, front, left, down]],
-  ]) {
-    r.retryFrom(state)
-    for (const side of [false, true]) {
-      r.add(reading({ checks: [], steps }), side)
-      r.finish(reading({ checks: [], steps }), side)
-    }
-  }
-  // Both paths hold three turns, but only the dead end gets the final-state bonus.
-  r.retryFrom(deadEnd)
-  assert.equal(shown(readLog({ ...r.events(options), initialState })), 'R gap at 740 F L D gap finish')
+test('a path that loses its proof is not replaced by another one', () => {
+  // Both paths hold three turns, but only the one with R' ends as assumed. R'
+  // hides a pair, so nothing proves that resume. Going on with F L D instead
+  // could log a wrong turn that the better path ruled out.
+  const start = [
+    ['R', 80],
+    ['F', 740],
+  ]
+  const other = [...start, ['L', 960], ['D', 1120]]
+  const chosen = [...start, ['U', 900], ["R'**", 1060]]
+  const log = searched(
+    ['R', 'F', 'U', "R'"],
+    [{ end: ['R', 'F', 'L', 'D'], turns: [other, other] }, { turns: [chosen, chosen] }],
+    [],
+    [gap],
+  )
+  assert.equal(shown(log), 'R gap finish')
 })
 
 test('a rest still dates the next turn when the one before it is left out', () => {
@@ -492,23 +488,23 @@ test('a rest still dates the next turn when the one before it is left out', () =
   assert.equal(shown(seen.log), "R gap at 900 U R' finish")
 })
 
-// Pairs of searches of one clip without a cover, forward first. Each turn is a
-// name and its start. Two stars mark a turn that hides a pair.
-function uncovered(truth, searches, rests) {
+// Pairs of searches of one clip, forward first. Each turn is a name and its
+// start. Two stars mark a turn that hides a pair.
+function searched(truth, searches, rests = [], blind = []) {
   const states = [truth.map((m) => (m.endsWith("'") ? m[0] : m + "'")).reduceRight(turn, SOLVED)]
   for (const m of truth) states.push(turn(states.at(-1), m))
   const checks = rests.map(([i, from, to]) => ({ state: states[i], from, to, count: 5 }))
   const clip = { ...options, initialState: states[0], endMs: 1500 }
   const r = new Readings(clip)
-  for (const { end = SOLVED, turns } of searches) {
-    r.retryFrom(end === SOLVED ? end : turn(states[0], end))
+  for (const { end, turns } of searches) {
+    r.retryFrom(end ? end.reduce(turn, states[0]) : SOLVED)
     turns.forEach((side, i) => {
       const steps = side.flatMap(([name, from]) => {
         const one = { face: FACES.indexOf(name[0]), prime: +name.includes("'"), from, to: from + 100 }
         return name.endsWith('**') ? hiding(one) : [one]
       })
-      r.add(reading({ steps, checks, blind: [] }), !!i)
-      r.finish(reading({ steps, checks, blind: [] }), !!i)
+      r.add(reading({ steps, checks, blind }), !!i)
+      r.finish(reading({ steps, checks, blind }), !!i)
     })
   }
   r.retryFrom(SOLVED)
@@ -564,7 +560,7 @@ test('a path without a pair cannot replace the one whose turns were left out', (
       'gap finish',
     ],
   ]) {
-    const log = uncovered(truth, [{ turns: [forward, backward] }, { turns: [short, short] }], rests)
+    const log = searched(truth, [{ turns: [forward, backward] }, { turns: [short, short] }], rests)
     assert.equal(shown(log), expected, truth.join(' '))
     assert.equal(replay(log).verified, false, truth.join(' '))
   }
@@ -581,13 +577,114 @@ test('a wrong route cannot replace a true turn that was left out', () => {
     ["R'", 580],
     ['R', 720],
   ]
-  const log = uncovered(
+  const log = searched(
     ["F'", "U'", 'R', "R'", 'R'],
-    [{ end: 'R', turns: [wrong, wrong] }, { turns: [steps, steps.with(4, ['R**', 720])] }],
+    [{ end: ['R'], turns: [wrong, wrong] }, { turns: [steps, steps.with(4, ['R**', 720])] }],
     [[1, 205, 316]],
   )
   assert.equal(shown(log), "gap at 316 U' gap finish")
   assert.equal(replay(log).verified, false)
+})
+
+test('a resume without proof lets no wrong turn in, before or after the cover', () => {
+  // The first pair of searches agrees on a turn that never happened. It must
+  // stay out when the true turns after the cover cannot be shown either.
+  const wrongAfter = [
+    ['D', 50],
+    ['U', 800],
+    ["F'", 910],
+    ['L', 1020],
+  ]
+  // The cover cuts off the last part of L', so the rest of it reads as L2.
+  const cutOff = [
+    ["L'**", 110],
+    ["D'**", 700],
+    ['F', 840],
+    ['D', 980],
+  ]
+  const clean = [["L'", 100], ["D'", 700], ...cutOff.slice(2)]
+  for (const [truth, searches, blind, expected] of [
+    [
+      ['D', 'U', "F'", "R'"],
+      [
+        { end: ['D', 'U', "F'", 'L'], turns: [wrongAfter, wrongAfter] },
+        { turns: [0, 1].map(() => wrongAfter.with(3, ["R'**", 1020])) },
+      ],
+      { from: 300, to: 700 },
+      'D gap finish',
+    ],
+    [
+      ["L'", "D'", 'F', 'D'],
+      [{ turns: [cutOff, cutOff] }, { turns: [clean, clean] }],
+      { from: 205, to: 600 },
+      "L' gap finish",
+    ],
+  ])
+    assert.equal(shown(searched(truth, searches, [], [blind])), expected, truth.join(' '))
+})
+
+test('a rest dates the first logged turn when a pair was dropped before it', () => {
+  const pair = [
+    ['D', 100],
+    ["D'", 200],
+  ]
+  const later = [
+    ['F', 500],
+    ['U', 700],
+  ]
+  const log = searched(['D', "D'", 'F', 'U'], [{ turns: [[...pair, ...later], later] }], [[2, 400, 480]])
+  assert.equal(shown(log), 'gap at 480 F U finish')
+})
+
+test('a turn that is left out can still be the last one before a cover', () => {
+  // U hides a pair. Without it the path would have to skip R or the rest.
+  const steps = [
+    ['R', 50],
+    ['U**', 160],
+    ['F', 800],
+  ]
+  const log = searched(
+    ['R', 'U', 'F'],
+    [{ turns: [steps, steps] }],
+    [[2, 700, 780]],
+    [{ from: 280, to: 650 }],
+  )
+  assert.equal(shown(log), 'R gap at 780 F finish')
+})
+
+test('turns without proof leave a gap even where the turns beside them join', () => {
+  // F' U' is not confirmed, U hides a pair and only a rest proves L. That
+  // leaves out F too, and D then ends in the state in which L begins.
+  const first = [
+    ['R', 80],
+    ['D', 740],
+  ]
+  const second = [
+    ['U**', 1140],
+    ['F', 1250],
+    ['L', 1385],
+  ]
+  // One reading of the second pair reaches the same state by another way, so no
+  // reading holds both D and L.
+  const detour = [
+    ['R', 80],
+    ['U', 110],
+    ['D', 700],
+    ["U'", 760],
+    ["F'", 800],
+    ["U'", 900],
+  ]
+  const log = searched(
+    ['R', 'D', "F'", "U'", 'U', 'F', 'L'],
+    [{ end: ['R', 'D'], turns: [first, first] }, { turns: [[...detour, ...second], second] }],
+    [
+      [1, 655, 735],
+      [4, 1005, 1050],
+      [6, 1352, 1384],
+    ],
+    [gap],
+  )
+  assert.equal(shown(log), 'R gap at 735 D gap at 1384 L finish')
 })
 
 test('agreed turns resume nothing when the cube was never covered', () => {

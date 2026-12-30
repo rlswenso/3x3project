@@ -330,6 +330,7 @@ export class Readings {
       hidden(this.losses, from, to)
     )
       return 'visibility-loss'
+    if (last?.cut) return 'dropped-turns'
     if (last && !one && conflictingRest(this.checks, last.after, Math.max(last.to, last.reverseTo), to))
       return 'conflicting-rest'
     return 'joined'
@@ -388,46 +389,42 @@ export class Readings {
 
   /**
    * The longest consistent run of confirmed turns, in order. A turn that hides
-   * others is left out. It can only link its neighbors in a proven stretch.
+   * others still scores and links its neighbors here. Otherwise a path that
+   * misses the pair, or a wrong one, could win. What the log cannot show is
+   * taken out afterwards.
    */
   chain() {
     const list = this.confirmed
       .filter((one) => this.eligible(one))
       .sort((a, b) => a.from + a.to - b.from - b.to)
-    const left = new Set(list.filter((one) => this.dropsInside(one)))
     // Keep the best path for each number of joined turns still needed to
-    // prove a resume. Only a path with none left can end, cross another gap or
-    // go on where the log breaks because turns were dropped.
+    // prove a resume. Only a path with none left can end or cross another gap.
     const paths = []
     let best = null
     for (const [i, one] of list.entries()) {
       const after = Math.max(this.startMs, ...this.losses.filter((b) => b.to <= one.from).map((b) => b.to))
       const rest = recoveryTime(this.checks, one, after)
-      const recovery = rest ?? (left.has(one) ? null : this.agreedStart(one))
+      const recovery = rest ?? this.agreedStart(one)
       const needed = rest == null ? RESUME_TURNS - 1 : 0
       const ending = []
       paths.push(ending)
-      // A turn that will be left out still scores. Otherwise a path that misses
-      // the pair altogether could win and look complete.
-      const keep = (remaining, priorScore, back, recovery = null) => {
+      const keep = (remaining, priorScore, back) => {
         const score = priorScore + one.moves.length
         if (!ending[remaining] || score > ending[remaining].score)
-          ending[remaining] = { one, score, back, recovery }
+          ending[remaining] = { one, score, back, rest, recovery }
       }
-      if (this.joined(null, one)) keep(0, 0.5, null, rest)
-      else if (recovery != null) keep(needed, 0, null, recovery)
+      if (this.joined(null, one)) keep(0, 0.5, null)
+      else if (recovery != null) keep(needed, 0, null)
       for (let j = 0; j < i; j++) {
         const last = list[j]
         if (last.to > one.from + SLACK_MS) continue
         if (this.joined(last, one)) {
-          const proving = paths[j].length > 1 && !left.has(one) && !this.dropsBetween(last, one)
           for (const [remaining, path] of paths[j].entries())
-            if (path && (!remaining || proving))
-              keep(Math.max(0, remaining - 1), path.score + 0.5, path, rest)
+            if (path) keep(Math.max(0, remaining - 1), path.score + 0.5, path)
         } else {
           const path = paths[j][0]
           if (path && recovery != null && recovery > last.to)
-            keep(needed, path.score + (last.after === one.before ? 0.5 : 0), path, recovery)
+            keep(needed, path.score + (last.after === one.before ? 0.5 : 0), path)
         }
       }
       const path = ending[0]
@@ -435,9 +432,36 @@ export class Readings {
       const total = path.score + (one.after === this.finalState ? 0.5 : 0)
       if (!best || total > best.total) best = { total, path }
     }
+    const route = []
+    for (let path = best?.path; path; path = path.back) route.unshift(path)
+    return this.shown(route)
+  }
+
+  // Leave out turns that hide others. They and dropped pairs also do not count
+  // towards the turns that prove a resume. Without that proof, leave out all
+  // turns up to the next rest or the next turn that starts enough of them.
+  // This only takes turns away, so it cannot bring in a wrong one.
+  shown(route) {
+    const left = route.map(({ one }) => this.dropsInside(one))
+    const follows = (i) => {
+      const [last, next] = [route[i - 1].one, route[i]?.one]
+      return next && !left[i] && this.joined(last, next) && !this.dropsBetween(last, next)
+    }
     const chain = []
-    for (let path = best?.path; path; path = path.back)
-      if (!left.has(path.one)) chain.unshift({ ...path.one, recovery: path.recovery })
+    let proven = true
+    for (const [i, { one, rest, recovery }] of route.entries()) {
+      let at = rest
+      if (!this.joined(route[i - 1]?.one, one)) proven = false
+      if (!proven) {
+        let turns = left[i] ? 0 : 1
+        while (turns && turns < RESUME_TURNS && follows(i + turns)) turns++
+        if (turns === RESUME_TURNS) at = recovery
+        proven = at != null
+      }
+      if (proven && !left[i]) chain.push({ ...one, recovery: at })
+      // The turns on both sides may still join, so mark the gap.
+      else if (!proven && chain.length) chain.at(-1).cut = true
+    }
     return chain
   }
 
