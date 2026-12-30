@@ -61,7 +61,9 @@ export function merge(base, readings, searches, stopped = false, bridged = 0) {
   decoder.endEvidence = endEvidence(readings)
   const { deskView, suggestions: earlier, ...stats } = base.stats
   // The first reader can hold a few turns that the searches could not confirm.
-  // Use it only if it also holds every turn that they did confirm.
+  // Use it only if it also holds every turn that they did confirm. That
+  // includes turns the log leaves out because they prove no resume. Leaving
+  // turns out must not make it easier to keep a first reading without them.
   // Never replace a measured loss with a longer but unsupported first
   // reading. Its open gap must already contain the entire loss.
   const firstGap = base.log.events.find((e) => e.type === 'gap')
@@ -74,7 +76,8 @@ export function merge(base, readings, searches, stopped = false, bridged = 0) {
         firstGap.atMs <= Math.round(b.from - options.startMs) &&
         !base.log.events.some((e) => e.type === 'recovery' && e.atMs >= firstGap.atMs)),
   )
-  const agrees = holds(base.log, turnsIn({ initialState: options.initialState, events }))
+  const agreed = readings.agreedEvents(options)
+  const agrees = holds(base.log, turnsIn({ initialState: options.initialState, events: agreed }))
   if (coversLoss && agrees && count(base.log.events, 'move') && !verified) {
     // On identical timed prefixes keep the first reader's original gap and
     // append only the independently supported terminal checkpoint.

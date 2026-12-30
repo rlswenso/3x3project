@@ -394,6 +394,10 @@ export class Readings {
    * taken out afterwards.
    */
   chain() {
+    return this.shown(this.route())
+  }
+
+  route() {
     const list = this.confirmed
       .filter((one) => this.eligible(one))
       .sort((a, b) => a.from + a.to - b.from - b.to)
@@ -434,7 +438,7 @@ export class Readings {
     }
     const route = []
     for (let path = best?.path; path; path = path.back) route.unshift(path)
-    return this.shown(route)
+    return route
   }
 
   // Leave out turns that hide others. They and dropped pairs also do not count
@@ -543,8 +547,14 @@ export class Readings {
     return result
   }
 
-  replay({ initialSource = 'scan', source }) {
-    const chain = this.chain()
+  /** The events with the turns that prove no resume still in them. */
+  agreedEvents(options) {
+    const turns = this.route().map(({ one }) => one)
+    const chain = turns.filter((one) => !this.dropsInside(one))
+    return this.replay(options, chain).events
+  }
+
+  replay({ initialSource = 'scan', source }, chain = this.chain()) {
     const elapsedMs = Math.round(this.endMs - this.startMs)
     const events = []
     const suggestions = []

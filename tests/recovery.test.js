@@ -513,6 +513,55 @@ function searched(truth, searches, rests = [], blind = []) {
   return log
 }
 
+test('a resume needs its own proof at the first turn and on each side of a cover', () => {
+  // The log starts under a cover, and its first turn hides a pair.
+  const start = [
+    ['F**', 740],
+    ['U', 900],
+    ["R'", 1060],
+  ]
+  const late = searched(['F', 'U', "R'"], [{ turns: [start, start] }], [], [{ from: 0, to: 650 }])
+  assert.equal(shown(late), 'gap finish')
+  // Two turns before a second cover and one after it are not three in a row.
+  // The rest seen after that cover proves only the turns that follow it.
+  const both = [
+    ['R', 80],
+    ['F**', 740],
+    ['U', 850],
+    ["R'", 960],
+    ['D', 1250],
+    ['B', 1360],
+  ]
+  const blind = [gap, { from: 1150, to: 1160 }]
+  const twice = searched(
+    ['R', 'F', 'U', "R'", 'D', 'B'],
+    [{ turns: [both, both] }],
+    [[4, 1170, 1240]],
+    blind,
+  )
+  assert.equal(shown(twice), 'R gap at 1240 D B finish')
+})
+
+test('three turns that follow a left-out turn must also start at an agreed time', () => {
+  const [front, , right] = later
+  const up = { face: 0, prime: 0, from: 1000, to: 1110 }
+  const first = { face: 1, prime: 0, from: 80, to: 190 }
+  const end = [
+    { ...right, from: 1160, to: 1270 },
+    { face: 3, prime: 0, from: 1320, to: 1430 },
+  ]
+  const initialState = ["D'", 'R', "U'", "F'", "R'"].reduce(turn, SOLVED)
+  for (const [from, expected] of [
+    [900, 'R gap finish'],
+    [960, "R gap at 960 U R' D finish"],
+  ]) {
+    const r = new Readings({ ...options, initialState, endMs: 1600 })
+    r.add(reading({ checks: [], steps: [first, ...hiding(front), up, ...end] }), false)
+    r.add(reading({ checks: [], steps: [first, ...hiding(front), { ...up, from }, ...end] }), true)
+    assert.equal(shown(readLog({ ...r.events(options), initialState })), expected)
+  }
+})
+
 test('a path without a pair cannot replace the one whose turns were left out', () => {
   // The first two searches read every turn, but some of them hide a pair. The
   // next two miss the pair, so they join up without it. That is not a full log.
@@ -880,6 +929,47 @@ test('a first reader with more moves cannot override a known cover', () => {
   const result = merge({ options, log: readLog(log), stats: {} }, r, 2)
   assert.deepEqual(moves(result.log), ['R'])
   assert.equal(result.stats.moves, 1)
+})
+
+test('turns left out after a cover do not bring back a first reading that lacks them', () => {
+  const blind = [{ from: 400, to: 700 }]
+  const steps = (names) =>
+    names.flatMap(([name, from]) => {
+      const one = { face: FACES.indexOf(name[0]), prime: +name.includes("'"), from, to: from + 80 }
+      return name.endsWith('**') ? hiding(one) : [one]
+    })
+  const clip = {
+    ...options,
+    initialState: ['R', 'F', "U'", 'F', "D'"].reduce(turn, SOLVED),
+    endMs: 1500,
+  }
+  // The first reader took F' for L before it lost the cube.
+  const first = readLog({
+    initialState: clip.initialState,
+    elapsedMs: 1500,
+    events: [
+      { type: 'pose', atMs: 0, source: 'scan', pose, rotation: null },
+      { type: 'move', atMs: 130, move: 'D', source: 'offline' },
+      { type: 'move', atMs: 320, move: 'L', source: 'offline' },
+      { type: 'gap', atMs: 320, reason: 'lost', lastConfirmedIndex: 2 },
+      { type: 'finish', atMs: 1500, source: 'automatic', verified: false },
+    ],
+  })
+  const front = [['D', 50]]
+  // The second F' hides a pair, so the turns after the cover prove no resume.
+  const after = [
+    ['U', 800],
+    ["F'**", 900],
+    ["R'", 1000],
+  ]
+  for (const back of [front, []]) {
+    const r = new Readings(clip)
+    r.add(reading({ steps: steps([...front, ["F'", 150], ...after]), checks: [], blind }), false)
+    r.add(reading({ steps: steps([...back, ...after]), checks: [], blind }), true)
+    const { log, stats } = merge({ options: clip, log: first, stats: {} }, r, 2)
+    assert.equal(shown(log), 'gap finish')
+    assert.equal(stats.moves, 0)
+  }
 })
 
 test('a late contradictory checkpoint from either direction vetoes a previously joined finish', () => {
