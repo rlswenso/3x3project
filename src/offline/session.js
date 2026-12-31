@@ -56,6 +56,13 @@ export class Solve {
   get recording() {
     return !!this.capture
   }
+  // With a recording, a diagnostics file must be able to reopen it. That takes
+  // its details and an interval that was timed or marked, not the defaults
+  // of the trim form. Before a recording exists it is a preview snapshot.
+  get savable() {
+    if (this.phase === 'stopping') return false
+    return !this.blob || (!!this.media && this.elapsed != null)
+  }
   update(phase, hint = '') {
     if (this.closed) return
     this.phase = phase
@@ -261,15 +268,11 @@ export class Solve {
   // replace what the analysis measured.
   async readDetails() {
     const { blob } = this
-    this.checking = true
-    try {
-      const info = await inspect(blob)
-      if (this.blob === blob) this.media ??= info
-    } catch {
-      // The analysis reports an unreadable recording.
-    }
-    this.checking = false
-    if (!this.closed) this.notify()
+    // The analysis reports an unreadable recording.
+    const info = await inspect(blob).catch(() => null)
+    if (!info || this.media || this.blob !== blob) return
+    this.media = info
+    this.notify()
   }
   failure(error) {
     if (this.closed) return
@@ -337,7 +340,12 @@ export class Solve {
   analyze(checkpoints = []) {
     if (!this.blob || this.worker || this.closed) return
     this.edited = false
-    this.stats = this.refinement = null
+    this.stats = this.refinement = this.wallMs = null
+    if (this.media) {
+      // Keep what identifies the recording, not the last run's measurements.
+      const { durationMs, firstPtsMs, width, height, rotation, codec } = this.media
+      this.media = { durationMs, firstPtsMs, width, height, rotation, codec }
+    }
     this.log = null
     this.checkpoints = checkpoints
     this.update('analysis', 'Analyzing locally…')

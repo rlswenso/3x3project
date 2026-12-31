@@ -98,9 +98,7 @@ function timingMetrics(s) {
 
 function metrics(s) {
   timingMetrics(s)
-  $('saveDiagnostics').hidden = !(s.handStats || s.media)
-  // Without the recording details the file could not be reopened.
-  $('saveDiagnostics').disabled = s.phase === 'stopping' || !!s.checking
+  $('saveDiagnostics').hidden = !(s.handStats || s.media) || !s.savable
   const m = s.media
   $('mediaMetrics').hidden = !m
   if (!m) return

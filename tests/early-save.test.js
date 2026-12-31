@@ -31,7 +31,7 @@ async function recording(frames = 60) {
 
 // Everything in finish() is real except the recorder, the worker and the
 // browser's answer that it can decode the codec.
-async function attempt(t, { decodable = true } = {}) {
+async function attempt(t, { decodable = true, lift = true } = {}) {
   const workers = []
   const fakes = {
     Worker: class {
@@ -55,23 +55,29 @@ async function attempt(t, { decodable = true } = {}) {
     t.after(() => (original ? Object.defineProperty(globalThis, name, original) : delete globalThis[name]))
   }
   const blob = await recording()
-  const s = new Solve({ state, pose: FACES, source: 'scan' }, () => s.drawn?.())
+  // Whether each redraw offers the diagnostics file.
+  const offered = []
+  const s = new Solve({ state, pose: FACES, source: 'scan' }, () => offered.push(s.savable))
   t.after(() => s.close())
   s.trackSettings = { width: 640, height: 360, frameRate: 30, resizeMode: 'none' }
   s.capture = { stop: async () => blob, discard() {} }
   Object.assign(s, { phase: 'running', start: 1000, startMs: 400, method: 'automatic' })
-  await s.finish(2500, 'automatic')
-  return { s, blob, workers }
+  if (lift) await s.finish(2500, 'automatic')
+  else Object.assign(s, { phase: 'ready', start: null, startMs: undefined, method: undefined, epoch: 600 })
+  return { s, blob, workers, offered }
 }
 const settled = async (s) => {
-  for (let i = 0; s.checking !== false && i < 200; i++) await new Promise((done) => setTimeout(done, 5))
+  for (let i = 0; !s.media && i < 20; i++) await new Promise((done) => setTimeout(done, 5))
 }
 const saved = (s) => JSON.parse(JSON.stringify(diagnostics(s)))
 
 test('a pair saved during analysis reopens as the same attempt as the pair saved afterwards', async (t) => {
-  const { s, blob, workers } = await attempt(t)
+  const { s, blob, workers, offered } = await attempt(t)
+  assert.equal(offered.at(-1), false)
   await settled(s)
   assert.equal(s.phase, 'analysis')
+  // The page has to redraw by itself: no progress message has come yet.
+  assert.equal(offered.at(-1), true)
   const early = saved(s)
   const info = await inspect(blob)
   const reopened = readAttempt(early, info)
@@ -107,6 +113,38 @@ test('a pair saved during analysis reopens as the same attempt as the pair saved
   assert.equal(late.recording.frames, 60)
   assert.equal(late.events.length, 3)
   assert.deepEqual(readAttempt(late, info), reopened)
+
+  // "Analyze again" starts without the figures of the run before.
+  s.analyze()
+  const repeated = saved(s)
+  assert.deepEqual(repeated.recording, early.recording)
+  assert.equal(repeated.analysis, null)
+  assert.equal(repeated.processingMs, null)
+  assert.deepEqual(readAttempt(repeated, info), reopened)
+})
+
+test('no diagnostics file is offered while it could not be reopened or nobody marked the time', async (t) => {
+  const missed = await attempt(t, { lift: false })
+  const { s, offered } = missed
+  // Without a recording the file is a snapshot of the preview.
+  assert.equal(s.savable, true)
+  const loading = s.markLater()
+  assert.equal(s.savable, false)
+  await loading
+  assert.equal(s.phase, 'trim')
+  assert.ok(s.media && !s.imported)
+  assert.deepEqual([s.startMs, s.endMs], [0, 2000])
+  assert.ok(offered.every((shown) => !shown))
+  s.trim(300, 1700)
+  assert.equal(s.savable, true)
+  const marked = readAttempt(saved(s), await inspect(missed.blob))
+  assert.deepEqual([marked.startMs, marked.endMs], [300, 1700])
+
+  const unreadable = await attempt(t, { decodable: false })
+  await settled(unreadable.s)
+  unreadable.s.cancelAnalysis()
+  assert.equal(unreadable.s.phase, 'review')
+  assert.ok(unreadable.offered.every((shown) => !shown))
 })
 
 test('a stopped or failed analysis still leaves a pair that reopens', async (t) => {
@@ -134,13 +172,12 @@ test('reading the recording details never replaces measured ones or outlives the
   assert.equal(first.s.media, measured)
 
   const second = await attempt(t)
-  let drawn = 0
-  second.s.drawn = () => drawn++
+  const drawn = second.offered.length
   second.s.close()
   assert.ok(second.workers[0].stopped)
   await settled(second.s)
   assert.equal(second.s.media, undefined)
-  assert.equal(drawn, 0)
+  assert.equal(second.offered.length, drawn)
 
   // An unreadable recording is for the analysis to report.
   const third = await attempt(t, { decodable: false })
