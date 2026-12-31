@@ -45,7 +45,16 @@ const clips = Array.from({ length: 24 }, (_, i) => {
     stage: i % 3,
   }
 })
-const chosen = { all: clips.map((_, i) => i), quick: [0, 2, 7, 22], calls: [4] }[mode]
+// Cubes that cross the border of the picture, and a clip whose pictures are cut
+// to fewer rows for a while. They are numbered 24 to 27.
+const odd = { samples: 1, speed: 1.25, width: 480, height: 270, fps: 30 }
+clips.push(
+  { ...odd, height: 160, fps: 60, scale: 30, seed: 7102, moves: "L' ( B ) U R2", stage: 0 },
+  { ...odd, width: 200, scale: 29, wobble: 3, shake: 3, seed: 7104, moves: "R2 U' M' F", stage: 2 },
+  { ...odd, seed: 7107, moves: "R U' F D2 L", stage: 0, cut: { from: 900, to: 1300, rows: 140 } },
+  { ...odd, height: 150, scale: 27, seed: 7101, moves: "R U' F D2", stage: 1 },
+)
+const chosen = { all: clips.map((_, i) => i), quick: [0, 2, 7, 22, 26], calls: [4] }[mode]
 
 // Every number counts by its bits, so -0 differs from 0. All NaN are one value.
 function fingerprint(value, hash = createHash('sha256')) {
@@ -195,8 +204,10 @@ async function run(name, kind, search, frames, options, settings) {
 }
 
 for (const id of chosen) {
-  const { stage, ...spec } = clips[id]
+  const { stage, cut, ...spec } = clips[id]
   const { frames, finalState, options } = draw(spec)
+  for (const f of cut ? frames.filter((f) => f.pts > cut.from && f.pts < cut.to) : [])
+    Object.assign(f, { displayHeight: cut.rows, data: f.data.subarray(0, 4 * spec.width * cut.rows) })
   for (const backward of [false, true]) {
     const name = `${id} ${spec.width}x${spec.height}-${spec.fps}${spec.moves.includes('(') ? ' covered' : ''} ${backward ? 'backward' : 'forward'}`
     const settings = { ...STAGES[stage], backward }

@@ -449,6 +449,8 @@ export function fitScore(p, view, state, slot, memo = null) {
   const inside = s > 0 && nearest > 0 && across < (cx - 2) * nearest && along < (cy - 2) * nearest
   if (!inside) return borderScore(p, view, state, slot, memo)
   const { cells, table, grooves, seams } = view
+  // A picture can be smaller than the camera's when the size changes in a clip.
+  if (cells.length < w * h) return borderScore(p, view, state, slot, memo)
   const scale = s / f
   const ex = ((z0 * f - ox * r0 - oy * d0) / s) * scale
   const ey = ((z1 * f - ox * r1 - oy * d1) / s) * scale
@@ -497,8 +499,8 @@ export function fitScore(p, view, state, slot, memo = null) {
   return total
 }
 
-/** The same for a camera that may show some points beyond the border. */
-export function borderScore(p, view, state, slot, memo = null) {
+// The same for a camera that may show some points beyond the border.
+function borderScore(p, view, state, slot, memo = null) {
   const { ids, still, facing, points } = scenes[slot]
   const { cells, table, grooves, seams } = view
   const { w, h, f, s } = p
