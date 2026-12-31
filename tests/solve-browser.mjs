@@ -550,7 +550,15 @@ try {
     'Passed automatic timing, callback skip, review, cancel, correction, JSON round trip, manual timing, four turns, file input, missed-lift recovery, gap suggestions and video download.',
   )
 } catch (error) {
-  console.error(await page.locator('main').innerText(), errors)
+  // The page can be gone, and asking it for its text must not hide the first error.
+  const text = await page
+    .locator('main')
+    .innerText()
+    .catch(() => 'The page is gone, no text to show.')
+  console.error(text, errors)
+  // On macOS this Chrome answers to the same Dock icon as the user's own. A click
+  // there brings it forward without a window, and Quit in the Dock ends it.
+  if (page.isClosed()) console.error('Chrome closed during the test. Was it quit from the Dock?')
   throw error
 } finally {
   console.log('Start manually presses ignored by the page: ' + ignored)
