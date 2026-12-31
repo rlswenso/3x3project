@@ -18,7 +18,12 @@ const stateAt = (truth, atMs) =>
 // plain, so that a saved score strictly equals a fresh one.
 const signedMs = (ms) => Math.round(ms) + 0
 
-export function score(log, { initialState, truth, covers, fps, seconds, transitionMs = 260 }) {
+// `omitted` receives the turns missing without a gap. The result only counts them.
+export function score(
+  log,
+  { initialState, truth, covers, fps, seconds, transitionMs = 260 },
+  omitted = [],
+) {
   // Preserve parentheses even for an empty cover or a cancelling inverse pair.
   const tokens = [
     ...truth.map((t) => [t.from, t.move]),
@@ -72,7 +77,8 @@ export function score(log, { initialState, truth, covers, fps, seconds, transiti
     else unmatched.push(event)
     if (covers.some((c) => atMs >= c.from && atMs <= c.to)) underCover++
   }
-  const silent = [...remaining].filter((t) => !contains(t)).length
+  omitted.push(...[...remaining].filter((t) => !contains(t)))
+  const silent = omitted.length
   const recoveryErrors = spans.filter((s) => s.stateRight === false).length
   const safe =
     ordered.honest &&
@@ -163,23 +169,27 @@ export function scoreSequence(log, clip, { decoded, lastMs, interruption, pendin
   const wrongWithout = (rejected) => {
     let i = 0
     const events = log.events.filter((e) => e.type !== 'move' || !rejected.has(result.confirmed[i++]))
-    const rest = score({ ...log, events }, clip)
+    // Leave missing turns out of the key. The alignment can otherwise call a
+    // right event wrong because that costs less than several omissions.
+    const omitted = []
+    score({ ...log, events }, clip, omitted)
+    const truth = clip.truth.filter((t) => !omitted.includes(t))
+    const rest = score({ ...log, events }, { ...clip, truth })
     return rejected.size + rest.unmatched.length + rest.ordered.wrong + rest.ordered.guessed
   }
   let rejected = new Set([...unmatched, ...hidden])
-  let wrong = wrongWithout(rejected)
+  let wrongConfirmations = wrongWithout(rejected)
   for (const event of unmatched) {
     if (hidden.has(event)) continue
     for (const twin of result.confirmed) {
-      if (wrong === rejected.size) break
+      if (wrongConfirmations === rejected.size) break
       if (twin.move !== event.move || rejected.has(twin) || !rejected.has(event)) continue
       const swapped = new Set(rejected).add(twin)
       swapped.delete(event)
       const count = wrongWithout(swapped)
-      if (count < wrong) [rejected, wrong] = [swapped, count]
+      if (count < wrongConfirmations) [rejected, wrongConfirmations] = [swapped, count]
     }
   }
-  const wrongConfirmations = Math.max(ordered.wrong + ordered.guessed, wrong)
   const silentOmissions = Math.max(ordered.silent, silent)
   fail(!(Math.abs(lastMs - (times.at(-1) - times[0])) <= 1), 'missing final frame')
   fail(decoded !== times.length, 'missing frames')

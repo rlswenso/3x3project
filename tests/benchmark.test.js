@@ -507,6 +507,32 @@ test('a twin swap cannot restore an unmatched confirmation under a cover', () =>
   assert.equal(result.wrongConfirmations, 2)
 })
 
+test('a turn left out before a gap is a silent omission and not a wrong confirmation too', () => {
+  const { clip, events, run, log } = longer('long-cover-30')
+  const seen = clip.truth.filter((t) => t.to < clip.covers[0].from).length
+  const gap = { type: 'gap', atMs: events[seen - 1].atMs, reason: 'Lost' }
+  const finish = { ...events.at(-1), verified: false }
+  for (let count = 1; count <= 4; count++)
+    for (let first = 0; first + count < seen; first++) {
+      const kept = events.slice(0, seen)
+      kept.splice(first, count)
+      log.events = [...kept, gap, finish]
+      const result = scoreSequence(log, clip, run)
+      const { unmatched, silentOmissions, wrongConfirmations, failures } = result
+      const found = { unmatched, silentOmissions, wrongConfirmations, failures }
+      const wanted = { unmatched: [], silentOmissions: count, wrongConfirmations: 0 }
+      assert.deepEqual(found, { ...wanted, failures: ['silent omission'] }, `${count} from ${first}`)
+    }
+  // A turn that was logged in the wrong place is still a wrong confirmation.
+  const kept = events.slice(0, seen)
+  kept.splice(0, 3)
+  kept.splice(1, 0, { type: 'move', move: 'B2', atMs: kept[0].atMs })
+  log.events = [...kept, gap, finish]
+  const mixed = scoreSequence(log, clip, run)
+  assert.equal(mixed.silentOmissions, 3)
+  assert.equal(mixed.wrongConfirmations, 1)
+})
+
 test('covers in a long solve need their own gaps, and losing the rest of it is unresolved', () => {
   const { clip, events, run, log } = longer('long-cover-30')
   const { truth, covers } = clip
@@ -563,17 +589,16 @@ test('covers in a long solve need their own gaps, and losing the rest of it is u
   assert.equal(mixed.wrongConfirmations, 3)
 })
 
-test('the driver uses the cutoff fixed when the timeout is armed', async (t) => {
-  const start = 10000
+test('a system clock step cannot change which results beat the time limit', async (t) => {
   const limit = 2500
-  const cutoff = start + limit
   const { log, run } = longer('ten-30')
   log.events.unshift({ type: 'pose', pose: 'URFDLB', atMs: 0 })
-  const cases = [
-    ['rejects a result finished after the cutoff but before a late callback', cutoff + 100, cutoff + 50],
-    ['accepts an on-time result when the clock goes backward', cutoff - 100, cutoff],
-  ]
-  for (const [name, callbackTime, finishedAt] of cases) {
+  for (const [name, finishMs, stepMs] of [
+    ['accepts an early result when the clock jumps forward', 2400, 500],
+    ['rejects a late result when the clock jumps back', 2600, -500],
+    ['accepts a result right at the limit', 2500, 0],
+    ['rejects a result just after the limit', 2501, 0],
+  ]) {
     await t.test(name, async (t) => {
       const previousExitCode = process.exitCode
       const argv = process.argv
@@ -581,17 +606,20 @@ test('the driver uses the cutoff fixed when the timeout is armed', async (t) => 
       const override = process.env.BENCH_LIMIT_MS
       process.env.BENCH_LIMIT_MS = String(limit)
       const output = t.mock.method(console, 'log', () => {})
-      let now = start
-      t.mock.method(Date, 'now', () => now)
+      let wall = 10000
+      t.mock.method(Date, 'now', () => wall)
+      // The page and the driver count from different origins, as in Chrome.
+      const [driver, browser] = [70, 9000]
+      let origin = driver
+      let elapsed = 0
+      t.mock.method(performance, 'now', () => origin + elapsed)
       const setTimer = setTimeout
+      let expire
       t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
         if (delay !== limit) return setTimer(callback, delay, ...args)
-        return setTimer(() => {
-          now = callbackTime
-          callback(...args)
-        }, 0)
+        expire = callback
       })
-      // Exercise the driver's /wait release and final scoring without a socket or browser.
+      // The real page and driver exchange requests without a socket or browser.
       const host = '127.0.0.1:12345'
       const server = new EventEmitter()
       server.listen = () => queueMicrotask(() => server.emit('listening'))
@@ -602,38 +630,49 @@ test('the driver uses the cutoff fixed when the timeout is armed', async (t) => 
         request = handler
         return server
       })
+      const get = (url, end) => {
+        origin = driver
+        request({ method: 'GET', headers: { host }, url }, { writeHead: () => ({ end }), end })
+        origin = browser
+      }
+      t.mock.method(globalThis, 'fetch', async (url) => {
+        // The limit falls after the page has its result, but before /ready.
+        if (url === '/ready') expire()
+        let body
+        get(url, (data) => (body = data))
+        elapsed = finishMs
+        return { ok: true, json: async () => JSON.parse(body) }
+      })
+      globalThis.document = {}
       t.mock.method(childProcess, 'spawn', () => {
         const child = new EventEmitter()
         child.stdout = new PassThrough()
         child.stderr = new PassThrough()
         child.kill = () => child.emit('close', null)
-        request(
-          { method: 'GET', headers: { host }, url: '/wait' },
-          {
-            writeHead: (status) => {
-              assert.equal(status, 408)
-              return {
-                end() {
-                  const title = encodeURIComponent(JSON.stringify({ ...run, log, finishedAt }))
-                  child.stdout.write(`<title>${title}</title>`)
-                  child.emit('close', 0)
-                },
-              }
-            },
-          },
-        )
+        get('/wait', () => {
+          // Node cannot load the app by its URL. Swap that error for a perfect log.
+          const { error, ...stamp } = JSON.parse(decodeURIComponent(document.title))
+          assert.match(error, /analysis\.js/)
+          const title = encodeURIComponent(JSON.stringify({ ...run, log, ...stamp }))
+          child.stdout.write(`<title>${title}</title>`)
+          child.emit('close', 0)
+        })
+        wall += finishMs + stepMs
+        import(`../bench/chrome-page.js?finish=${finishMs}`)
         return child
       })
       syncBuiltinESMExports()
       try {
-        await import(`../bench/chrome.mjs?callbackTime=${callbackTime}`)
-        const expectedFailures = finishedAt > cutoff ? ['timeout'] : []
+        await import(`../bench/chrome.mjs?finish=${finishMs}`)
+        const expectedFailures = finishMs > limit ? ['timeout'] : []
         const shown = JSON.parse(output.mock.calls[0].arguments[0])
         assert.deepEqual(shown.score.failures, expectedFailures)
+        assert.equal(shown.expired, true)
         assert.equal(process.exitCode, expectedFailures.length)
       } finally {
         t.mock.restoreAll()
         syncBuiltinESMExports()
+        delete globalThis.document
         process.argv = argv
         process.exitCode = previousExitCode
         if (override === undefined) delete process.env.BENCH_LIMIT_MS

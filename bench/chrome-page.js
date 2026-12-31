@@ -126,11 +126,18 @@ async function run() {
   }
 }
 
+// Time since the driver started its limit, on this page's own monotonic clock.
+// Counting from before the request can only make a result look later, by at
+// most that one exchange.
+let finishedMs
 try {
+  const asked = performance.now()
+  const { elapsedMs } = await (await fetch('/clock')).json()
+  finishedMs = () => elapsedMs + performance.now() - asked
   const result = await run()
-  report({ ...result, finishedAt: Date.now() })
+  report({ ...result, finishedMs: finishedMs() })
 } catch (error) {
-  report({ error: error.stack ?? error.message, finishedAt: Date.now() })
+  report({ error: error.stack ?? error.message, finishedMs: finishedMs?.() })
 } finally {
   await fetch('/ready')
 }

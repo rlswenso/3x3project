@@ -27,9 +27,11 @@ if (mode !== 'stall') {
   }
   const shown = mode === 'partial' ? { pending: true, directions: [] } : finished
   const wait = fetch(url + 'wait')
+  const asked = performance.now()
+  const { elapsedMs: before } = await (await fetch(url + 'clock')).json()
   if (mode === 'overtime') await wait
   await new Promise((resolve) => setTimeout(resolve, 100))
-  finished.finishedAt = Date.now()
+  finished.finishedMs = before + performance.now() - asked
   if (mode === 'late') await fetch(url + 'ready')
   await wait
   process.stdout.write(`<title>${encodeURIComponent(JSON.stringify(shown))}</title>`, () => {

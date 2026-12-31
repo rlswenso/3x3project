@@ -84,10 +84,10 @@ The score checks the turns, their times and the cube state. It does not check re
 | `failed`     |    1 | `score.failures` names each reason, such as `timeout`, `missing final frame`, `wrong confirmation` or `silent omission`                                                                                                             |
 
 - `renderMs` is generation in Node. `inputMs` is generation, transfer and encoding together. `encodeMs` is the part of `inputMs` not spent waiting for a picture. Chrome encodes while the page waits, so this is a lower bound on encoding work. `analysisMs` starts after the file is complete.
-- `wrongConfirmations` counts logged turns that are out of order, hidden or away from any such turn, each once. `unmatched` lists the latter, with the distance to the nearest turn of that name. A small distance suggests a late event, a large one an invented turn. `silentOmissions` counts turns missing without a gap.
+- `wrongConfirmations` counts logged turns that are out of order, hidden or away from any such turn, each once. `unmatched` lists the latter, with the distance to the nearest turn of that name. A small distance suggests a late event, a large one an invented turn. `silentOmissions` counts turns missing without a gap. A turn that is only missing is counted there and not as a wrong confirmation too.
 - `timing` gives the distance from each accepted event to the end of its turn. `gapMs` is the total length of all gaps, including the covers.
 - `directions` has frames, coverage and time for each search in each direction. After a timeout it holds the last progress seen.
-- `expired` is true when the time limit fell before the page reported that it was done. The result still counts if the page had finished it by then. Otherwise the case fails as a `timeout`, even if a result was printed.
+- `expired` is true when the time limit fell before the page reported that it was done. The result still counts if the page had finished it by then. Otherwise the case fails as a `timeout`, even if a result was printed. Both sides measure elapsed time from the start of the limit, so a change of the system clock does not matter.
 - `chromeExit` is not 0 when Chrome hung while closing, and null when the driver had to stop it. A page printed before that still counts. Without one the case fails as `no result`.
 
 One run each on 28 December 2026, headless Chrome 159 on a Mac that was also busy with other work. Generated clips only. Times are in seconds and are not a speed comparison.

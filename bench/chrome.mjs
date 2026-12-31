@@ -57,6 +57,8 @@ const server = createServer(async ({ method, headers, url }, res) => {
   try {
     if (method !== 'GET' || headers.host !== host) return res.writeHead(403).end()
     if (url === '/') return reply('text/html', page)
+    if (url === '/clock')
+      return reply('application/json', JSON.stringify({ elapsedMs: performance.now() - startedAt }))
     if (url === '/input') return reply('application/json', JSON.stringify(input))
     // Keep page load pending until the asynchronous workers have finished.
     if (url === '/wait' && finished) return res.writeHead(204).end()
@@ -98,7 +100,8 @@ const stop = () => {
   child?.stdout.destroy()
   child?.stderr.destroy()
 }
-const cutoff = Date.now() + timeoutMs
+// Monotonic, so a change of the system clock cannot move the limit.
+const startedAt = performance.now()
 let expired = false
 const deadline = setTimeout(() => {
   // A page that is about to be printed gets a moment. It holds the finished
@@ -133,11 +136,11 @@ try {
   const [code] = await once(child, 'close')
   const title = html.match(/<title>([^<]+)<\/title>/)?.[1]
   const shown = title && title !== 'pending' ? JSON.parse(decodeURIComponent(title)) : { pending: true }
-  const { log, error, pending, finishedAt, ...metrics } = shown
+  const { log, error, pending, finishedMs, ...metrics } = shown
   // The page sets its final title just before it calls /ready. If the limit
   // falls between the two, the result is complete and counts. A page still
   // working at the limit can also print a result, but later. That is a timeout.
-  const timedOut = finishedAt == null ? expired : finishedAt > cutoff
+  const timedOut = finishedMs == null ? expired : finishedMs > timeoutMs
   // Chrome sometimes hangs while closing, after it has printed the page. A
   // longer case keeps that measurement and reports the exit code beside it,
   // or null if the driver had to stop Chrome.
