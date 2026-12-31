@@ -19,6 +19,8 @@ const SOURCES = ['forward', 'backward', 'forward span', 'backward span']
 // The most turns, and canceled turns per direction, that the join summary lists.
 const MAX_LISTED = 40
 const MAX_CANCELED = 10
+// The most runs that both directions read and the log leaves out, listed one by one.
+const MAX_DROPPED = 10
 
 // Name the search on each step. One that a span search read keeps that name.
 const readBy = (trace, source) => ({
@@ -100,6 +102,7 @@ export const together = (a, b) => Math.max(a.from, b.from) <= Math.min(a.to, b.t
 const alike = (a, b) => a.before === b.before && a.after === b.after && together(a, b)
 const overlaps = (b, from, to) => b.from < to && b.to > from
 const hidden = (blind, from, to) => blind.some((b) => overlaps(b, from, to))
+const turnCount = (list) => list.reduce((n, t) => n + t.moves.length, 0)
 const poseAt = (poses, ms) => (poses.findLast((p) => p.atMs <= ms) ?? poses[0]).pose
 
 // The same turn at the same times, read again by the same direction.
@@ -491,6 +494,51 @@ export class Readings {
       if (!one) final = boundary
     }
     return { firstRejected, lastRejected, final }
+  }
+
+  // For diagnostics only: what the log would hold if the analysis ended now, and
+  // the turns read from both directions that it would leave out.
+  standing() {
+    const chain = this.chain()
+    const { firstRejected } = this.explain(chain)
+    let gaps = chain.length ? 0 : 1
+    if (chain.length)
+      for (let i = 0; i <= chain.length; i++) if (!this.joined(chain[i - 1], chain[i])) gaps++
+    // Until both directions have reported to the end, the log ends in a gap.
+    if (!gaps && this.awaitingFinal) gaps = 1
+    const confirmed = turnCount(chain)
+    return { confirmed, gaps, verified: !gaps, firstRejected, dropped: this.dropped(chain) }
+  }
+
+  // The chain needs a join to the start, or a rest that both directions saw. This
+  // groups the other confirmed turns into runs that join up among themselves. A
+  // rival run overlaps turns of the chain, so it cannot be logged beside them.
+  dropped(chain) {
+    const used = new Set(chain)
+    const left = this.confirmed.filter((one) => !used.has(one))
+    const runs = []
+    for (const one of left
+      .filter((one) => this.eligible(one))
+      .sort((a, b) => a.from + a.to - b.from - b.to)) {
+      const fits = (run) => run.at(-1).to <= one.from + SLACK_MS && this.joined(run.at(-1), one)
+      const run = runs.findLast(fits)
+      if (run) run.push(one)
+      else runs.push([one])
+    }
+    const list = runs.map((run) => {
+      const [from, to] = [run[0].from, Math.max(...run.map((t) => t.to))]
+      const rival = chain.some((t) => overlaps(t, from, to))
+      return { turns: turnCount(run), fromMs: this.relative(from), toMs: this.relative(to), rival }
+    })
+    return {
+      runs: list.length,
+      turns: list.reduce((n, r) => n + r.turns, 0),
+      // Confirmed before a later report showed a loss of the cube that rules them out.
+      voided: turnCount(left.filter((one) => !this.eligible(one))),
+      fromMs: list.length ? Math.min(...list.map((r) => r.fromMs)) : null,
+      toMs: list.length ? Math.max(...list.map((r) => r.toMs)) : null,
+      list: list.slice(0, MAX_DROPPED),
+    }
   }
 
   complete(chain = this.chain()) {

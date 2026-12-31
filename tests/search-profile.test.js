@@ -3,7 +3,7 @@ import test from 'node:test'
 import { decode } from '../bench/search.mjs'
 import { SOLVED } from '../src/cube.js'
 import { Decoder } from '../src/offline/decoder/decoder.js'
-import { readProfile, searchProfile } from '../src/offline/decoder/profile.js'
+import { readPace, readProfile, searchPace, searchProfile } from '../src/offline/decoder/profile.js'
 import { trace } from '../src/offline/decoder/trace.js'
 import { restingCamera } from '../src/offline/decoder/resting.js'
 import { DEFAULT } from '../src/vision/colors.js'
@@ -83,6 +83,40 @@ test('phase totals publish only completed steps and drop stale or malformed work
     { ...totals, steps: 3.5 },
   ])
     assert.equal(readProfile(bad, totals), totals)
+})
+
+test('the pace of a search splits its clip into tenths and copies only known numbers', () => {
+  let now = 0
+  const pace = searchPace(() => now)
+  for (const [ms, covered, kept] of [
+    [5, 0, 10],
+    [7, 0.05, 21],
+    [100, 0.15, null],
+    [3, 0.31, 40],
+    [2, 1, 6],
+    [2, 1, 8],
+  ]) {
+    now += ms
+    pace.add(covered, kept)
+  }
+  const whole = pace.snapshot()
+  assert.deepEqual(whole, {
+    ms: [12, 100, 0, 3, 0, 0, 0, 0, 0, 4],
+    frames: [2, 1, 0, 1, 0, 0, 0, 0, 0, 2],
+    held: [0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+    kept: [16, 0, 0, 40, 0, 0, 0, 0, 0, 7],
+  })
+  assert.deepEqual(readPace({ ...whole, path: 'private' }), whole)
+  for (const bad of [
+    null,
+    {},
+    { ...whole, ms: 'private' },
+    { ...whole, ms: [1] },
+    { ...whole, held: whole.held.map(() => -1) },
+    { ...whole, kept: whole.kept.map(() => 0.5) },
+    Object.fromEntries(Object.keys(whole).map((k) => [k, Array(11).fill(0)])),
+  ])
+    assert.equal(readPace(bad, whole), whole)
 })
 
 test('comparison totals count real evidence calls and a held cover never reuses the previous step', () => {

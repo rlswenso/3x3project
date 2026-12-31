@@ -47,6 +47,47 @@ export function searchProfile(now = () => performance.now()) {
   return sample
 }
 
+// How one search moved through its clip, for every tenth of it: time, pictures,
+// those of them on which it only held its last view, and the states it kept on
+// the others. A search that lost the cube keeps many and gets slow. This runs
+// always, so it reads the clock once per picture and adds a few numbers.
+const PARTS = 10
+export function searchPace(now = () => performance.now()) {
+  const parts = []
+  let last = now()
+  return {
+    add(covered, kept) {
+      const at = now()
+      const i = Math.min(PARTS - 1, Math.floor(PARTS * covered))
+      while (parts.length <= i) parts.push({ ms: 0, frames: 0, held: 0, kept: 0 })
+      const part = parts[i]
+      part.ms += at - last
+      part.frames++
+      if (kept == null) part.held++
+      else part.kept += kept
+      last = at
+    },
+    snapshot: () => ({
+      ms: parts.map((p) => Math.round(p.ms)),
+      frames: parts.map((p) => p.frames),
+      held: parts.map((p) => p.held),
+      kept: parts.map((p) => Math.round(p.kept / Math.max(1, p.frames - p.held))),
+    }),
+  }
+}
+
+// Copy only the known lists of whole numbers out of a worker report.
+export function readPace(value, previous) {
+  const lists = ['ms', 'frames', 'held', 'kept'].map((k) => value?.[k])
+  const good = (list) =>
+    Array.isArray(list) &&
+    list.length === lists[0].length &&
+    list.every((n) => Number.isSafeInteger(n) && n >= 0)
+  if (!lists.every(good) || lists[0].length > PARTS) return previous
+  const [ms, frames, held, kept] = lists.map((list) => [...list])
+  return { ms, frames, held, kept }
+}
+
 // Worker reports are cumulative. Keep the last coherent snapshot and
 // copy only allowlisted numeric fields into local diagnostics.
 export function readProfile(value, previous) {

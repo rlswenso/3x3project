@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { SOLVED, turn } from '../src/cube.js'
 import { Analysis } from '../src/offline/analysis.js'
+import { Readings } from '../src/offline/decoder/readings.js'
 import { layers, moves, runs } from '../src/offline/decoder/turns.js'
 import {
   byClock,
@@ -280,6 +281,74 @@ test('the timer of the coordinator ends searches that stay silent', () => {
     assert.deepEqual(run.trail, ['+1F', '+1B', '-1F', '-1B'])
     everyStop(run)
   }
+})
+
+test('the statistics of the join decide nothing and end with what was logged', () => {
+  const { standing } = Readings.prototype
+  const without = (play) => {
+    Readings.prototype.standing = () => null
+    try {
+      return play()
+    } finally {
+      Readings.prototype.standing = standing
+    }
+  }
+  const labels = (joins) => joins.map((j) => j.stage + ' ' + j.after)
+  for (const [name, one] of Object.entries(SCENES)) {
+    // Every point at which the time limit can fall, and no limit at all.
+    for (let reports = 0, cut = true; cut; reports++) {
+      const pick = (ready, n) => (n < reports ? ready.at(-1) : null)
+      const [run, plain] = [drive(one, pick), without(() => drive(one, pick))]
+      const [{ joins }, { joins: none }] = [run, plain].map((r) => r.outcome.stats.decoder)
+      assert.deepEqual(labels(joins), labels(joins).slice(0, none.length), name)
+      delete run.outcome.stats.decoder.joins
+      delete plain.outcome.stats.decoder.joins
+      assert.deepEqual(run, plain, name)
+      const { events } = run.outcome.log
+      const { confirmed, gaps, verified, firstRejected } = joins.at(-1)
+      assert.deepEqual(
+        [confirmed, gaps, verified],
+        [
+          ...['move', 'gap'].map((type) => events.filter((e) => e.type === type).length),
+          events.at(-1).verified,
+        ],
+        name,
+      )
+      assert.deepEqual(firstRejected, run.outcome.stats.decoder.join.firstRejected, name)
+      cut = run.outcome.stats.decoder.interruption === 'timeout'
+      assert.equal(joins.at(-1).after === 'interruption', cut, name)
+    }
+  }
+  const joins = (name) => labels(drive(SCENES[name], inTurn).outcome.stats.decoder.joins)
+  assert.deepEqual(joins('closed by the first pair'), ['1 searches'])
+  assert.deepEqual(joins('closed by a span of stage 2'), ['1 searches', '2 searches', '2 span'])
+  assert.deepEqual(joins('never closed'), ['1 searches', '2 searches', '3 searches'])
+})
+
+test('the statistics count the turns both directions read that the log leaves out', () => {
+  const read = (forward, backward, later) => {
+    const readings = new Readings({ initialState: startOf(TEXT), startMs: 0, endMs: 3000 })
+    readings.add(forward.trace, false)
+    readings.add(backward.trace, true)
+    if (later) readings.add(later.trace, false)
+    return readings.standing()
+  }
+  // Backward missed the first two turns, so nothing joins the other four to the start.
+  const late = report(TEXT, { only: (s) => s.from >= 500 })
+  const { confirmed, gaps, verified, dropped } = read(report(TEXT), late)
+  assert.deepEqual([confirmed, gaps, verified], [0, 1, false])
+  const run = { turns: 4, fromMs: 500, toMs: 1200, rival: false }
+  assert.deepEqual(dropped, { runs: 1, turns: 4, voided: 0, fromMs: 500, toMs: 1200, list: [run] })
+  // Covered after three turns without a rest: the last three are read by both, but float.
+  const { checks: none, ...blind } = { ...cover }
+  const covered = read(report(TEXT, blind), report(TEXT, blind))
+  assert.ok(none)
+  assert.deepEqual([covered.confirmed, covered.firstRejected.reason], [3, 'state-mismatch'])
+  assert.deepEqual([covered.dropped.runs, covered.dropped.turns], [1, 3])
+  assert.equal(read(report(TEXT, cover), report(TEXT, cover)).dropped.runs, 0)
+  // A loss over the fourth turn that only a later report shows takes it back.
+  const lost = read(report(TEXT), report(TEXT), report(TEXT, { blind: [{ from: 690, to: 720 }] }))
+  assert.deepEqual([lost.confirmed, lost.dropped.turns, lost.dropped.voided], [3, 2, 1])
 })
 
 test('checkpoints from the person need no search', () => {
