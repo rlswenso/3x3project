@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { align, apart, spin, tilt } from '../src/offline/decoder/camera.js'
-import { Evidence, SLOTS, fitMemo, fitScore } from '../src/offline/decoder/project.js'
+import { Evidence, SLOTS, borderScore, fitMemo, fitScore } from '../src/offline/decoder/project.js'
 
 // The searches share work between cameras and between fits. Sharing may not
 // change a single bit of a score, so these compare without a tolerance.
@@ -59,6 +59,26 @@ test('stickers remembered for one camera give exactly the same fit', () => {
       for (const state of states)
         for (let slot = 0; slot < SLOTS; slot += 5)
           assert.equal(fitScore(p, v, state, slot, memo), fitScore(p, v, state, slot))
+    }
+  }
+})
+
+test('leaving out the border checks never changes a fit', () => {
+  // From well inside the picture, over its border, to sizes that no picture holds.
+  for (let i = 0; i < 400; i++) {
+    const s = i % 40 ? 5 + 22 * random() : 80 * random()
+    const placed = { ...front, s, x: w * (1.4 * random() - 0.2), y: h * (1.4 * random() - 0.2) }
+    const p = spin(tilt(placed, i % 3, 360 * random()), i % 2, 360 * random())
+    for (const slot of [0, 1 + Math.floor((SLOTS - 1) * random())]) {
+      const memos = [fitMemo(), fitMemo()]
+      const state = states[i % 4]
+      const scores = [fitScore, borderScore].map((f, k) => [
+        f(p, view, state, slot),
+        f(p, view, state, slot, memos[k]),
+      ])
+      assert.deepEqual(...scores)
+      assert.deepEqual(...memos)
+      assert.ok(Number.isFinite(scores[0][0]))
     }
   }
 })

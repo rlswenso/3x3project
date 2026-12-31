@@ -146,40 +146,54 @@ for (let i = 0; i < 512; i++) {
   edgeCurve[i] = Math.log((1 - HIDDEN_EDGE) * Math.exp(3 * mean) + HIDDEN_EDGE)
 }
 
+// The loops over points below run millions of times per second. `| 0` and
+// Math.imul spare them the overflow checks. No result depends on that.
+
 // Average seam evidence around one sticker. It is the same for every state.
 function rim(p, view, points, at) {
   const { grooves, seams } = view
   if (!seams) return 0
-  const { w, h, f, s, r, d, z } = p
+  const { w, h, f, s } = p
+  const [r0, r1, r2] = p.r
+  const [d0, d1, d2] = p.d
+  const [z0, z1, z2] = p.z
   const ox = p.x - w / 2
   const oy = p.y - h / 2
   let sum = 0
-  for (let k = 0; k < EDGES; k++, at += 3) {
+  for (let k = 0; k < EDGES; k++, at = (at + 3) | 0) {
     const a = points[at]
-    const b = points[at + 1]
-    const c = points[at + 2]
-    const m = f / (f - s * (z[0] * a + z[1] * b + z[2] * c))
-    const u = (w / 2 + (ox + s * (r[0] * a + r[1] * b + r[2] * c)) * m) | 0
-    const v = (h / 2 + (oy + s * (d[0] * a + d[1] * b + d[2] * c)) * m) | 0
+    const b = points[(at + 1) | 0]
+    const c = points[(at + 2) | 0]
+    const m = f / (f - s * (z0 * a + z1 * b + z2 * c))
+    const u = (w / 2 + (ox + s * (r0 * a + r1 * b + r2 * c)) * m) | 0
+    const v = (h / 2 + (oy + s * (d0 * a + d1 * b + d2 * c)) * m) | 0
     if (u < 1 || v < 1 || u >= w - 1 || v >= h - 1) continue
-    sum += seams[grooves[v * w + u]]
+    sum += seams[grooves[(Math.imul(v, w) + u) | 0]]
   }
   return edgeCurve[Math.max(0, Math.min(511, ((sum / EDGES + 2.5) * 511) / 5)) | 0]
 }
 
-const sums = new Float32Array(6)
 // Project PROBES points and average the color evidence of the visible ones.
 function gather(p, view, points, at, cut, moving, eye, out, slot) {
   const { cells, table } = view
-  const { w, h, f, s, r, d, z } = p
+  const { w, h, f, s } = p
+  const [r0, r1, r2] = p.r
+  const [d0, d1, d2] = p.d
+  const [z0, z1, z2] = p.z
   const ox = p.x - w / 2
   const oy = p.y - h / 2
-  sums.fill(0)
+  // Kept in single precision after every step, without an array.
+  let s0 = 0
+  let s1 = 0
+  let s2 = 0
+  let s3 = 0
+  let s4 = 0
+  let s5 = 0
   let seen = 0
-  for (let k = 0; k < PROBES; k++, at += 3) {
+  for (let k = 0; k < PROBES; k++, at = (at + 3) | 0) {
     const a = points[at]
-    const b = points[at + 1]
-    const c = points[at + 2]
+    const b = points[(at + 1) | 0]
+    const c = points[(at + 2) | 0]
     if (cut) {
       // Skip points behind the neighboring slab along this line of sight.
       const height = cut.k === 0 ? a : cut.k === 1 ? b : c
@@ -194,13 +208,18 @@ function gather(p, view, points, at, cut, moving, eye, out, slot) {
         if (Math.abs(x) < 1.5 && Math.abs(y) < 1.5) continue
       }
     }
-    const m = f / (f - s * (z[0] * a + z[1] * b + z[2] * c))
-    const u = (w / 2 + (ox + s * (r[0] * a + r[1] * b + r[2] * c)) * m) | 0
-    const v = (h / 2 + (oy + s * (d[0] * a + d[1] * b + d[2] * c)) * m) | 0
+    const m = f / (f - s * (z0 * a + z1 * b + z2 * c))
+    const u = (w / 2 + (ox + s * (r0 * a + r1 * b + r2 * c)) * m) | 0
+    const v = (h / 2 + (oy + s * (d0 * a + d1 * b + d2 * c)) * m) | 0
     seen++
     if (u < 1 || v < 1 || u >= w - 1 || v >= h - 1) continue
-    const cell = 6 * cells[v * w + u]
-    for (let i = 0; i < 6; i++) sums[i] += table[cell + i]
+    const cell = 6 * cells[(Math.imul(v, w) + u) | 0]
+    s0 = Math.fround(s0 + table[cell])
+    s1 = Math.fround(s1 + table[cell + 1])
+    s2 = Math.fround(s2 + table[cell + 2])
+    s3 = Math.fround(s3 + table[cell + 3])
+    s4 = Math.fround(s4 + table[cell + 4])
+    s5 = Math.fround(s5 + table[cell + 5])
   }
   if (seen < 5) {
     for (let i = 0; i < 6; i++) out[slot + i] = 0
@@ -208,7 +227,12 @@ function gather(p, view, points, at, cut, moving, eye, out, slot) {
   }
   // A strip half hidden by the other slab carries proportionally less.
   const share = seen === PROBES ? 1 : seen / PROBES
-  for (let i = 0; i < 6; i++) out[slot + i] = share * soften(sums[i] / seen)
+  out[slot] = share * soften(s0 / seen)
+  out[slot + 1] = share * soften(s1 / seen)
+  out[slot + 2] = share * soften(s2 / seen)
+  out[slot + 3] = share * soften(s3 / seen)
+  out[slot + 4] = share * soften(s4 / seen)
+  out[slot + 5] = share * soften(s5 / seen)
   return true
 }
 
@@ -380,8 +404,9 @@ const scenes = slotInfo.map((_, slot) => {
     )
   const ids = Uint8Array.from(patches, ([i]) => i)
   const still = ids.length - turned.reduce((n, t) => n + t.list.length, 0)
-  const facing = new Float32Array(patches.length * 3)
-  const points = new Float32Array(patches.length * PATCH * 3)
+  // The same single-precision values, widened once instead of at every use.
+  const facing = new Float64Array(patches.length * 3)
+  const points = new Float64Array(patches.length * PATCH * 3)
   patches.forEach(([, normal, inner, outer], n) => {
     facing.set(normal.subarray(0, 3), n * 3)
     points.set(inner.subarray(0, PROBES * 3), n * PATCH * 3)
@@ -390,11 +415,90 @@ const scenes = slotInfo.map((_, slot) => {
   return { ids, still, facing, points }
 })
 
+// No point of any scene lies farther than this from the center of the cube.
+const REACH =
+  1.001 *
+  Math.sqrt(
+    scenes.reduce((most, { points }) => {
+      for (let i = 0; i < points.length; i += 3)
+        most = Math.max(most, points[i] ** 2 + points[i + 1] ** 2 + points[i + 2] ** 2)
+      return most
+    }, 0),
+  )
+
 /** Room to keep what the unturned stickers score at one camera in one picture. */
 export const fitMemo = () => new Float64Array(54 * 7).fill(NaN)
 
 /** Evidence for one state in one slot, used while fitting the camera. */
 export function fitScore(p, view, state, slot, memo = null) {
+  const { ids, still, facing, points } = scenes[slot]
+  const { w, h, f, s } = p
+  const [r0, r1, r2] = p.r
+  const [d0, d1, d2] = p.d
+  const [z0, z1, z2] = p.z
+  const cx = w / 2
+  const cy = h / 2
+  const ox = p.x - cx
+  const oy = p.y - cy
+  // Bound where any point can land. Without border checks the loops are much
+  // faster. An axis is never longer than half of one plus its squared length.
+  const size = (s * REACH) / 2
+  const nearest = f - size * (1 + z0 * z0 + z1 * z1 + z2 * z2)
+  const across = (Math.abs(ox) + size * (1 + r0 * r0 + r1 * r1 + r2 * r2)) * f
+  const along = (Math.abs(oy) + size * (1 + d0 * d0 + d1 * d1 + d2 * d2)) * f
+  const inside = s > 0 && nearest > 0 && across < (cx - 2) * nearest && along < (cy - 2) * nearest
+  if (!inside) return borderScore(p, view, state, slot, memo)
+  const { cells, table, grooves, seams } = view
+  const scale = s / f
+  const ex = ((z0 * f - ox * r0 - oy * d0) / s) * scale
+  const ey = ((z1 * f - ox * r1 - oy * d1) / s) * scale
+  const ez = ((z2 * f - ox * r2 - oy * d2) / s) * scale
+  const limit = FACING + 1.5 * scale
+  let total = 0
+  for (let n = 0; n < ids.length; n++) {
+    const j = 3 * n
+    if (facing[j] * ex + facing[j + 1] * ey + facing[j + 2] * ez < limit) continue
+    const color = state[ids[n]]
+    const known = memo && n < still ? 7 * ids[n] : -1
+    if (known >= 0 && memo[known + color] === memo[known + color]) {
+      total += memo[known + color]
+      if (seams) total += memo[known + 6]
+      continue
+    }
+    let at = (n * PATCH * 3) | 0
+    let sum = 0
+    for (const end = (at + PROBES * 3) | 0; at < end; at = (at + 3) | 0) {
+      const a = points[at]
+      const b = points[(at + 1) | 0]
+      const c = points[(at + 2) | 0]
+      const m = f / (f - s * (z0 * a + z1 * b + z2 * c))
+      const u = (cx + (ox + s * (r0 * a + r1 * b + r2 * c)) * m) | 0
+      const v = (cy + (oy + s * (d0 * a + d1 * b + d2 * c)) * m) | 0
+      sum += table[(6 * cells[(Math.imul(v, w) + u) | 0] + color) | 0]
+    }
+    const inner = soften(sum / PROBES)
+    total += inner
+    if (known >= 0) memo[known + color] = inner
+    if (!seams) continue
+    sum = 0
+    for (const end = (at + EDGES * 3) | 0; at < end; at = (at + 3) | 0) {
+      const a = points[at]
+      const b = points[(at + 1) | 0]
+      const c = points[(at + 2) | 0]
+      const m = f / (f - s * (z0 * a + z1 * b + z2 * c))
+      const u = (cx + (ox + s * (r0 * a + r1 * b + r2 * c)) * m) | 0
+      const v = (cy + (oy + s * (d0 * a + d1 * b + d2 * c)) * m) | 0
+      sum += seams[grooves[(Math.imul(v, w) + u) | 0]]
+    }
+    const outer = edgeCurve[Math.max(0, Math.min(511, ((sum / EDGES + 2.5) * 511) / 5)) | 0]
+    total += outer
+    if (known >= 0) memo[known + 6] = outer
+  }
+  return total
+}
+
+/** The same for a camera that may show some points beyond the border. */
+export function borderScore(p, view, state, slot, memo = null) {
   const { ids, still, facing, points } = scenes[slot]
   const { cells, table, grooves, seams } = view
   const { w, h, f, s } = p
