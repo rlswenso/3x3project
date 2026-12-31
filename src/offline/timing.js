@@ -6,6 +6,7 @@ const hold = 'Rest both hands beside the cube on a contrasting mat.'
 const waiting = 'Keep the cube still and both hands in view.'
 const ready = 'Lift both hands toward the cube.'
 const solving = 'Set the cube down near its starting spot and move both hands clear.'
+const resting = 'Keep both hands clear until the time stops.'
 const manual = 'Use Finish. The desk position is unavailable.'
 
 // A wrist can project well above the desk even with fingers resting
@@ -186,29 +187,47 @@ function settle(drop, cube, hands, pair, size, now) {
   return drop
 }
 
-// At a putative stop only, check that the stationary object has a sticker
-// lattice. A partial face is enough. Neither color order nor a solved state
-// is required. Suppress repeated checks on a featureless object.
-function hasGrid(data, desk, cube) {
+// The sticker lattices on the stationary object, checked at a putative
+// stop only, with the positions actually observed on it.
+function grids(data, desk, cube) {
   const margin = desk.size * 0.15
-  return detect(data, desk.width, desk.height).some((face) => {
-    const inside = face.points.filter(
+  return detect(data, desk.width, desk.height).map(({ rgb, points, observed }) => ({
+    rgb,
+    seen: points.map(
       ([x, y], i) =>
-        face.observed[i] &&
+        observed[i] &&
         x > cube.left - margin &&
         x < cube.right + margin &&
         y > cube.top - margin &&
         y < cube.bottom + margin,
-    )
-    return inside.length >= 5
-  })
+    ),
+  }))
+}
+
+// A partial face is enough for a placement. Neither color order nor a
+// solved state is required.
+const hasGrid = (faces) => faces.some(({ seen }) => seen.filter(Boolean).length >= 5)
+
+// Any side with two colors is unsolved. Two neighboring sides together
+// cross all six layers, so two complete ones show every single turn. Only a
+// printed center may be unread. Null means there is too little to tell.
+function readsSolved(faces, classify) {
+  const complete = new Set()
+  for (const { rgb, seen } of faces) {
+    const read = rgb.map((color, i) => (seen[i] ? classify(color) : -1))
+    if (new Set(read.filter((id) => id >= 0)).size > 1) return false
+    if (read.every((id, i) => id >= 0 || i === 4)) complete.add(read[0])
+  }
+  return complete.size >= 2 || null
 }
 
 // One instance per attempt. Times are monotonic presentation timestamps
 // in ms. arm() is a positive acknowledgement from the recorder. Starting
 // the recorder and starting the solve are deliberately separate events.
+// classify maps a color to a scanned center. Without it no drop can finish.
 export class DeskTimer {
-  constructor() {
+  constructor(classify = null) {
+    this.classify = classify
     this.phase = 'prepare'
     this.armedAt = null
     this.last = null
@@ -517,8 +536,8 @@ export class DeskTimer {
     if (!landing) {
       // Much longer than a placement needs. A finish in the middle of a
       // solve loses the rest of it, and a fumble starts out the same way.
-      if (drop?.clear && onDesk && drop.rest >= 2000) return this.confirm(data, cube, drop.at, now)
-      return this.result('running', solving)
+      if (drop?.clear && onDesk && drop.rest >= 2000) return this.confirm(data, cube, drop.at, now, true)
+      return this.result('running', drop?.clear ? resting : solving)
     }
     if (pair) {
       landing.last = now
@@ -541,10 +560,14 @@ export class DeskTimer {
     return this.result('running', solving)
   }
 
-  confirm(data, cube, at, now) {
+  confirm(data, cube, at, now, dropped = false) {
     if (this.checked == null || now - this.checked >= 200) {
       this.checked = now
-      if (hasGrid(data, this.desk, cube)) {
+      const faces = grids(data, this.desk, cube)
+      const solved = !dropped || (this.classify && readsSolved(faces, this.classify))
+      // A fumble in the middle of a solve. Do not look again.
+      if (solved === false) this.drop = null
+      if (solved && hasGrid(faces)) {
         this.finishedAt = at
         return this.result('finish', 'Cube set down.', at)
       }

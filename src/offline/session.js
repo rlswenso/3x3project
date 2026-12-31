@@ -25,7 +25,8 @@ export class Solve {
     this.initial = structuredClone(initial)
     this.notify = notify
     this.stream = stream
-    this.timer = new DeskTimer()
+    this.classify = classifier(initial.colors ?? DEFAULT)
+    this.timer = new DeskTimer(this.classify)
     this.phase = 'prepare'
     this.hint = 'Set the cube down with two adjacent faces visible.'
     this.start = null
@@ -33,7 +34,6 @@ export class Solve {
     this.epoch = null
     this.warning = ''
     this.matchedAt = -Infinity
-    this.classify = classifier(initial.colors ?? DEFAULT)
     this.labels = symbols(initial.state)
     this.rechecks = 0
     this.exposureChecks = 0
@@ -75,7 +75,7 @@ export class Solve {
     this.handFrames = null
     // Never infer motion across two different ways of locating the hands.
     this.beforeFallback = this.timer.stats
-    this.timer = new DeskTimer()
+    this.timer = new DeskTimer(this.classify)
     if (this.start != null) {
       this.handStats.interruptedDuringSolve = true
       this.timer.start(this.start)

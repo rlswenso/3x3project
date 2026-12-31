@@ -1,6 +1,6 @@
 # Experimental desk timing
 
-Automatic timing estimates lift and set-down from a single fixed camera. Two-dimensional video cannot establish pressure, depth, the exact moment of contact or even hand identity with certainty. The automatic path needs physical testing. A set-down can end an attempt in any puzzle state.
+Automatic timing estimates lift and set-down from a single fixed camera. Two-dimensional video cannot establish pressure, depth, the exact moment of contact or even hand identity with certainty. The automatic path needs physical testing. A set-down can end an attempt in any puzzle state. A drop ends it only if the cube reads as solved.
 
 ## Try it in Chrome
 
@@ -40,12 +40,17 @@ One hand can lead slightly. With landmarks, an observation where one hand rises 
 
 During descent, the worker may report only one hand. After a confirmed pickup, this hand can provide contact evidence only if it overlaps the raised silhouette and stays on the same side through a measured descent. The lower edge must come down at least 0.20 cube edge and the center at least 0.15. The last elevated overlap may precede desk contact by up to 750 ms. Gaps in the observed hand trajectory may not exceed 100 ms. A stable contact requires repeated overlaps spanning at least 30 ms. Within 250 ms of the last overlap the observed hand must move out at least 0.15 edge with a gap over 0.20, and **both** hands must return and stay clear for 130 ms. The normal stationary placement and sticker lattice checks still apply. A lone hand cannot supply either timing endpoint by itself.
 
-**A drop** can also finish, only with landmarks. Both hands must grip the cube more than 0.30 edge above the desk, and the first view of it inside the desk band must come at least 0.20 edge lower, within 100 ms of the last raised view, with both hands seen more than 0.10 edge off it. That view gives the finish time. A cube let go at desk height keeps the time of its placement candidate, unless it falls further within 100 ms of both hands coming off. A bounce or roll may then continue for up to 500 ms after contact while both hands are seen off the cube. A touch, a hidden hand during motion or a lost silhouette cancels the drop. The cube must then lie still in the desk band for **2 s**. Only time between consecutive views that show **both hands clear** of the cube counts, and it starts over when the cube moves or a hand comes near. A view with a hand missing adds nothing, and more than 140 ms without both hands cancels the drop. The sticker lattice check is the same as for a placement. The reported time stays at first contact, so only the confirmation comes later.
+**A drop** can also finish, only with landmarks. Both hands must grip the cube more than 0.30 edge above the desk, and the first view of it inside the desk band must come at least 0.20 edge lower, within 100 ms of the last raised view, with both hands seen more than 0.10 edge off it. That view gives the finish time. A cube let go at desk height keeps the time of its placement candidate, unless it falls further within 100 ms of both hands coming off. A bounce or roll may then continue for up to 500 ms after contact while both hands are seen off the cube. A touch, a hidden hand during motion or a lost silhouette cancels the drop. The cube must then lie still in the desk band for **2 s**. Only time between consecutive views that show **both hands clear** of the cube counts, and it starts over when the cube moves or a hand comes near. A view with a hand missing adds nothing, and more than 140 ms without both hands cancels the drop. The cube must then **read as solved**. At least two sides must be complete, each in one color and different from each other. Complete means that all eight outer stickers are read as scanned colors. Only the center may be unread. Two neighboring sides cross all six layers, so any single turn shows on them. If any side shows two colors, the drop is discarded and not checked again. If too little can be read, because of glare, a cover or a view of one side only, the timer keeps looking and does not finish. The reported time stays at first contact, so only the confirmation comes later.
 
-The rest is this long because a false finish ends the recording in the middle of a solve, while a missed one costs a press of the button. A fumbled cube that is touched again within 2 s does not finish. A dropped cube left alone for longer looks the same as a finish and ends the attempt.
+The rest is this long and the cube must read as solved because a false finish ends the recording in the middle of a solve, while a missed one costs a press of the button. A fumbled cube that shows a wrong sticker does not finish, however long it is left alone. During the rest the page asks for clear hands and the clock runs on. It then goes back to the time of first contact.
 
 Known limits of a drop:
 
+- An unsolved drop needs manual finish, and so does a solved one with a sticker that cannot be read on one of only two visible sides, or that reads as a wrong color.
+- A last layer whose wrong pieces are all on hidden sides reads as solved. Dropped like that and left alone for 2 s, it ends the attempt.
+- A hand resting within about 1.5 edge of the cube center is not clear, and prevents the finish.
+- Lost views of a hand delay the finish. More than 140 ms of them in a row prevents it.
+- A low drop with a bounce can read up to about 140 ms late when the views are far apart.
 - If a hand leaves the picture for good after the drop, nothing finishes. Use manual finish.
 - A drop that lands too far in front of or behind the start spot needs manual finish, because the desk height there is unknown. A long roll does too: one that goes on for more than 500 ms, or that reaches a hand (often from about 0.8 edge).
 - A bounce of 0.3 edge or more can hide the first contact between two views. The time is then that of a later contact, up to about 200 ms late.
@@ -55,7 +60,7 @@ After affirmative bilateral release, both hands may leave the image during the r
 
 A frame interval over 180 ms clears pending rest, lift, pickup or landing evidence. It cannot erase a previously confirmed pickup or change the elapsed-time origin. An explicit camera interruption also invalidates the desk reference. The manual `start(nowMs)` can use a previously measured desk height for automatic finish. Without that reference or after a resolution change, use manual finish.
 
-A desk-height hover followed by release, or a mid-solve set-down with both hands withdrawn may look identical to an intentional finish. Holding the cube still near the desk before releasing can bias the time early. A partial grip can also obscure the lower contour and bias the time late. The clock excludes pre-lift footage. Neither the last turn nor a solved color pattern supplies either endpoint.
+A desk-height hover followed by release, or a mid-solve set-down with both hands withdrawn may look identical to an intentional finish. Holding the cube still near the desk before releasing can bias the time early. A partial grip can also obscure the lower contour and bias the time late. The clock excludes pre-lift footage. Neither the last turn nor a solved color pattern supplies either endpoint. For a drop the pattern only permits the finish.
 
 ## Local Chrome replay
 

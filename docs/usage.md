@@ -19,7 +19,7 @@ After a scan the cube model stays still for inspection. **Prepare solve** takes 
 | Prepare | Rest bare hands on opposite sides with visible space beside the cube. Hold still. The camera must match the visible starting stickers before it can arm. |
 | Recording | Local video capture includes a lead-in. The clock stays at zero. Reposition if prompted. |
 | Ready | Lift both hands upward in the picture, then pick up the cube. Keep the lift visible for several frames. |
-| Timing | Solve normally. Return the cube near its original position and move both hands clear while keeping them visible for a moment. |
+| Timing | Solve normally. Return the cube near its original position and move both hands clear while keeping them visible for a moment. If you drop the cube instead, keep both hands visible and clear for 2 s. A drop that is unsolved or not confirmed needs **Finish manually**. |
 | Analyzing | Leave the tab open. The preview continues. The final time reflects estimated first contact after a stable release, so it can settle slightly earlier than the last live reading. |
 | Review | Compare the timed events against the clip. Always check the initial pose, first turn, regrips and any gaps. |
 

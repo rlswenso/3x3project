@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { SOLVED, turn } from '../src/cube.js'
+import { Solve } from '../src/offline/session.js'
 import { DeskTimer } from '../src/offline/timing.js'
-import { DEFAULT } from '../src/vision/colors.js'
+import { classifier, DEFAULT } from '../src/vision/colors.js'
 import { acquire } from '../src/tracking/acquire.js'
 import { detectedFrame } from './fixtures/frame.js'
 import { renderFree } from './fixtures/free-fixture.js'
@@ -276,8 +277,8 @@ function landmarks({ dx = 1.95, dy = 0.67, left = dy, right = dy, x = 0 } = {}) 
   })
 }
 
-function trackedTrial() {
-  const timer = new DeskTimer()
+function trackedTrial(classify = classifier(DEFAULT)) {
+  const timer = new DeskTimer(classify)
   const frame = (t, options = {}, hands = landmarks(options)) => {
     const { data, anchor } = scene(88, t, { ...options, tone: [38, 42, 44] })
     return timer.read(data, width, height, t, anchor, hands)
@@ -715,12 +716,14 @@ function drop({ height = 0.9, bounce = 0, roll = 0, rollMs = 200, x = 0, level =
 // Change what the camera sees from a time after the first contact.
 const then = (path, after, change) => (t) => ({ ...path(t), ...(t >= CONTACT + after && change(t)) })
 
-function play(path, step = 44, until = 4200) {
-  const { frame, pickup, timer } = trackedTrial()
+// The cube is solved unless a case says otherwise, so that every control
+// has to be stopped by its own rule.
+function play(path, step = 44, until = 4200, trial = trackedTrial()) {
+  const { frame, pickup, timer } = trial
   pickup()
   for (let t = 780; t <= until; t += step) {
     const { hands, ...cube } = path(t)
-    const event = frame(t, cube, hands)
+    const event = frame(t, { state: SOLVED, ...cube }, hands)
     if (event.phase === 'finish') return { atMs: event.atMs, confirmedMs: t }
   }
   assert.equal(timer.phase, 'running')
@@ -744,6 +747,7 @@ const drops = {
     ...(t < CONTACT ? grip(0.5) : t < CONTACT + 20 ? grip() : { hands: landmarks() }),
     ...(t >= 1180 && { y: 0.12 }),
   }),
+  'with two sides in view': (t) => ({ ...drop()(t), ...(t > CONTACT && { yaw: 5 }) }),
   'with one hand unseen for a moment': (t) => ({
     ...drop()(t),
     ...(t > 2000 && t < 2100 && { hands: [landmarks()[0]] }),
@@ -824,6 +828,13 @@ const controls = {
   'a cube that ends above the desk band': then(drop({ level: 0.2 }), 600, () => ({ y: -0.25 })),
   'a small shift as the hands open': (t) => (t < CONTACT ? grip(0.35) : { y: -0.2, hands: landmarks() }),
   'a drop in front of the start spot, moved later': then(drop({ level: -0.32 }), 500, () => ({ y: 0 })),
+  'a still cube held by one hand for a moment': then(drop(), 800, (t) => ({
+    hands: t < 2500 ? [clearLeft, grip().hands[1]] : landmarks(),
+  })),
+  'an unsolved cube that later reads as solved': (t) => ({
+    ...drop()(t),
+    state: t < 3400 ? mixed : SOLVED,
+  }),
   'a cube covered after the drop': then(drop(), 200, () => ({ visible: false })),
   'a dropped object without stickers': then(drop(), 0, () => ({ prop: true })),
 }
@@ -880,4 +891,84 @@ test('a slipped cube that is picked up again within two seconds cannot finish', 
 test('a hover, a mid-solve rest, one hand, a hidden release or a fumble cannot finish', () => {
   for (const [name, path] of Object.entries(controls))
     for (const step of [20, 44, 55]) assert.equal(play(path, step), null, `${name}, ${step} ms`)
+})
+
+const after = (moves) => moves.split(' ').reduce(turn, SOLVED)
+// The last one shows two solved sides and a single wrong sticker on a third.
+const unsolved = ['U', "U'", 'D', 'R', 'L', 'F', 'B', "F U' F U F U F U' F' U' F2"].map(after)
+
+test('an unsolved cube that is dropped and left alone never finishes', () => {
+  for (const state of [mixed, ...unsolved])
+    for (const bounce of [0, 0.2])
+      assert.equal(
+        play((t) => ({ ...drop({ bounce })(t), state }), 44, 6200),
+        null,
+        `${state}, ${bounce}`,
+      )
+  for (const back of [2100, 3000, 5000])
+    for (const step of [17, 44, 60])
+      assert.equal(
+        play((t) => ({ ...slip(back, 0.12)(t), state: mixed }), step, 6800),
+        null,
+        `${back}, ${step}`,
+      )
+})
+
+test('a drop needs two complete sides of one color each, and a palette to read them', () => {
+  // Glare on the bottom row hides every wrong sticker of a D turn.
+  const row = [
+    [323, 268],
+    [297, 260],
+    [272, 252],
+    [344, 265],
+    [358, 252],
+    [371, 240],
+  ]
+  const centers = [
+    [320, 174],
+    [296, 232],
+    [359, 225],
+  ]
+  const glare = (state, spots, tone = 255) => {
+    const trial = trackedTrial()
+    const read = trial.timer.read.bind(trial.timer)
+    trial.timer.read = (data, w, h, now, ...rest) => {
+      if (now > CONTACT + 100)
+        for (const [x, y] of spots)
+          for (let v = y - 8; v <= y + 8; v++) data.fill(tone, 4 * (v * w + x - 8), 4 * (v * w + x + 9))
+      return read(data, w, h, now, ...rest)
+    }
+    return play((t) => ({ ...drop()(t), state }), 44, 4200, trial)
+  }
+  assert.ok(glare(SOLVED, centers))
+  for (const tone of [0, 255])
+    for (const state of [turn(SOLVED, 'D'), SOLVED]) assert.equal(glare(state, row, tone), null)
+  assert.equal(play(drop(), 44, 4200, trackedTrial(null)), null)
+  // Only one side can be read from straight in front.
+  assert.equal(
+    play((t) => ({ ...drop()(t), ...(t > CONTACT && { yaw: 0, pitch: 12 }) })),
+    null,
+  )
+})
+
+test('a pending drop asks for clear hands', () => {
+  const { frame, pickup } = trackedTrial()
+  pickup()
+  let hint
+  for (let t = 780; t <= 1800; t += 44) {
+    const { hands, ...cube } = drop()(t)
+    hint = frame(t, cube, hands).hint
+  }
+  assert.match(hint, /both hands clear/i)
+  assert.doesNotMatch(hint, /set the cube down/i)
+})
+
+test('the session gives every timer the scanned palette', () => {
+  const session = new Solve({ state: SOLVED, colors: [...DEFAULT].reverse() }, () => {})
+  assert.equal(session.timer.classify(DEFAULT[0]), 5)
+  const { timer } = session
+  session.handStats = {}
+  session.handFailure()
+  assert.notEqual(session.timer, timer)
+  assert.equal(session.timer.classify(DEFAULT[0]), 5)
 })
