@@ -8,13 +8,15 @@ import { manualEntry } from './manual.js'
 import { clearSuggestions, prepareSuggestions } from './suggestions.js'
 
 const clip = $('clip')
-let url, active, previous, timer, seekTarget, draft
+let url, active, previous, timer, landed, draft
 const offset = () => active?.media?.firstPtsMs ?? 0
 const playhead = () => Math.max(0, Math.round(clip.currentTime * 1000 - offset()))
 function seek(atMs) {
   clip.pause()
-  seekTarget = Math.max(0, atMs + offset()) / 1000
-  clip.currentTime = seekTarget
+  clip.currentTime = Math.max(0, atMs + offset()) / 1000
+  // Chrome stops at the end of the video when asked for a finish just past
+  // it. Remember where the player went, not where it was sent.
+  landed = clip.currentTime
 }
 
 function stopPlayback() {
@@ -28,7 +30,7 @@ export function releaseVideo() {
   stopPlayback()
   clearSuggestions()
   draft = null
-  seekTarget = null
+  landed = null
   if (url) {
     clip.removeAttribute('src')
     clip.load()
@@ -111,14 +113,17 @@ function tick() {
   }
 }
 clip.onplay = () => {
+  landed = null
   text($('playLog'), 'Pause')
   requestAnimationFrame(tick)
 }
 clip.onpause = () => text($('playLog'), 'Play')
 clip.onseeked = () => {
-  const programmatic = seekTarget != null && Math.abs(clip.currentTime - seekTarget) < 0.002
-  seekTarget = null
-  if (!programmatic) sync()
+  // Still where the page put it: the event is already selected. Rapid steps
+  // can report this place more than once, so keep it until the player moves.
+  if (landed != null && Math.abs(clip.currentTime - landed) < 0.002) return
+  landed = null
+  sync()
 }
 $('playLog').onclick = async () => {
   if (timer || !clip.paused) return stopPlayback()
