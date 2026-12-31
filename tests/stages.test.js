@@ -351,6 +351,42 @@ test('the statistics count the turns both directions read that the log leaves ou
   assert.deepEqual([lost.confirmed, lost.dropped.turns, lost.dropped.voided], [3, 2, 1])
 })
 
+test('a run left out is a rival only if it lies over turns that are logged', () => {
+  // Both directions read all turns from 100 to 1200 ms, then again that much later.
+  const again = (late) => {
+    const readings = new Readings({ initialState: startOf(TEXT), startMs: 0, endMs: 3000 })
+    for (const ms of [0, late])
+      for (const backward of [false, true]) readings.add(report(TEXT, { late: ms }).trace, backward)
+    const { confirmed, dropped } = readings.standing()
+    assert.equal(confirmed, 6)
+    return dropped.list
+  }
+  assert.deepEqual(again(1200), [{ turns: 6, fromMs: 1300, toMs: 2400, rival: false }])
+  assert.deepEqual(again(800), [{ turns: 6, fromMs: 900, toMs: 2000, rival: true }])
+})
+
+test('the statistics of each search keep the last good pace it reported', () => {
+  const pace = (n) => ({ ms: [n, n], frames: [n, 1], held: [0, 1], kept: [n, 0] })
+  const [half, end] = [{ ...report(TEXT), covered: 0.5 }, report(TEXT, { late: 5 })]
+  const one = scene({
+    '1F': [
+      { ...half, pace: pace(3) },
+      { ...end, pace: pace(7) },
+    ],
+    '1B': [
+      { ...half, pace: pace(4) },
+      { ...end, pace: { ...pace(8), ms: 'private' } },
+    ],
+  })
+  const { runs } = drive(one, inTurn).outcome.stats.decoder
+  assert.deepEqual(
+    runs.map((r) => r.pace),
+    [pace(7), pace(4)],
+  )
+  const silent = drive(SCENES['closed by the first pair'], inTurn).outcome.stats.decoder.runs
+  assert.ok(silent.every((r) => !('pace' in r)))
+})
+
 test('checkpoints from the person need no search', () => {
   const one = { ...SCENES['closed in stage 3'], options: { checkpoints: [{ state: startOf(TEXT) }] } }
   const { outcome, trail, limits } = drive(one, inTurn)
