@@ -114,7 +114,7 @@ export const marksFit = (fromMs, toMs, durationMs, manual) =>
   fromMs >= 0 &&
   fromMs < durationMs &&
   toMs > fromMs &&
-  toMs <= Math.ceil(durationMs) + (manual ? FINISH_SLACK_MS : 0)
+  toMs <= Math.max(Math.ceil(durationMs), manual ? durationMs + FINISH_SLACK_MS : 0)
 
 // Use only the starting scan and timing marks. The worker reacquires the
 // opening pose and reconstructs the path without any prior events or edits.

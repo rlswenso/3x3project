@@ -123,15 +123,15 @@ test('paired import requires a legal v1 state, six distinct RGB references and a
     { fromMs: report.toMs },
     { toMs: 9000 },
     { toMs: Infinity },
-    { toMs: Math.ceil(media.durationMs) + FINISH_SLACK_MS + 1 },
+    { toMs: media.durationMs + FINISH_SLACK_MS + 0.1 },
   ])
     assert.throws(() => readAttempt({ ...report, ...invalid }, media))
 })
 
 test('a manual finish stamped just after the last picture reopens with its time unchanged', () => {
   // The click is timed before the recorder stops, so toMs can pass the video's end.
-  for (const over of [0.5, 5, FINISH_SLACK_MS]) {
-    const toMs = Math.ceil(media.durationMs) + over
+  for (const over of [0.7, 5, FINISH_SLACK_MS]) {
+    const toMs = media.durationMs + over
     const attempt = readAttempt({ ...report, toMs }, media)
     assert.equal(attempt.endMs, toMs)
     const s = new Solve(attempt.initial, () => {})
@@ -140,7 +140,7 @@ test('a manual finish stamped just after the last picture reopens with its time 
     assert.equal(s.endMs, toMs)
     assert.equal(s.elapsed, Math.round(toMs - report.fromMs))
   }
-  const late = Math.ceil(media.durationMs) + FINISH_SLACK_MS + 0.5
+  const late = media.durationMs + FINISH_SLACK_MS + 0.1
   assert.throws(() => readAttempt({ ...report, toMs: late }, media), /set-down/)
   const s = new Solve({ state: report.state, pose: FACES, source: 'import' }, () => {})
   s.media = media

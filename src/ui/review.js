@@ -13,10 +13,7 @@ const offset = () => active?.media?.firstPtsMs ?? 0
 const playhead = () => Math.max(0, Math.round(clip.currentTime * 1000 - offset()))
 function seek(atMs) {
   clip.pause()
-  // The player clamps a seek past its end; clamp the target as well, so that
-  // a finish stamped just after the last picture still counts as our own seek.
-  const end = Number.isFinite(clip.duration) ? clip.duration : Infinity
-  seekTarget = Math.min(end, Math.max(0, atMs + offset()) / 1000)
+  seekTarget = Math.max(0, atMs + offset()) / 1000
   clip.currentTime = seekTarget
 }
 
