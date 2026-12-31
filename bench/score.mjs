@@ -5,7 +5,7 @@ import { reference } from '../operator/scan.mjs'
 import { scoreCovered } from '../operator/covered.mjs'
 
 const invert = (m) => (m.endsWith('2') ? m : m.endsWith("'") ? m[0] : m + "'")
-const stateAt = (truth, atMs) =>
+export const stateAt = (truth, atMs) =>
   reference(
     truth
       .filter((t) => t.to > atMs)

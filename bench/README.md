@@ -16,6 +16,37 @@ node bench/pilot.mjs summary "$work/results"
 
 The summary exits 1 for an incomplete set, including an intentional subset. A successful task means it produced a valid pair of measurements. Inspect the scores even when every task succeeded. A failure to acquire a resting camera, for example, is a failed task. A valid decode with no confirmations is a measured result.
 
+## Compare two result sets
+
+A faster search can still be a regression. After changing the code, measure the same cases again into a new directory, then name both sets and everything that is meant to differ:
+
+```sh
+node bench/pilot.mjs compare "$work/old" on "$work/new" on source=OLD_FINGERPRINT
+node bench/pilot.mjs compare "$work/new" off "$work/new" on glide=false
+```
+
+Each set is a results directory and the variant to read from it. Every `NAME=BASE_VALUE` declares one difference and the value the base set has. `source` is the fingerprint printed by `stage` or `summary` in the older tree, and it is stored in each of its results. Any other name is a search option, and `absent` means that the base did not have that option. The candidate set must come from the tree that runs the command, with its current settings.
+
+A pair is compared only if case, seed, clip settings, input digest, machine type and Node version match, and the options differ exactly as declared. One report holds one machine type and one Node version. Everything else is listed by index and set under `missing`, `failed`, `stale` (another source fingerprint), `invalid` (unreadable, malformed or contradictory) or `mismatched`, and stays out of the totals.
+
+The report scores the saved log again against the case fixture with this tree's [scorer](score.mjs) and rejects the record if any score field differs. The log preserves the order of events at the same timestamp and the stickers after each recovery. For older records without a log, the report tries a bounded number of event orders using the confirmed moves, gaps and finish flag. It checks whether the claimed ending is possible when the last recovery has wrong stickers. Search time, memory and suggestions are measured separately from the log. A change to the scorer or the fixture makes older results invalid, so measure them again. `case` and `summary` make the same check.
+
+For a tiny example, measure case 0 and compare its two variants:
+
+```sh
+work=$(mktemp -d)
+node bench/pilot.mjs case 0 "$work/results"
+node bench/pilot.mjs compare "$work/results" off "$work/results" on glide=false
+```
+
+The report starts with `"label": "PARTIAL: 1 of 24 cases compared"` and `"passed": false`, lists the 23 missing cases for each set, and exits 1. Then each case has:
+
+- `searchMs` per direction and `peakKiB`, each with base, candidate and ratio. A ratio below 1 is faster or smaller. One pair is one noisy measurement, so do not read a small change as a speed gain.
+- `worse` and `better`: the checks that moved. More wrong turns, guesses, silent omissions, missed turns, recovery errors or gaps are worse. So is losing a right turn, an exact sequence, a cover pass or the right ending. Losing a verified finish is worse only if the base case was safe, and gaining one is better only if the candidate case is safe: to stop verifying a log with a gap is not a loss. Time and memory never appear here.
+- `base` and `candidate`: the confirmed `moves`, each blind interval in `intervals`, and the counts behind those checks. `openMs` is the total length of the intervals. It is shown but not judged. The finish time is not judged either, and the report leaves it out.
+
+`passed` needs all 24 cases compared, no case that got worse and no unsafe candidate case. A candidate that replaces a guess with an honest gap is listed as both better and worse, so read that case. Speed cannot make up for either list.
+
 ## Check a generated WebM in Chrome
 
 Run one case at a time. This separate local diagnostic requires desktop Chrome. The default executable is the standard Mac installation. Set `CHROME` to the executable path for another local installation.
