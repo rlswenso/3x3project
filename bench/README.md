@@ -63,9 +63,9 @@ Start with the two warm-ups for the Chrome workflow. Both generate the same two 
 
 Compare `analysisMs` separately from generation and encoding. The direction times overlap. For a worker that ended early, the last progress report is a lower bound on frames processed. Neither a finished search nor 100% coverage implies a correct solve. The generated file bypasses the camera, scanning and live timing.
 
-The [driver](chrome.mjs) serves generated RGBA pictures in order on an ephemeral loopback port. It supplies the scan and offsets the clock so the first encoded frame has timestamp zero. Node keeps the script, cover bounds and true camera positions. The [test page](chrome-page.js) encodes VP8 WebM in memory at a requested 12 Mbps. For numbered cases it runs the real first reader and one first-stage search per direction, serially, even if the first reader succeeds. It merges interim reports and final traces. Numbered cases skip concurrent scheduling, early settlement, deeper passes and bridging. The worker's blind intervals are video-relative. The score and matched turns are relative to the solve start.
+The [driver](chrome.mjs) serves generated RGBA pictures in order on an ephemeral loopback port. It supplies the scan and offsets the clock so the first encoded frame has timestamp zero. Node keeps the script, cover bounds and true camera positions. The [test page](chrome-page.js) encodes VP8 WebM in memory at a requested 12 Mbps. For numbered and weak-seam cases it runs the real first reader and one first-stage search per direction, serially, even if the first reader succeeds. It merges interim reports and final traces. These cases skip concurrent scheduling, early settlement, deeper passes and bridging. The worker's blind intervals are video-relative. The score and matched turns are relative to the solve start.
 
-Chrome runs headless with a fresh temporary profile and camera and microphone access disabled for this page. The load waits up to three minutes for the worker result, or six for the longer 60 fps endings below. The [longer sequences](#longer-sequences) have their own limits. Chrome exits after printing the DOM. At the time limit the driver stops the Chrome it started, after up to five more seconds for a page that is about to be printed. A run whose result was not finished at the limit fails as a timeout, even if it prints one in those seconds: the longer sequences still print their JSON, every other case exits 1 with a message. If the result was complete but Chrome would not close, the longer sequences are still scored and every other case exits 1. The profile is removed after exit. No test page, input or output is added to the app server or the Hydra stage. A failed clock or safety check exits 1 after printing the score. Inspect `exact`, `coverPass` and any open spans separately.
+Chrome runs headless with a fresh temporary profile and camera and microphone access disabled for this page. The load waits up to three minutes for the worker result, six for the longer 60 fps endings below, or 280 seconds for the weak-seam cases. The [longer sequences](#longer-sequences) have their own limits. Chrome exits after printing the DOM. At the time limit the driver stops the Chrome it started, after up to five more seconds for a page that is about to be printed. A run whose result was not finished at the limit fails as a timeout, even if it prints one in those seconds: the longer sequences still print their JSON, every other case exits 1 with a message. If the result was complete but Chrome would not close, the longer sequences are still scored and every other case exits 1. The profile is removed after exit. No test page, input or output is added to the app server or the Hydra stage. A failed clock or safety check exits 1 after printing the score. Inspect `exact`, `coverPass` and any open spans separately.
 
 ### Matched endings after U2 R2
 
@@ -149,6 +149,26 @@ Each task generates its pictures on that machine twice, once in each fresh Node 
 - Each direction reports resting-view acquisition, the decoder step loop, trace time and progress every 50 frames plus the last frame. Loop time includes lightweight instrumentation and progress output. Fit time is nested inside the beam search. Other beam time includes transitions, evidence measurement, state scoring and pruning. The residual includes pixel work, adaptation and loop overhead. Wall time stops after log validation, before observer scoring and serialization.
 - The [generated test](../tests/decoder.test.js) requests six turns at seed 101. Its script builder can exceed that count. It uses 640×360 at 60 fps, four exposure samples and acquire alone. We keep its smaller search of 700 states, width 60 and 32 cameras, its start clock and 300 ms tail, and its every-fourth resting frame after acquisition. We use the current restingCamera fallback for shaded faces. No late acquisition is attempted.
 - [Chrome](../src/offline/decoder/video.js) decodes media, uses canvases up to 1280 pixels and locates at up to 640. It can retry acquisition into the first 600 ms and filters intervals below 7 ms. [Analysis](../src/offline/analysis.js) starts with another reader and can run concurrent directions with interim traces, different endpoints, deeper stages and a bridge. Its first stage uses 2500 states, width 90 and 48 cameras. This benchmark runs one serial pair of final traces with no media decode, first reader, early settlement, bridge or deeper pass. The backward origin is the decoder's solved assumption. The fixture's final state, cameras, script, cover bounds and truth never enter the decoder.
+
+## Weak seams
+
+On the ordinary clips 87 to 93% of the sticker-edge points the decoder checks are dark. On a stickerless cube with weak grooves far fewer are, and a cube in plain view is then taken for hidden. The named `weakCases` in [the case table](cases.mjs) show that fault on generated pixels. They sit outside the numbered pilot and are never staged as tasks.
+
+```sh
+node bench/run.mjs weak-10 on
+node bench/run.mjs weak-10-patch on
+node bench/run.mjs weak-40 on
+node bench/run.mjs weak-40-patch on
+node bench/chrome.mjs weak-10
+```
+
+- The [generator](../tests/fixtures/solve-clip.js) option `seams` draws touching stickers with thin, light lines, a dark hole where four meet and no line on the outer edges. `palette` and `ambient` inside it set bright plastic and even light. `restMs` adds a pause before every turn. Without these options every clip keeps its old pixels.
+- `patches` lays a finger over two to four stickers of one side for 100 to 600 ms, at rest or during a turn. The cube stays in view, so a patch is not a cover and the score asks for no gap. A patch case differs from its partner only by those fingers.
+- The pictures are 640x480 at 30 fps with 66 pixels to a sticker. At 480x270 lines this light are too faint for the resting check to find the cube at all.
+- [The test suite](../tests/weak-seams.test.js) decodes `weak-10` and records today's lost turns as a known limit. `weak-40` runs in Node only and has its own limits of 1,200 frames and 60 minutes.
+- Each direction in the output lists the `steps` it read and its count of `unseen` pictures. That count includes pictures where the decoder held the beam and pictures the search evaluated with fewer than three stickers seen. Compare the steps with `score.confirmed` to tell turns that were lost to gaps from turns that were misread.
+
+The look imitates one kind of stickerless cube at one camera distance. It says nothing about other cubes, light or motion blur.
 
 ## Reading the score
 

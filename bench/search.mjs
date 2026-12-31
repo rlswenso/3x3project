@@ -125,6 +125,9 @@ function direction({ frames, initialState, colors, endMs }, options, backward, c
       maxRows,
       progress,
       blind: reading.blind,
+      // What this search read, before gaps decide what the log may keep.
+      steps: reading.steps,
+      unseen: heldFrames + search.frames.filter((f) => f.seen < 3).length,
       samples: detailed ? samples : undefined,
     },
   }

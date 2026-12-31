@@ -1,6 +1,6 @@
 // Node only. Keep case selection separate from the allowlist served at /input.
 import { solveClip } from '../tests/fixtures/solve-clip.js'
-import { cases } from './cases.mjs'
+import { cases, weakCases } from './cases.mjs'
 
 // Longer fixed clips. Only these may pass the usual 450 frames or 180 s.
 // The two natural-length solves turn at an ordinary pace, not a fast one.
@@ -24,10 +24,12 @@ const sequences = {
 
 export function chromeCase(id) {
   const sequence = Object.hasOwn(sequences, id) ? sequences[id] : null
+  // The forty-turn cases do not fit the frame limit here.
+  const weak = /^weak-10(-patch)?$/.test(id)
   const named = /^(warmup|visible|covered|late|undo|desk|lookback|lookback-grip)-(30|60)$/.exec(id)
-  if (!named && !sequence && (!/^\d+$/.test(id) || !cases[id]))
+  if (!named && !sequence && !weak && (!/^\d+$/.test(id) || !cases[id]))
     throw Error(
-      'Expected 0–23, ten-30, ten-60, long-clean-30, long-cover-30 or warmup, visible, covered, late, undo, desk, lookback or lookback-grip with -30 or -60',
+      'Expected 0–23, ten-30, ten-60, long-clean-30, long-cover-30, weak-10, weak-10-patch or warmup, visible, covered, late, undo, desk, lookback or lookback-grip with -30 or -60',
     )
   const warmup = named?.[1] === 'warmup'
   const late = named?.[1] === 'late'
@@ -50,7 +52,7 @@ export function chromeCase(id) {
         }
       : sequence
         ? { ...cases[0], ...sequence }
-        : cases[id],
+        : (weakCases[id] ?? cases[id]),
   )
   const { initialState, colors, endMs, width, height, fps, times } = clip
   // Obscure the end and the entire post-roll, beyond the 600 ms
@@ -72,7 +74,8 @@ export function chromeCase(id) {
   // three search stages. Give both members the same budget per frame.
   const { maxFrames, timeoutMs } = sequence ?? {
     maxFrames: 450,
-    timeoutMs: finalHold ? 180000 * (fps / 30) : 180000,
+    // The weak-seam cases run one serial pair of searches on larger pictures.
+    timeoutMs: weak ? 280000 : finalHold ? 180000 * (fps / 30) : 180000,
   }
   const input = {
     useCoordinator: !!(named || sequence),
@@ -82,5 +85,5 @@ export function chromeCase(id) {
     times: times.map((t) => t + startMs),
     options: { initialState, colors, startMs, endMs: endMs + startMs, source: 'automatic' },
   }
-  return { clip, input, warmup, finalHold, sequence, maxFrames, timeoutMs }
+  return { clip, input, warmup, finalHold, sequence, weak, maxFrames, timeoutMs }
 }
