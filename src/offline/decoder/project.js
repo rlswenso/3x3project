@@ -212,88 +212,150 @@ function gather(p, view, points, at, cut, moving, eye, out, slot) {
   return true
 }
 
-/** Evidence tables for a resting cube and all partly turned layers. */
+/**
+ * Evidence tables for a resting cube and all partly turned layers, seen from
+ * every camera of the beam. The cameras lie side by side in each table, so one
+ * pass over a state's stickers adds up its score at all of them.
+ */
 export class Evidence {
-  constructor() {
-    this.rest = new Float32Array(54 * 6)
+  constructor(cameras) {
+    this.cameras = cameras
+    // Indexed by sticker, color and camera. Zero where a camera sees nothing.
+    this.rest = new Float32Array(54 * 6 * cameras)
     this.shown = new Uint8Array(54)
-    this.edges = new Float32Array(54)
-    this.seams = new Float32Array(SLOTS)
-    this.restList = []
+    this.seams = new Float32Array(SLOTS * cameras)
     this.layers = turning.map((t) =>
-      t ? { scores: new Float32Array(21 * 6), list: new Int16Array(21), n: 0 } : null,
+      t ? { scores: new Float32Array(21 * 6 * cameras), shown: new Uint8Array(21) } : null,
     )
+    this.edges = new Float32Array(54)
+    this.patch = new Float32Array(6)
+    this.total = new Float64Array(cameras)
+    this.fixed = Array.from({ length: 6 }, () => new Float64Array(cameras))
+    this.known = new Uint8Array(6)
+    this.scores = new Float32Array(SLOTS * cameras)
+    this.scored = new Uint8Array(SLOTS)
+    this.sums = new Float64Array(cameras)
+    this.found = new Int32Array(3)
   }
 
-  measure(p, view) {
+  /** Measure one picture from each of these cameras. */
+  measure(cameras, view) {
+    this.count = cameras.length
+    this.rest.fill(0)
+    this.shown.fill(0)
+    for (const layer of this.layers) {
+      layer?.scores.fill(0)
+      layer?.shown.fill(0)
+    }
+    cameras.forEach((p, k) => this.look(p, k, view))
+  }
+
+  look(p, camera, view) {
+    const { cameras, patch } = this
+    const store = (scores, i) => {
+      for (let c = 0; c < 6; c++) scores[(6 * i + c) * cameras + camera] = patch[c]
+    }
     const eye = eyeOf(p)
     const [ex, ey, ez] = eye.map((v) => (v * p.s) / p.f)
     const limit = FACING + (1.5 * p.s) / p.f
-    this.restList.length = 0
+    const visible = new Uint8Array(54)
     let base = 0
     for (let i = 0; i < 54; i++) {
       const j = 3 * i
-      const visible = restNormals[j] * ex + restNormals[j + 1] * ey + restNormals[j + 2] * ez >= limit
-      this.shown[i] = visible ? 1 : 0
-      if (!visible) continue
-      gather(p, view, rest, i * PROBES * 3, null, false, eye, this.rest, 6 * i)
+      if (!(restNormals[j] * ex + restNormals[j + 1] * ey + restNormals[j + 2] * ez >= limit)) continue
+      visible[i] = this.shown[i] = 1
+      gather(p, view, rest, i * PROBES * 3, null, false, eye, patch, 0)
+      store(this.rest, i)
       this.edges[i] = rim(p, view, edges, i * EDGES * 3)
       base += this.edges[i]
-      this.restList.push(i)
     }
-    this.seams[0] = base
+    this.seams[camera] = base
     for (let slot = 1; slot < OUTER; slot++) {
       const t = turning[slot]
       const layer = this.layers[slot]
-      layer.n = 0
       let sum = base
-      for (const i of t.list) if (this.shown[i]) sum -= this.edges[i]
+      for (const i of t.list) if (visible[i]) sum -= this.edges[i]
       for (let m = 0; m < t.list.length; m++) {
         const j = 3 * m
         if (t.facing[j] * ex + t.facing[j + 1] * ey + t.facing[j + 2] * ez < limit) continue
-        if (!gather(p, view, t.points, m * PROBES * 3, t, true, eye, layer.scores, 6 * layer.n)) continue
-        layer.list[layer.n++] = t.list[m]
+        if (!gather(p, view, t.points, m * PROBES * 3, t, true, eye, patch, 0)) continue
+        layer.shown[m] = 1
+        store(layer.scores, m)
         sum += rim(p, view, t.rims, m * EDGES * 3)
       }
-      this.seams[slot] = sum
+      this.seams[slot * cameras + camera] = sum
     }
   }
 
-  // Score one state in every slot the search still needs.
-  score(state, wanted, out) {
-    let total = 0
-    const { rest: table, restList } = this
-    for (let j = 0; j < restList.length; j++) {
-      const i = restList[j]
-      total += table[6 * i + state[i]]
+  /** Choose the state that `score` adds up. */
+  read(state) {
+    const { rest: table, shown, total, cameras, count } = this
+    this.state = state
+    this.known.fill(0)
+    this.scored.fill(0)
+    total.fill(0)
+    for (let i = 0; i < 54; i++) {
+      if (!shown[i]) continue
+      const at = (6 * i + state[i]) * cameras
+      for (let k = 0; k < count; k++) total[k] += table[at + k]
     }
-    out[0] = total + this.seams[0]
-    for (let face = 0; face < 6; face++) {
-      const first = 1 + face * 2 * (BINS - 1)
-      const last = first + 2 * (BINS - 1)
-      let fixed = NaN
-      for (let slot = first; slot < last; slot++) {
-        const slice =
-          OUTER +
-          (face % 3) * 2 * (BINS - 1) +
-          (face < 3 ? slot - first : (slot - first + BINS - 1) % (2 * (BINS - 1)))
-        if (!(wanted[slot] > -Infinity) && !(wanted[slice] > -Infinity)) continue
-        if (Number.isNaN(fixed)) {
-          fixed = total
-          for (const i of members[face]) if (this.shown[i]) fixed -= table[6 * i + state[i]]
-        }
-        const { scores, list, n } = this.layers[slot]
-        let sum = fixed
-        for (let m = 0; m < n; m++) sum += scores[6 * m + state[list[m]]]
-        out[slot] = sum + this.seams[slot]
+    this.finish(0, total)
+  }
+
+  // The stickers outside one outer layer. All of its slots share them.
+  outside(face) {
+    const fixed = this.fixed[face]
+    if (this.known[face]) return fixed
+    const { rest: table, shown, state, cameras, count } = this
+    this.known[face] = 1
+    fixed.set(this.total)
+    for (const i of members[face]) {
+      if (!shown[i]) continue
+      const at = (6 * i + state[i]) * cameras
+      for (let k = 0; k < count; k++) fixed[k] -= table[at + k]
+    }
+    return fixed
+  }
+
+  finish(slot, sums) {
+    const { seams, scores, count } = this
+    const at = slot * this.cameras
+    for (let k = 0; k < count; k++) scores[at + k] = sums[k] + seams[at + k]
+    this.scored[slot] = 1
+    return at
+  }
+
+  /** Score the state in one slot. Returns where `scores` holds its cameras. */
+  score(slot) {
+    const { scores, sums, found, cameras, count } = this
+    if (this.scored[slot]) return slot * cameras
+    if (slot >= OUTER) {
+      // The two layers share no stickers, so their changes simply add up.
+      const a = this.score(pairs[slot][0])
+      const b = this.score(pairs[slot][1])
+      const at = slot * cameras
+      for (let k = 0; k < count; k++) scores[at + k] = scores[a + k] + scores[b + k] - scores[k]
+      this.scored[slot] = 1
+      return at
+    }
+    const { state } = this
+    const { list } = turning[slot]
+    const { scores: table, shown } = this.layers[slot]
+    sums.set(this.outside(slotInfo[slot].face))
+    // Three stickers at a time, in order, so that each sum rounds the same way.
+    let n = 0
+    for (let m = 0; m < list.length; m++)
+      if (shown[m]) {
+        found[n++] = (6 * m + state[list[m]]) * cameras
+        if (n < 3) continue
+        n = 0
+        const [a, b, c] = found
+        for (let k = 0; k < count; k++) sums[k] = sums[k] + table[a + k] + table[b + k] + table[c + k]
       }
-    }
-    // The two layers share no stickers, so their changes simply add up.
-    for (let slot = OUTER; slot < SLOTS; slot++)
-      if (wanted[slot] > -Infinity) out[slot] = out[pairs[slot][0]] + out[pairs[slot][1]] - out[0]
+    for (let j = 0; j < n; j++) for (let k = 0; k < count; k++) sums[k] += table[found[j] + k]
+    return this.finish(slot, sums)
   }
 }
-
 // Everything a slot shows, in one flat list: the unturned stickers first and
 // then those of the turning layers.
 const scenes = slotInfo.map((_, slot) => {
@@ -317,6 +379,7 @@ const scenes = slotInfo.map((_, slot) => {
       ]),
     )
   const ids = Uint8Array.from(patches, ([i]) => i)
+  const still = ids.length - turned.reduce((n, t) => n + t.list.length, 0)
   const facing = new Float32Array(patches.length * 3)
   const points = new Float32Array(patches.length * PATCH * 3)
   patches.forEach(([, normal, inner, outer], n) => {
@@ -324,12 +387,15 @@ const scenes = slotInfo.map((_, slot) => {
     points.set(inner.subarray(0, PROBES * 3), n * PATCH * 3)
     points.set(outer.subarray(0, EDGES * 3), (n * PATCH + PROBES) * 3)
   })
-  return { ids, facing, points }
+  return { ids, still, facing, points }
 })
 
+/** Room to keep what the unturned stickers score at one camera in one picture. */
+export const fitMemo = () => new Float64Array(54 * 7).fill(NaN)
+
 /** Evidence for one state in one slot, used while fitting the camera. */
-export function fitScore(p, view, state, slot) {
-  const { ids, facing, points } = scenes[slot]
+export function fitScore(p, view, state, slot, memo = null) {
+  const { ids, still, facing, points } = scenes[slot]
   const { cells, table, grooves, seams } = view
   const { w, h, f, s } = p
   const [r0, r1, r2] = p.r
@@ -349,6 +415,12 @@ export function fitScore(p, view, state, slot) {
     const j = 3 * n
     if (facing[j] * ex + facing[j + 1] * ey + facing[j + 2] * ez < limit) continue
     const color = state[ids[n]]
+    const known = memo && n < still ? 7 * ids[n] : -1
+    if (known >= 0 && memo[known + color] === memo[known + color]) {
+      total += memo[known + color]
+      if (seams) total += memo[known + 6]
+      continue
+    }
     let at = n * PATCH * 3
     let sum = 0
     let k = 0
@@ -362,7 +434,9 @@ export function fitScore(p, view, state, slot) {
       if (u < 1 || v < 1 || u >= w - 1 || v >= h - 1) continue
       sum += table[6 * cells[v * w + u] + color]
     }
-    total += soften(sum / PROBES)
+    const inner = soften(sum / PROBES)
+    total += inner
+    if (known >= 0) memo[known + color] = inner
     if (!seams) continue
     sum = 0
     for (; k < PATCH; k++, at += 3) {
@@ -375,7 +449,9 @@ export function fitScore(p, view, state, slot) {
       if (u < 1 || v < 1 || u >= w - 1 || v >= h - 1) continue
       sum += seams[grooves[v * w + u]]
     }
-    total += edgeCurve[Math.max(0, Math.min(511, ((sum / EDGES + 2.5) * 511) / 5)) | 0]
+    const outer = edgeCurve[Math.max(0, Math.min(511, ((sum / EDGES + 2.5) * 511) / 5)) | 0]
+    total += outer
+    if (known >= 0) memo[known + 6] = outer
   }
   return total
 }

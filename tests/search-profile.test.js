@@ -106,12 +106,12 @@ test('comparison totals count real evidence calls and a held cover never reuses 
         if (name === 'score') rows.push([count, cameras])
         sample(name, count, cameras)
       }
-      for (const evidence of search.evidence) {
-        const score = evidence.score.bind(evidence)
-        evidence.score = (...args) => {
-          calls++
-          return score(...args)
-        }
+      // One read scores a state at every measured camera.
+      const { evidence } = search
+      const read = evidence.read.bind(evidence)
+      evidence.read = (state) => {
+        calls += evidence.count
+        return read(state)
       }
       for (const t of [20, 40, 60, 80]) decoder.step(first, t)
       const totals = sample.snapshot()

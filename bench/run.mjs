@@ -38,7 +38,18 @@ export function measure(id, variant, options, detailed = false) {
   )
   const wallMs = Math.round(performance.now() - started)
   const peakKiB = process.resourceUsage().maxRSS
-  return { id, options, digest, renderMs, wallMs, peakKiB, directions, suggested, score: score(log, clip) }
+  return {
+    id,
+    options,
+    digest,
+    renderMs,
+    wallMs,
+    peakKiB,
+    directions,
+    suggested,
+    log,
+    score: score(log, clip),
+  }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [id, variant] = process.argv.slice(2)
