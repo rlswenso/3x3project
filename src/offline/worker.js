@@ -1,4 +1,5 @@
 import { decode } from './media.js'
+import { decodeSolve, decodeSpan } from './decoder/video.js'
 import { Reconstructor } from './reconstruct.js'
 import { canRefine, chooseRefinement } from './refine.js'
 import { detect } from '../vision/detect.js'
@@ -99,10 +100,15 @@ export async function reconstructVideo(blob, options, crop) {
   return { ...selected, refinement, wallMs: performance.now() - began }
 }
 
-self.onmessage = async ({ data: { blob, options } }) => {
+self.onmessage = async ({ data: { blob, options, settings } }) => {
   try {
-    self.postMessage(await reconstructVideo(blob, options))
+    const report = (state) => self.postMessage(state)
+    self.postMessage(
+      settings
+        ? await (settings.span ? decodeSpan : decodeSolve)(blob, options, settings, null, report)
+        : await reconstructVideo(blob, options),
+    )
   } catch (error) {
-    self.postMessage({ error: error.message || 'Could not analyze the video.' })
+    self.postMessage({ error: error.message || 'Could not analyze the video.', lookback: error.lookback })
   }
 }

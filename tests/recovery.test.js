@@ -1,0 +1,576 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { reference } from '../operator/scan.mjs'
+import { score } from '../bench/score.mjs'
+import { SOLVED, turn } from '../src/cube.js'
+import { merge } from '../src/offline/analysis.js'
+import { Decoder } from '../src/offline/decoder/decoder.js'
+import { Readings, turnsOf } from '../src/offline/decoder/readings.js'
+import {
+  checkpoints,
+  observeCube,
+  obscured,
+  restSample,
+  terminalRuns,
+  uniqueRest,
+} from '../src/offline/decoder/recovery.js'
+import { Search } from '../src/offline/decoder/search.js'
+import { slotOf } from '../src/offline/decoder/project.js'
+import { blindSpans, trace } from '../src/offline/decoder/trace.js'
+import { readLog } from '../src/offline/record.js'
+import { replay } from '../src/trial.js'
+import { rejoin } from '../src/offline/decoder/bridge.js'
+import { DEFAULT } from '../src/vision/colors.js'
+import { renderFree } from './fixtures/free-fixture.js'
+import { detectedFrame } from './fixtures/frame.js'
+import { restingCamera } from '../src/offline/decoder/resting.js'
+
+const pose = 'URFDLB'
+const state = turn(SOLVED, "F'")
+const options = { initialState: turn(state, "R'"), startMs: 0, endMs: 1000, source: 'automatic' }
+const gap = { from: 220, to: 650 }
+const view = (atMs, checkpoint = state) => ({ atMs, checkpoint })
+const good = checkpoints([view(680), view(700), view(720)])
+const moves = (log) => log.events.filter((e) => e.type === 'move').map((e) => e.move)
+const read = (r) => readLog({ ...r.events(options), initialState: options.initialState })
+function reading(extra = {}) {
+  return {
+    steps: [
+      { face: 1, prime: 0, from: 80, to: 190 },
+      { face: 2, prime: 0, from: 740, to: 850 },
+    ],
+    poses: [{ atMs: 0, pose }],
+    blind: [gap],
+    checks: good,
+    ...extra,
+  }
+}
+
+test('a flat sticker-colored cover cannot become a visible face or checkpoint', () => {
+  const camera = { w: 240, h: 180, s: 18, f: 300, x: 120, y: 90, r: [1, 0, 0], d: [0, -1, 0], z: [0, 0, 1] }
+  const cube = { text: SOLVED, cells: Uint8Array.from(SOLVED, (c) => pose.indexOf(c)) }
+  const table = Float32Array.from([-4, -4, 5, -4, -4, -4])
+  const view = { cells: new Uint16Array(240 * 180), grooves: new Uint8Array(240 * 180), table }
+  const box = [0, 0, 240, 180]
+  assert.deepEqual(observeCube(camera, cube, view, box), { seen: 0, checkpoint: null })
+  view.grooves.fill(20)
+  assert.deepEqual(observeCube(camera, cube, view, box), { seen: 9, checkpoint: null })
+  assert.equal(observeCube(camera, cube, view, [0, 0, 10, 10]).seen, 0)
+})
+
+test('weak structure can continue a track but cannot restart one', () => {
+  const camera = { w: 100, h: 100, x: 50, y: 50, s: 10 }
+  const map = new Uint8Array(100 * 100)
+  assert.ok(obscured(camera, map, false))
+  map.fill(20, 5040, 5060)
+  assert.equal(obscured(camera, map, false), false)
+  assert.ok(obscured(camera, map, true))
+  map.fill(20)
+  assert.equal(obscured(camera, map, true), false)
+})
+
+test('a held frame advances the evidence clock but leaves the full interval for motion', () => {
+  const camera = { x: 70, y: 50, s: 15, r: [1, 0, 0], d: [0, -1, 0], z: [0, 0, 1] }
+  const run = (at, heldUntil) => {
+    const search = new Search(SOLVED, camera, 0, { cameras: 1, settle: 100 })
+    search.heldUntil = heldUntil
+    search.fit = () => [{ camera, parent: 0 }]
+    search.evidence[0] = {
+      measure() {},
+      score(_cells, _before, out) {
+        out.fill(100)
+      },
+    }
+    search.step({}, at)
+    assert.equal(search.at, at)
+    assert.equal(search.heldUntil, null)
+    return search.rows[0].value
+  }
+  const back = run(1020, 1000)
+  const short = run(20)
+  assert.equal(back[0], 20)
+  assert.equal(back[0], short[0])
+  assert.equal(run(1020)[0], 100)
+  const far = slotOf(0, 0, 8)
+  assert.equal(short[far], -Infinity)
+  assert.ok(Number.isFinite(back[far]))
+})
+
+test('a recording that ends under cover retains the loss and freezes search and learning', () => {
+  const camera = { w: 160, h: 120, x: 80, y: 60, s: 15, f: 250, r: [1, 0, 0], d: [0, -1, 0], z: [0, 0, 1] }
+  const decoder = new Decoder({
+    initialState: SOLVED,
+    colors: Array.from({ length: 6 }, (_, i) => [30 * i, 100, 240 - 20 * i]),
+    options: { cameras: 2, states: 5, rounds: 0, keep: 1, regrips: 0 },
+  })
+  const frame = {
+    width: camera.w,
+    height: camera.h,
+    data: new Uint8ClampedArray(camera.w * camera.h * 4).fill(160),
+  }
+  decoder.learn(frame, camera)
+  decoder.begin(0)
+  decoder.step(frame, 20)
+  const { search } = decoder
+  const rows = search.rows
+  const history = decoder.past.length
+  for (const time of [40, 100, 180, 300]) decoder.step(frame, time)
+  assert.equal(search.rows, rows)
+  assert.equal(decoder.past.length, history)
+  assert.equal(search.frames.length, 1)
+  assert.deepEqual(trace(search).blind, [{ from: 20, to: 300 }])
+  assert.deepEqual(trace(search, true).blind, [{ from: -300, to: -20 }])
+  assert.equal(trace(search).to, 300)
+})
+
+test('brief glimpses, duplicate timestamps and a second dropout cannot close a loss', () => {
+  const show = (atMs) => ({ atMs, seen: 10 })
+  const hide = (atMs) => ({ atMs, seen: 0 })
+  const frames = [show(0), hide(130), show(180), show(200), hide(220), show(250), show(250), show(300)]
+  assert.deepEqual(blindSpans(frames), [{ from: 0, to: 300 }])
+  frames.push(show(450), show(475), show(500))
+  assert.deepEqual(blindSpans(frames), [{ from: 0, to: 450 }])
+  assert.deepEqual(blindSpans([show(0), hide(50), show(100)]), [])
+})
+
+test('resting evidence must be consecutive, consistent and translated from reverse time', () => {
+  assert.deepEqual(checkpoints([view(-720), view(-700), view(-680)], true), good)
+  for (const frames of [
+    [view(0), view(20), view(20)],
+    [view(0), view(10), view(20)],
+    [view(0), view(20), view(130)],
+    [view(0), view(20, SOLVED), view(40)],
+    [view(0), view(20, null), view(40)],
+  ])
+    assert.deepEqual(checkpoints(frames), [])
+})
+
+test('a recovery needs two timely matching observations of the state after the loss', () => {
+  for (const checks of [
+    undefined,
+    [],
+    checkpoints([view(100), view(120), view(140)]),
+    checkpoints([view(680, SOLVED), view(700, SOLVED), view(720, SOLVED)]),
+    checkpoints([view(650), view(670), view(690)]),
+  ]) {
+    const r = new Readings(options)
+    r.add(reading(), false)
+    r.add(reading({ checks }), true)
+    const log = read(r)
+    assert.deepEqual(moves(log), ['R'])
+    assert.equal(replay(log).gap, true)
+    assert.equal(replay(log).state, state)
+  }
+  const r = new Readings(options)
+  r.add(reading(), false)
+  r.add(reading(), true)
+  const log = read(r)
+  assert.deepEqual(moves(log), ['R', 'F'])
+  const recovery = log.events.find((e) => e.type === 'recovery')
+  assert.equal(recovery.atMs, 720)
+  assert.equal(recovery.state, state)
+  assert.equal(replay(log).verified, false)
+})
+
+test('a late report of a cover vetoes cached turns, including after another clear pass', () => {
+  const r = new Readings(options)
+  r.add(reading({ blind: [] }), false)
+  r.add(reading({ blind: [] }), true)
+  assert.equal(r.complete(), true)
+  r.add(reading({ blind: [{ from: 220, to: 820 }] }), true)
+  r.add(reading({ blind: [] }), false)
+  assert.deepEqual(moves(read(r)), ['R'])
+  assert.equal(replay(read(r)).gap, true)
+})
+
+test('a bridge realigns rest cameras when its step count changes', () => {
+  const before = { steps: [1, 2, 3, 4], poses: [], rests: ['a', 'b', 'c', 'd', 'e'] }
+  const span = { fromMs: 250, toMs: 650 }
+  for (const [moves, rests, expected] of [
+    ['L', undefined, ['a', 'b', 'd', 'e']],
+    ['L B R', ['x', null, 'y', 'z'], ['a', 'x', null, 'y', 'z', 'e']],
+    ['L B R', undefined, ['a', 'b', null, null, 'd', 'e']],
+    ['', undefined, ['a', 'b', 'e']],
+  ]) {
+    const joined = rejoin(
+      before,
+      [1, 3],
+      { steps: moves.split(' ').filter(Boolean), poses: [], rests },
+      span,
+      false,
+    )
+    assert.equal(joined.rests.length, joined.steps.length + 1)
+    assert.deepEqual(joined.rests, expected)
+  }
+})
+
+test('clear observations supersede a one-sided bridge in either arrival order', () => {
+  for (const first of [false, true]) {
+    const r = new Readings(options)
+    r.add(reading({ blind: [{ from: 725, to: 865 }] }), first, true)
+    r.add(reading({ blind: [] }), !first)
+    assert.deepEqual(moves(read(r)), ['R'])
+    r.add(reading({ blind: [] }), first)
+    assert.deepEqual(moves(read(r)), ['R', 'F'])
+    assert.ok(r.complete())
+  }
+})
+
+test('a valid timing pair replaces a rejected pair after loss', () => {
+  for (const first of [true, false])
+    for (const retryFirst of [true, false]) {
+      const r = new Readings(options)
+      const late = reading()
+      late.steps[1].to = 990
+      r.add(late, first)
+      if (retryFirst) r.add(reading(), first)
+      r.add(reading(), !first)
+      if (!retryFirst) r.add(reading(), first)
+      const log = read(r)
+      assert.deepEqual(moves(log), ['R', 'F'])
+      assert.equal(log.events.filter((e) => e.type === 'move').at(-1).atMs, 850)
+      assert.equal(replay(log).verified, false)
+    }
+})
+
+test('a shifted cube inside the crop resumes tracking without erasing the cover', () => {
+  const initialState = 'R U B L D F'.split(' ').reduce(turn, SOLVED)
+  const first = detectedFrame(renderFree(initialState))
+  const camera = restingCamera(first, initialState, DEFAULT)
+  assert.ok(camera)
+  const decoder = new Decoder({
+    initialState,
+    colors: DEFAULT,
+    options: { cameras: 6, states: 30, rounds: 2, keep: 2, regrips: 0 },
+  })
+  decoder.learn(first, camera)
+  decoder.begin(0)
+  decoder.step(first, 20)
+  const blank = { ...first, data: new Uint8ClampedArray(first.data.length).fill(120), faces: undefined }
+  for (const t of [40, 120, 220]) decoder.step(blank, t)
+  assert.equal(decoder.search.frames.length, 1)
+  const x = camera.x + 3.35 * camera.s
+  const moved = { ...blank, data: renderFree(initialState, { x }) }
+  for (const t of [320, 350, 380, 410]) decoder.step(moved, t)
+  const last = decoder.search.frames.at(-1)
+  assert.equal(last.atMs, 410)
+  assert.ok(Math.abs(last.cameras[last.leaders[0].camera].camera.x - x) < camera.s / 2)
+  assert.deepEqual(trace(decoder.search).blind, [{ from: 20, to: 320 }])
+  assert.deepEqual(trace(decoder.search).steps, [])
+})
+
+test('a stale end time cannot anchor the first turn after a gap', () => {
+  const r = new Readings(options)
+  const late = reading()
+  late.steps[1].to = 990
+  r.add(late, false)
+  r.add(reading(), true)
+  assert.deepEqual(moves(read(r)), ['R'])
+})
+
+test('post-loss completion uses both timings while the opening keeps forward time', () => {
+  const r = new Readings(options)
+  const reverse = reading()
+  reverse.steps[0].to = 180
+  reverse.steps[1].to = 810
+  r.add(reverse, true)
+  r.add(reading(), false)
+  assert.deepEqual(
+    read(r)
+      .events.filter((e) => e.type === 'move')
+      .map((e) => e.atMs),
+    [190, 830],
+  )
+})
+
+test('the last visible turn and the gap share one time when the forward fit settles late', () => {
+  for (const backwardFirst of [true, false]) {
+    const r = new Readings(options)
+    const forward = reading({ checks: [] })
+    const reverse = reading({ checks: [] })
+    reverse.steps[0].to = 130
+    for (const backward of [backwardFirst, !backwardFirst]) r.add(backward ? reverse : forward, backward)
+    const { events } = read(r)
+    assert.deepEqual(
+      events.slice(1, -1).map((e) => [e.type, e.atMs]),
+      [
+        ['move', 160],
+        ['gap', 160],
+      ],
+    )
+  }
+})
+
+test('a guessed inverse cannot erase the visible turn immediately before a cover', () => {
+  const steps = [
+    { face: 1, prime: 0, from: 80, to: 190 },
+    { face: 1, prime: 1, from: 300, to: 450 },
+  ]
+  assert.equal(turnsOf(reading({ steps, blind: [] }), SOLVED).length, 0)
+  const list = turnsOf(reading({ steps }), SOLVED)
+  assert.deepEqual(
+    list.flatMap((t) => t.moves.map((m) => m.move)),
+    ['R', "R'"],
+  )
+  assert.equal(list.at(-1).after, SOLVED)
+})
+
+test('a step starting on the first frame back cannot absorb a later opposite-face turn', () => {
+  const steps = [
+    { face: 5, prime: 0, from: gap.to, to: 670 },
+    { face: 2, prime: 1, from: 810, to: 910 },
+  ]
+  for (const backward of [false, true]) {
+    const list = turnsOf(reading({ steps }), SOLVED, backward)
+    assert.deepEqual(
+      list.map((t) => t.moves.map((m) => m.move)),
+      [['B'], ["F'"]],
+    )
+    assert.equal(list[1].from, 810)
+    assert.equal(list[1].before, list[0].after)
+  }
+})
+
+test('a first reader with more moves cannot override a known cover', () => {
+  const r = new Readings(options)
+  r.add(reading({ checks: [] }), false)
+  r.add(reading({ checks: [] }), true)
+  const log = read(r)
+  const events = log.events
+  events.splice(2, 0, { type: 'move', atMs: 300, move: 'U' })
+  Object.assign(events[3], { atMs: 400, lastConfirmedIndex: 2 })
+  const result = merge({ options, log: readLog(log), stats: {} }, r, 2)
+  assert.deepEqual(moves(result.log), ['R'])
+  assert.equal(result.stats.moves, 1)
+})
+
+test('a late contradictory checkpoint from either direction vetoes a previously joined finish', () => {
+  for (const backward of [false, true]) {
+    const r = new Readings(options)
+    const clear = reading({ blind: [], checks: [] })
+    r.add(clear, false)
+    r.add(clear, true)
+    assert.equal(r.complete(), true)
+    const other = turn(SOLVED, 'B')
+    const evidence = (times) => checkpoints(times.map((ms) => view(ms, other)))
+    r.add({ ...clear, checks: evidence([900, 900, 910]) }, backward)
+    assert.equal(r.complete(), true)
+    r.add({ ...clear, checks: evidence([900, 930, 960]) }, backward)
+    r.add(clear, !backward)
+    assert.equal(r.complete(), false)
+    const log = read(r)
+    assert.deepEqual(moves(log), ['R', 'F'])
+    assert.deepEqual(
+      log.events.slice(-2).map((e) => [e.type, e.atMs]),
+      [
+        ['gap', 850],
+        ['finish', 1000],
+      ],
+    )
+    assert.equal(replay(log).verified, false)
+  }
+})
+
+test('a missing interval after the final turn remains a gap on either clock', () => {
+  for (const backward of [false, true]) {
+    const r = new Readings(options)
+    const clear = reading({ blind: [], checks: [] })
+    r.add(clear, false)
+    r.add(clear, true)
+    const blind = blindSpans([850, 990, 1005, 1020].map((atMs) => ({ atMs, seen: 12 })))
+    r.add({ ...clear, blind }, backward)
+    const log = read(r)
+    assert.equal(replay(log).verified, false)
+    assert.equal(log.events.at(-2).atMs, 850)
+    assert.equal(log.elapsedMs, 1000)
+  }
+})
+
+// Independent strip-cycle truth. Only these artificial observations and
+// the initial scan go to the reader. Parentheses remain with the scorer.
+function terminalExample(hidden = [], change = () => {}) {
+  const actual = ['R', ...hidden]
+  const initialState = reference(
+    actual
+      .toReversed()
+      .map((m) => (m.endsWith("'") ? m[0] : m + "'"))
+      .join(' '),
+  )
+  const clock = { ...options, initialState }
+  const truth = actual.map((move, i) => ({ move, from: 80 + 200 * i, to: 190 + 200 * i }))
+  const steps = truth.map(({ move, from, to }) => ({
+    face: pose.indexOf(move[0]),
+    prime: +move.endsWith("'"),
+    from,
+    to,
+  }))
+  const r = new Readings(clock)
+  for (const backward of [false, true]) {
+    const frames = [700, 730, 760, 790].map((ms) => ({
+      atMs: backward ? -ms : ms,
+      checkpoint: SOLVED,
+      restPose: pose,
+      sample: { observed: Array.from({ length: 27 }, (_, i) => i), rivals: [] },
+      leaders: [], // An earlier leader can be pruned before the final trace.
+    }))
+    const obs = {
+      frames,
+      trace: { steps, poses: [{ pose, atMs: 0 }], blind: [gap], checks: [], endView: 'matched' },
+    }
+    change(obs, backward)
+    const t = obs.trace
+    if (backward) obs.frames.reverse()
+    t.terminal = terminalRuns(obs.frames, backward, gap.to, clock.endMs)
+    t.checks.push(...checkpoints(obs.frames, backward))
+    r.add(t, backward)
+    r.finish(t, backward)
+  }
+  const log = readLog({ initialState, ...r.events(clock) })
+  return { log, r, clock, key: { initialState, truth, covers: [gap], fps: 30, transitionMs: null } }
+}
+
+test('terminal recovery restores a unique resting state without reconstructing empty, inverse or single covers', () => {
+  for (const hidden of [[], ['B', "B'"], ['B']]) {
+    const { log, key } = terminalExample(hidden)
+    const restored = readLog(JSON.parse(JSON.stringify(log)))
+    assert.deepEqual(restored, log)
+    assert.deepEqual(moves(log), ['R'])
+    assert.deepEqual(
+      log.events.slice(2).map((e) => [e.type, e.atMs]),
+      [
+        ['gap', 190],
+        ['recovery', 790],
+        ['finish', 1000],
+      ],
+    )
+    const scored = score(restored, key)
+    assert.equal(scored.coverPass, true)
+    assert.equal(scored.ordered.withheld, hidden.length)
+    assert.equal(scored.spans[0].stateRight, true)
+    assert.equal(replay(restored, 2).gap, true)
+    assert.equal(replay(restored, 3).jump, true)
+    assert.equal(replay(restored).state, reference(''))
+    assert.equal(replay(restored).verified, false)
+    assert.equal(replay(restored).complete, false)
+  }
+})
+
+test('terminal recovery rejects a missing or ambiguous return, contradictory rest, renewed motion and late loss', () => {
+  for (const change of [
+    (obs) => {
+      obs.frames = []
+    },
+    (obs) => {
+      obs.frames[1].restPose = null
+    },
+    (obs) => {
+      obs.frames.forEach((f) => (f.restPose = 'ULBDRF'))
+    },
+    (obs) => {
+      obs.frames.forEach((f) => (f.checkpoint = state))
+    },
+    (obs) => {
+      obs.frames.forEach((f) => (f.atMs -= 75))
+    },
+    (obs) => {
+      obs.frames.forEach((f) => (f.atMs = -720))
+    },
+    (obs) => {
+      obs.frames.forEach((f) => (f.atMs += 500))
+    },
+    (obs) => {
+      obs.trace.endView = 'conflict'
+    },
+    (obs) => {
+      obs.trace.endView = 'unknown'
+    },
+    (obs) => {
+      obs.trace.blind = [gap, { from: 850, to: 1000 }]
+    },
+    (obs) => {
+      obs.trace.steps = [...obs.trace.steps, { face: 1, prime: 0, from: 810, to: 930 }]
+    },
+  ]) {
+    const { log } = terminalExample([], (obs, backward) => {
+      if (backward) change(obs)
+    })
+    assert.equal(replay(log).gap, true, String(change))
+    assert.equal(
+      log.events.some((e) => e.type === 'recovery'),
+      false,
+    )
+  }
+})
+
+test('terminal uniqueness vetoes a hidden turn and a retained state indistinguishable on sampled stickers', () => {
+  const encode = (text) => ({ text, cells: Uint8Array.from(text, (c) => pose.indexOf(c)) })
+  const solved = encode(SOLVED)
+  const candidate = encode(reference("R U R' U'"))
+  const shared = [...SOLVED].flatMap((c, i) => (candidate.text[i] === c ? [i] : []))
+  const search = { states: [solved, candidate], rows: [{ id: 0 }] }
+  const face = restSample(solved, [0, 1, 2, 4, 6, 7, 8], search)
+  assert.equal(uniqueRest(SOLVED, face, face), false)
+  const forward = restSample(solved, shared, search)
+  assert.equal(uniqueRest(SOLVED, forward, forward), true)
+  search.rows.push({ id: 1 })
+  const reverse = restSample(solved, shared, search)
+  assert.equal(uniqueRest(SOLVED, forward, reverse), false)
+  const index = candidate.cells.findIndex((v, i) => v !== solved.cells[i])
+  const extra = restSample(solved, [...shared, index], search)
+  assert.equal(uniqueRest(SOLVED, extra, reverse), true)
+  assert.equal(uniqueRest(SOLVED, reverse, extra), true)
+})
+
+test('both directions must exclude rivals at three shared timestamps before recovery', () => {
+  const rival = reference("R U R' U'")
+  const shared = [...SOLVED].flatMap((c, i) => (rival[i] === c ? [i] : []))
+  const extra = [...SOLVED].findIndex((c, i) => rival[i] !== c)
+  const trial = (count) =>
+    terminalExample([], ({ frames }, backward) => {
+      for (const [i, frame] of frames.entries()) {
+        const distinguished = !backward && i < count
+        frame.sample = {
+          observed: distinguished ? [...shared, extra] : shared,
+          rivals: backward ? [rival] : [],
+        }
+      }
+    })
+  assert.equal(replay(trial(2).log).gap, true)
+  assert.equal(trial(3).log.events.at(-2).atMs, 760)
+  const shifted = terminalExample([], ({ frames }, backward) => {
+    if (backward) frames.forEach((frame) => frame.atMs++)
+  })
+  assert.equal(replay(shifted.log).gap, true)
+})
+
+test('a crowded search keeps all rivals or withholds the entire sample', () => {
+  const state = { text: SOLVED, cells: SOLVED }
+  const states = []
+  for (const first of pose)
+    for (const second of pose)
+      for (const suffix of ['', '2']) {
+        const text = reference(first + ' ' + second + suffix)
+        if (text !== SOLVED && !states.some((r) => r.text === text)) states.push({ text, cells: text })
+      }
+  const sample = (n) =>
+    restSample(state, [4, 13, 22], { states, rows: states.slice(0, n).map((_, id) => ({ id })) })
+  assert.equal(sample(42).rivals.length, 42)
+  assert.equal(sample(64).rivals.length, 64)
+  assert.equal(sample(65), null)
+})
+
+test('a tied first reading preserves its open boundary and accepts only the supported terminal jump', () => {
+  const { r, log, clock } = terminalExample()
+  const first = structuredClone(log)
+  first.events.splice(-2, 1)
+  first.events[2].reason = 'First reader loss'
+  const base = { options: clock, log: first, stats: { moves: 1, gaps: 1, recoveries: 0 } }
+  const result = merge(base, r, 2)
+  assert.equal(result.stats.recoveries, 1)
+  assert.equal(result.log.events[2].reason, 'First reader loss')
+  assert.equal(result.log.events.at(-2).type, 'recovery')
+  assert.equal(replay(result.log).verified, false)
+  assert.equal(replay(first).gap, true)
+  first.events[1].atMs--
+  assert.equal(replay(merge(base, r, 2).log).gap, true)
+})

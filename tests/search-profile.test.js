@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { SOLVED } from '../src/cube.js'
+import { Decoder } from '../src/offline/decoder/decoder.js'
+import { readProfile, searchProfile } from '../src/offline/decoder/profile.js'
+import { trace } from '../src/offline/decoder/trace.js'
+import { restingCamera } from '../src/offline/decoder/resting.js'
+import { DEFAULT } from '../src/vision/colors.js'
+import { renderFree } from './fixtures/free-fixture.js'
+import { detectedFrame } from './fixtures/frame.js'
+
+test('phase totals publish only completed steps and drop stale or malformed worker snapshots', () => {
+  let now = 0
+  const sample = searchProfile(() => now++)
+  const before = sample.snapshot()
+  for (const [n, k, r] of [
+    [12, 3, 5],
+    [7, 2, 6],
+  ]) {
+    sample('fit')
+    sample('prepare')
+    sample('expand')
+    sample('score', n, k)
+    sample('prune')
+    sample('done', r)
+  }
+  const callback = sample.media(() => {
+    now += 100
+  })
+  callback()
+  callback()
+  const totals = sample.snapshot(3)
+  assert.deepEqual(totals, {
+    steps: 2,
+    held: 1,
+    mediaWaitMs: 2,
+    candidates: 19,
+    cameras: 5,
+    retained: 11,
+    comparisons: 50,
+    fitMs: 2,
+    prepareMs: 2,
+    expandMs: 2,
+    scoreMs: 2,
+    pruneMs: 2,
+  })
+  sample('fit')
+  sample('prepare')
+  sample('expand')
+  sample('score', 999, 100)
+  assert.deepEqual(sample.snapshot(3), totals)
+  assert.deepEqual(readProfile({ ...totals, frame: 'private' }), totals)
+  for (const bad of [
+    before,
+    null,
+    { scoreMs: Infinity },
+    { ...totals, retained: 22 },
+    { ...totals, fitMs: NaN },
+    { ...totals, cameras: -1 },
+    { ...totals, steps: 3.5 },
+  ])
+    assert.equal(readProfile(bad, totals), totals)
+})
+
+test('comparison totals count real evidence calls and a held cover never reuses the previous step', () => {
+  const first = detectedFrame(renderFree(SOLVED))
+  const camera = restingCamera(first, SOLVED, DEFAULT)
+  const blank = { ...first, data: new Uint8ClampedArray(first.data.length).fill(120) }
+  function run(enabled) {
+    const decoder = new Decoder({
+      initialState: SOLVED,
+      colors: DEFAULT,
+      options: { states: 7, cameras: 4, keep: 1, rounds: 1, regrips: 0 },
+    })
+    decoder.learn(first, camera)
+    decoder.begin(0)
+    const { search } = decoder
+    let calls = 0
+    const rows = []
+    if (enabled) {
+      const sample = searchProfile()
+      search.measurePhase = (name, count, cameras) => {
+        if (name === 'score') rows.push([count, cameras])
+        sample(name, count, cameras)
+      }
+      for (const evidence of search.evidence) {
+        const score = evidence.score.bind(evidence)
+        evidence.score = (...args) => {
+          calls++
+          return score(...args)
+        }
+      }
+      for (const t of [20, 40, 60, 80]) decoder.step(first, t)
+      const totals = sample.snapshot()
+      assert.equal(totals.steps, 4)
+      assert.equal(totals.comparisons, calls)
+      assert.equal(
+        calls,
+        rows.reduce((sum, [n, k]) => sum + n * k, 0),
+      )
+      assert.equal(
+        totals.candidates,
+        rows.reduce((sum, [n]) => sum + n, 0),
+      )
+      assert.ok(totals.candidates > totals.retained)
+      decoder.step(blank, 120)
+      assert.deepEqual(sample.snapshot(5), { ...totals, held: 1 })
+    } else {
+      assert.equal(search.measurePhase, undefined)
+      for (const t of [20, 40, 60, 80]) decoder.step(first, t)
+      decoder.step(blank, 120)
+    }
+    return trace(search)
+  }
+  assert.deepEqual(run(true), run(false))
+})

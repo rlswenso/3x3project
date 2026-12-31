@@ -27,6 +27,25 @@ export function aligned(camera, blobs, name, tolerance = 0.065) {
   return hits >= 2 && hits >= 0.4 * seen
 }
 
+// While the moving layer is aligned, independently check the rest of
+// the body. A single spinning grid cannot establish a new orientation.
+export function bodyAligned(camera, blobs, name) {
+  const axis = normals[FACES.indexOf(name)]
+  const hits = new Set()
+  const sides = new Set()
+  for (const [i, sticker] of stickers.entries()) {
+    if (i % 9 === 4 || dot(sticker.center, axis) > 0.5 || surfaceFacing(camera, sticker.normal) < 0.14)
+      continue
+    const [x, y] = pixel(camera, sticker.center)
+    const point = blobs.find(([u, v]) => Math.hypot(u - x, v - y) < 0.085 * camera.s)
+    if (!point || hits.has(point)) continue
+    hits.add(point)
+    sides.add(Math.floor(i / 9))
+    if (hits.size >= 4 && sides.size >= 2) return true
+  }
+  return false
+}
+
 function pathScores(cost, path) {
   let best = null
   const scores = path.steps.map((probes, i) => {

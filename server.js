@@ -5,7 +5,7 @@ import { extname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const permitted =
-  /^\/(?:index\.html|style\.css|vendor\/mediabunny\.js|src\/(?:(?:scan|offline|tracking|ui|view|vision)\/)?[a-z-]+\.js)$/
+  /^\/(?:index\.html|style\.css|vendor\/mediabunny\.js|src\/(?:(?:scan|offline(?:\/decoder)?|tracking|ui|view|vision)\/)?[a-z-]+\.js)$/
 
 const handAssets = new Set([
   '/vendor/mediapipe/vision_bundle.js',

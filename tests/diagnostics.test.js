@@ -2,7 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { FACES, SOLVED, turn } from '../src/cube.js'
 import { DEFAULT } from '../src/vision/colors.js'
-import { readAttempt } from '../src/offline/diagnostics.js'
+import { Analysis } from '../src/offline/analysis.js'
+import { AttemptMetrics, diagnostics, readAttempt } from '../src/offline/diagnostics.js'
 import { readLog } from '../src/offline/record.js'
 
 const media = { width: 1280, height: 720, codec: 'vp8', durationMs: 13000.4, firstPtsMs: 0, rotation: 0 }
@@ -16,6 +17,64 @@ const report = {
   finishMethod: 'manual',
   recording: { ...media, frames: 180, decodedFromMs: 8100 },
 }
+
+test('export a bounded join summary without exposing search inputs, errors or traces', () => {
+  const workers = []
+  const analysis = new Analysis(() => {
+    const worker = { postMessage() {}, terminate() {} }
+    workers.push(worker)
+    return worker
+  })
+  let result
+  analysis.onmessage = ({ data }) => {
+    if (data.progress == null) result = data
+  }
+  const options = { initialState: report.state, startMs: 1000, endMs: 3000, source: 'manual' }
+  analysis.postMessage({ blob: null, options })
+  const events = [
+    { type: 'pose', atMs: 0, pose: FACES, rotation: null },
+    { type: 'move', atMs: 200, move: "R'" },
+    { type: 'gap', atMs: 200, lastConfirmedIndex: 1, reason: 'Lost' },
+    { type: 'finish', atMs: 2000, verified: false },
+  ]
+  const log = { initialState: report.state, elapsedMs: 2000, events }
+  workers[0].onmessage({ data: { log, stats: { moves: 1, gaps: 1 } } })
+  const image = { pixels: 'private-image' }
+  const trace = {
+    steps: [{ face: 1, prime: 1, from: 1100, to: 1200 }],
+    poses: [{ pose: FACES, atMs: 1000, camera: image }],
+    blind: [{ from: 1500, to: 3500, image }],
+    learned: image,
+  }
+  for (const i of [1, 2]) workers[i].onmessage({ data: { covered: 0.7, frames: 17, trace } })
+  for (let i = 1; i < workers.length; i++)
+    workers[i].onmessage({ data: { error: 'private-worker-error', frames: image, trace } })
+  // The first reader wins the tie. Keep the search diagnostic off its log.
+  assert.equal(result.log, log)
+  const session = {
+    initial: { state: report.state },
+    metrics: new AttemptMetrics(),
+    timer: { stats: {} },
+    log: result.log,
+    stats: result.stats,
+  }
+  const exported = JSON.parse(JSON.stringify(diagnostics(session)))
+  assert.deepEqual(exported.events, events)
+  assert.deepEqual(exported.analysis.decoder.join.final, {
+    reason: 'visibility-loss',
+    index: 1,
+    fromMs: 100,
+    toMs: 2000,
+    firstLoss: { fromMs: 500, toMs: 2000 },
+  })
+  assert.equal(exported.analysis.decoder.runs[0].frames, 17)
+  assert.doesNotMatch(JSON.stringify(exported), /private-|pixels|trace|camera|learned|steps|poses/)
+  assert.equal(diagnostics({ ...session, stats: { moves: 1 } }).analysis.decoder, undefined)
+  assert.deepEqual(
+    readAttempt({ ...report, analysis: exported.analysis }, media),
+    readAttempt(report, media),
+  )
+})
 
 test('diagnostics supply only the starting scan and timing marks for a fresh analysis', () => {
   const data = {

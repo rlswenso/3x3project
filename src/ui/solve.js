@@ -53,8 +53,12 @@ function reviewHint(s) {
     const hint = count
       ? count + (count === 1 ? ' unverified turn' : ' unverified turns') + ' below the video.'
       : 'Unknown moves stay marked.'
+    if (!s.edited && s.stats?.decoder?.stopped)
+      return 'Search reached its time limit. Review from ' + gap.atMs + ' ms. ' + hint
     return 'Review from ' + gap.atMs + ' ms · ' + gap.reason + '. ' + hint
   }
+  if (s.log.events.at(-1).verified)
+    return 'Read the same forward and backward. Check the moves against the video.'
   return 'Check the moves against the video. Final state unverified.'
 }
 
@@ -105,6 +109,23 @@ function metrics(s) {
       (s.wallMs / 1000).toFixed(2) + ' s processing',
     )
   if (s.refinement) rows.push('Higher resolution · ' + s.refinement)
+  const { decoder } = s.stats ?? {}
+  if (decoder)
+    rows.push(
+      decoder.confirmed + ' turns read both forward and backward',
+      decoder.searches + ' searches',
+      ...(decoder.solved ? [] : ['Final state not solved']),
+      ...(decoder.stopped ? ['Stopped at the time limit'] : []),
+    )
+  for (const run of decoder?.runs ?? []) {
+    if (run.status !== 'timeout' && run.status !== 'no resting view') continue
+    const label = (run.span ? 'Span' : 'Pass ' + run.stage) + ' ' + run.direction
+    const detail =
+      run.status === 'timeout'
+        ? 'last report ' + Math.floor(run.covered * 100) + '% · ' + run.frames + ' frames'
+        : 'no resting view'
+    rows.push(label + ' · ' + detail)
+  }
   if (s.stats?.gapFrames) rows.push(s.stats.gapFrames + ' later frames checked for possible turns')
   if (s.stats?.search) rows.push(s.stats.search.pairedFrames + ' with two readable grids')
   if (s.elapsed != null) rows.push('Lift ' + s.method, 'Finish ' + s.source)
@@ -243,7 +264,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     link.click()
     setTimeout(() => URL.revokeObjectURL(link.href), 1000)
   }
-  $('cancelAnalysis').onclick = () => current.unresolved('Analysis canceled')
+  $('cancelAnalysis').onclick = () => current.cancelAnalysis()
   $('remove').onclick = () => {
     if (!confirm('Release this video and keep the replay? Original files are untouched.')) return
     releaseVideo()

@@ -19,15 +19,18 @@ export function prepareSuggestions(s, jump, pauseAt) {
   clearSuggestions()
   const ranges = $('ranges')
   const steps = s.stats?.suggestions
-  if (s.edited || !s.blob || !steps?.length || s.log.events.at(-2)?.type !== 'gap') return
-  const moves = steps.flatMap((step) => step.moves)
+  if (s.edited || !s.blob || !steps?.length) return
+  const all = steps.flatMap((step) => step.moves)
   const marks = []
-  const gap = s.log.events.at(-2)
-  text($('possibleTitle'), moves.length + ' possible turns · Unverified')
+  // Marks extend the log at its end, so they only apply to a gap still open there.
+  const last = s.log.events.at(-2)
+  const gap = last.type === 'gap' ? last : null
+  const moves = steps.flatMap((step) => (gap && step.to >= gap.atMs ? step.moves : []))
+  text($('possibleTitle'), all.length + ' possible turns · Unverified')
   const pose = s.stats.deskView
   if (pose && pose !== FACES) {
     const color = (face) => names[FACES.indexOf(face)].toLowerCase()
-    const relative = moves.map((move) => viewMove(move, pose)).join(' ')
+    const relative = all.map((move) => viewMove(move, pose)).join(' ')
     text(
       $('deskNotation'),
       `If you kept ${color(pose[0])} up and ${color(pose[2])} facing you · ${relative}`,
@@ -45,6 +48,7 @@ export function prepareSuggestions(s, jump, pauseAt) {
     $('markMove').hidden = !next
     text($('markMove'), next ? 'Mark ' + next + ' here' : '')
     $('undoMove').disabled = !marks.length
+    $('undoMove').hidden = !moves.length
     text($('draftStatus'), marks.length ? marks.length + ' marked · Open Review moves to apply' : '')
   }
   $('markMove').onclick = () => {

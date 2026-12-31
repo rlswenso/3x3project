@@ -1,0 +1,48 @@
+import { pathToFileURL } from 'node:url'
+import { createHash } from 'node:crypto'
+import { solveClip } from '../tests/fixtures/solve-clip.js'
+import { defaults } from '../src/offline/decoder/search.js'
+import { cases, settings } from './cases.mjs'
+import { score } from './score.mjs'
+import { decode } from './search.mjs'
+
+export function measure(id, variant, options, detailed = false) {
+  const spec = cases[id]
+  const started = performance.now()
+  function check() {
+    if (performance.now() - started > 10 * 60 * 1000) throw Error('Exceeded ten minutes for one variant')
+  }
+  const clip = solveClip(spec)
+  const { width, height, initialState, colors, endMs, times } = clip
+  if (times.length > 450) throw Error('Clip exceeds frame budget')
+  console.error(spec.kind, spec.seed, variant, 'rendering', times.length, 'frames')
+  const hash = createHash('sha256').update(
+    JSON.stringify({ width, height, initialState, colors, endMs, times }),
+  )
+  const frames = times.map((pts, index) => {
+    check()
+    const data = clip.render(index)
+    hash.update(data)
+    return { pts, index, data, width, height }
+  })
+  const digest = hash.digest('hex')
+  const renderMs = Math.round(performance.now() - started)
+  console.error('rendered', renderMs, 'ms')
+  const { log, directions, suggested } = decode(
+    { frames, initialState, colors, endMs },
+    options,
+    check,
+    detailed,
+  )
+  const wallMs = Math.round(performance.now() - started)
+  const peakKiB = process.resourceUsage().maxRSS
+  return { id, options, digest, renderMs, wallMs, peakKiB, directions, suggested, score: score(log, clip) }
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [id, variant] = process.argv.slice(2)
+  const spec = cases[id]
+  if (!/^\d+$/.test(id) || !spec || !['on', 'off'].includes(variant))
+    throw Error('Expected case 0..23 and on|off')
+  const options = { ...defaults, ...settings, glide: variant === 'on' }
+  console.log(JSON.stringify(measure(id, variant, options)))
+}
