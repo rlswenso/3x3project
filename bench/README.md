@@ -172,7 +172,7 @@ The look imitates one kind of stickerless cube at one camera distance. It says n
 
 ## Pictures searched per stage
 
-When the first pair of searches leaves a gap, the analysis runs up to two broader pairs. This script counts the pictures each of them reads. It runs the real coordinator, join and searches in Node on raw generated pictures, one search at a time and without progress reports, so logs and counts repeat exactly on a busy machine. There is no media decode, and the frame-by-frame reader is replaced by a log with one gap. It needs Node 22.15 or newer, and pictures with even sides of at most 640.
+When the first pair of searches leaves a gap, the analysis runs up to two broader pairs. This script counts the pictures each of them reads. It runs the real coordinator, join and searches in Node on raw generated pictures, one search at a time and without progress reports, so logs and counts repeat exactly on a busy machine. There is no media decode, and the frame-by-frame reader is replaced by a log with one gap. It needs Node 22.15 or newer, and pictures with even sides of at most 640, or with a longest side of 1280 and sides that divide by 4.
 
 ```sh
 node bench/stages.mjs
@@ -187,6 +187,23 @@ Each named case covers one turn, at the start, in the middle or at the end. Forw
 | start  | 165, 155 | 165, 155 | 165, 155 | gap, L D2 R' U B' R F2      |
 | middle | 178, 169 | 178, 169 | 178, 169 | R U F' L, gap, R' U B' R F2 |
 | end    | 182, 172 | 182, 172 | 182, 172 | R U F' L D2 R' U B', gap    |
+
+### Whole solves
+
+Three generated solves have the length of a real one: 1280x720, 60 fps, 32 s and 57 turns, ten of them quarter turns of 69 to 80 ms, with looks at the cube in between. They share one script and only run when named, one at a time:
+
+```sh
+node bench/stages.mjs full-clean
+node bench/stages.mjs full-drop
+node bench/stages.mjs full-hard
+node bench/stages.mjs '{"case":"full-hard","turns":8,"width":640,"height":360,"scale":24}'
+```
+
+`full-drop` leaves the picture for 0.6 s after the last turn and comes back at rest, solved, close to where it was held. With `"dropShift":1` it lands further away on the desk, and in short tries the backward search then never found it again. `full-hard` covers three turns in a row in the middle. On a cut of a few seconds around the cover, both directions came out of it in a wrong state. The last command is a short version of a case, for a quick try.
+
+These cases print more: the time and pictures of every search, its pace over the clip, what the join held after each stage, and the score of the log. A line per finished search goes to stderr. Seconds leave out the drawing and reading of pictures. The searches take turns here, while the app runs the two directions side by side, so add up the slower direction of each stage to compare. The app's 20-minute limit is off, because it would end a clip at a point that depends on the machine. Drawing takes minutes, and pictures that need more than 512 MB go to a temporary file, about 7 GB for a whole solve, which is gone when the run ends or is stopped.
+
+`stats.decoder` holds the same numbers for every analysis, also in saved diagnostics. `runs[].pace` splits the clip of a search into tenths: `ms`, `frames`, `held` (pictures in which the cube was out of sight) and `kept` (mean number of states kept in the others). `joins` has one entry after each stage and each span: turns confirmed, gaps, the verdict it would give, the first refused join, and `dropped`, the runs of turns that both directions agree on but the log leaves out.
 
 ## Reading the score
 

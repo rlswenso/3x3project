@@ -170,6 +170,11 @@ export function solveClip(options = {}) {
   const steps = options.moves
     ? plain.map((move) => ({ move, pause: 40 + 100 * random() }))
     : script(random, turns, wide)
+  // Cover some steps at this fraction of the script. The random draws stay the same.
+  if (options.coverAt != null) {
+    const first = Math.floor(options.coverAt * steps.length)
+    covers.push({ first, next: Math.min(first + (options.coverSteps ?? 1), steps.length - 1) })
+  }
 
   // Time to slide the cover in and out, or to hold it over a resting cube.
   const holds = steps.map((_, i) =>
@@ -193,7 +198,8 @@ export function solveClip(options = {}) {
     const half = move.endsWith('2') ? 1.55 : 1
     const duration = ((ROTATE[m.letter] ? range(220, 380) : range(95, 185)) * half) / speed
     const extra = i === steps.length - 1 ? (options.beforeLastMs ?? 0) : 0
-    const rest = options.restMs ?? 0
+    // A look at the cube before the next group of turns, not inside one.
+    const rest = (options.restMs ?? 0) + (pause ? (options.thinkMs ?? 0) : 0)
     const from = t + pause / speed + range(0, 28) + holds[i] + extra + rest
     const segment = { ...m, from, to: from + duration, core }
     centerTurns(m, core).forEach((turn) => truth.push({ move: turn, from, to: from + duration }))
@@ -223,7 +229,11 @@ export function solveClip(options = {}) {
   // A desk control moves the same pause after set-down. The clock,
   // motion prefix and random draws stay matched across the two endings.
   const deskHold = options.deskHold && finalHold === 'visible' ? 1660 : 0
-  const down = t + (finalHold ? 1800 : 140) - deskHold
+  // A dropped cube falls out of the picture and is back, at rest, when dropMs have
+  // passed. The hands stay behind. It rests on the desk, or a part of the way
+  // there from where it was held: dropShift is that part.
+  const drop = options.dropMs ? { from: t + 60, to: t + 60 + options.dropMs } : null
+  const down = drop ? drop.to : t + (finalHold ? 1800 : 140) - deskHold
   if (finalHold === 'covered') {
     // 300 ms clear on each side, two 260 ms slides and 680 ms fully hidden.
     covers.push({ first: steps.length, next: steps.length, from: t + 300, to: down - 300 })
@@ -274,16 +284,22 @@ export function solveClip(options = {}) {
   const deskPitch = range(24, 38)
 
   function view(ms) {
-    const up = ms < down ? ease(ms / lift) : 1 - ease((ms - down) / 330)
+    const fell = drop && ms > drop.from + 120
+    const up = fell
+      ? 1 - (options.dropShift ?? 1)
+      : ms < down
+        ? ease(ms / lift)
+        : 1 - ease((ms - down) / 330)
     // Pause grip motion and camera shake, then resume continuously at set-down.
     if (finalHold && ms > t) ms = t + Math.max(0, ms - down)
-    const amount = up * wobble
+    const amount = fell ? 0 : up * wobble
     const y = deskYaw + (yaw - deskYaw) * up + 7 * amount * wander(0, ms)
     const p = deskPitch + (pitch - deskPitch) * up + 6 * amount * wander(1, ms)
     const r = roll * up + 5 * amount * wander(2, ms)
     const s = scale * (0.94 + 0.06 * up + 0.05 * amount * wander(3, ms))
     const px = desk[0] + (home[0] - desk[0]) * up + 16 * amount * wander(4, ms)
-    const py = desk[1] + (home[1] - desk[1]) * up + 12 * amount * wander(5, ms)
+    const fall = drop ? Math.min(ease((ms - drop.from) / 120), ease((drop.to - ms) / 120)) : 0
+    const py = desk[1] + (home[1] - desk[1]) * up + 12 * amount * wander(5, ms) + 1.5 * height * fall
     const z = focal / s
     const jx = shake * Math.sin(ms / 71) + 0.6 * shake * Math.sin(ms / 23)
     const jy = shake * Math.cos(ms / 59)
@@ -300,7 +316,8 @@ export function solveClip(options = {}) {
   function grip(ms, segment, amount) {
     if (!hands) return []
     const parts = []
-    const free = ms < 0 ? 1 : ms > down + 330 ? 1 : ms < lift ? 1 - ease(ms / 160) : 0
+    const free =
+      ms < 0 || ms > (drop ? drop.from + 120 : down + 330) ? 1 : ms < lift ? 1 - ease(ms / 160) : 0
     for (const side of [1, -1]) {
       const carry =
         segment && !ROTATE[segment.letter] && segment.axis === 0 && segment.layers.includes(side)
@@ -674,6 +691,7 @@ export function solveClip(options = {}) {
     colors,
     truth,
     covers,
+    drop,
     patches,
     cameras,
     rotations: segments.filter((s) => ROTATE[s.letter]).length,

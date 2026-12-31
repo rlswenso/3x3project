@@ -5,6 +5,7 @@
 import nodeModule from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { solveClip } from '../tests/fixtures/solve-clip.js'
+import { album, shrink } from './pictures.mjs'
 import { score } from './score.mjs'
 
 // A named import would fail on an older Node before this line could explain why.
@@ -20,6 +21,22 @@ export const stageCases = {
   start: { ...small, seed: 1201, moves: "( R ) U F' L D2 R' U B' R F2" },
   middle: { ...small, seed: 1202, moves: "R U F' L ( D2 ) R' U B' R F2" },
   end: { ...small, seed: 1203, moves: "R U F' L D2 R' U B' ( R ) F2" },
+}
+
+// Whole solves as the app records them, of about 30 s. Quick turns in groups with
+// a look at the cube in between. All three have the same script and the same
+// turning speeds. They take minutes to hours, so they only run when named.
+const full = {
+  ...{ width: 1280, height: 720, fps: 60, scale: 48, samples: 2 },
+  ...{ seed: 1303, turns: 50, speed: 1.4, thinkMs: 900, detail: true },
+}
+export const fullCases = {
+  'full-clean': full,
+  // Out of the picture for 0.6 s after the last turn, then at rest, solved, close to
+  // where it was. With dropShift 1 it lands on the desk, too far for the backward search.
+  'full-drop': { ...full, dropMs: 600, dropShift: 0.2 },
+  // Three turns in a row in the middle are covered. Both searches lose the cube there.
+  'full-hard': { ...full, coverAt: 0.5, coverSteps: 3 },
 }
 
 const pictures = {
@@ -47,7 +64,9 @@ async function load() {
         // The decoder paints black first. Every picture here is opaque and covers the whole canvas.
         fillRect() {},
         drawImage: (frame) => drawn.add((shown = frame)),
-        getImageData: () => ({ data: shown.data }),
+        getImageData: (x, y, w, h) => ({
+          data: shown.displayWidth === w ? shown.data : shrink(shown, w, h),
+        }),
       }
     }
   }
@@ -93,18 +112,32 @@ async function one(spec, observe = () => {}) {
 }
 
 async function run(spec, observe, { Analysis, decodeSolve, decodeSpan }) {
-  // The canvas here cannot resize. The searches shrink a side over 640 and round to even sides.
+  // The searches use at most 1280, half of that to find the resting cube, and
+  // even sides. The canvas here can only halve.
   const { width: w = 640, height: h = 360 } = spec
-  if (Math.max(w, h) > 640 || w % 2 || h % 2)
-    throw Error(`Pictures of ${w} x ${h} are not supported: use even sides of at most 640`)
+  const large = Math.max(w, h) === 1280 && w % 4 === 0 && h % 4 === 0
+  if (!large && (Math.max(w, h) > 640 || w % 2 || h % 2))
+    throw Error(`Pictures of ${w} x ${h} are not supported: use even sides of at most 640, or 1280`)
   const searched = {}
   const failed = []
+  const timed = []
   const clip = solveClip(spec)
+  const drawing = performance.now()
+  const all = album(clip)
+  const drawMs = performance.now() - drawing
+  let readMs = 0
   const { initialState, colors, endMs, width, height, times } = clip
   const startMs = -times[0]
   const options = { initialState, colors, startMs, endMs: endMs + startMs, source: 'automatic' }
+  if (spec.detail) options.profileSearch = true
   const frames = times.map((ms, i) => ({
-    ...{ pts: ms + startMs, data: clip.render(i), displayWidth: width, displayHeight: height },
+    ...{ pts: ms + startMs, displayWidth: width, displayHeight: height },
+    get data() {
+      const began = performance.now()
+      const data = all.get(i)
+      readMs += performance.now() - began
+      return data
+    },
   }))
   const elapsedMs = Math.round(endMs)
   const lost = [
@@ -128,6 +161,10 @@ async function run(spec, observe, { Analysis, decodeSolve, decodeSpan }) {
         }
         queue = queue.then(async () => {
           if (worker.ended) return
+          // The limit of the app would end a long clip at a point that depends on this
+          // machine, and here the two searches of a pair do not run side by side.
+          clearTimeout(analysis.timer)
+          const [cpu, reading] = [process.cpuUsage(), readMs]
           const search = settings.span ? decodeSpan : decodeSolve
           const data = await search({ frames }, options, settings).catch((error) => ({
             error: error?.message || String(error) || 'failed',
@@ -136,6 +173,12 @@ async function run(spec, observe, { Analysis, decodeSolve, decodeSpan }) {
           // A search that failed did not read all it was meant to: say so, do not count it.
           if (data.error) failed.push(name + ': ' + data.error)
           ;(searched[name] ??= []).push(data.error ? null : drawn.size)
+          const { user, system } = process.cpuUsage(cpu)
+          const run = { name, direction: settings.backward ? 'backward' : 'forward', pictures: drawn.size }
+          run.seconds = data.error ? null : (data.wallMs - (readMs - reading)) / 1000
+          run.cpuSeconds = (user + system) / 1e6
+          timed.push({ ...run, pace: data.pace, profile: data.profile })
+          if (spec.detail) console.error(new Date().toTimeString().slice(0, 8), searchLine(timed.at(-1)))
           // Counted: let go of the pictures now, not when the next search starts.
           drawn.clear()
           observe({ settings, data, analysis })
@@ -150,9 +193,10 @@ async function run(spec, observe, { Analysis, decodeSolve, decodeSpan }) {
     })
     analysis.onmessage = ({ data }) => data.progress == null && resolve(data)
     analysis.postMessage({ blob: { frames }, options })
-  })
+  }).finally(all.close)
   const { log, stats } = result
-  return { clip, log, searched, failed, join: stats.decoder?.join, score: score(log, clip) }
+  const { join, joins } = stats.decoder ?? {}
+  return { clip, log, searched, failed, timed, drawMs, join, joins, score: score(log, clip) }
 }
 
 export const line = ({ events }) =>
@@ -161,16 +205,69 @@ export const line = ({ events }) =>
     .map((e) => (e.type === 'finish' ? 'verified ' + e.verified : (e.move ?? e.type) + '@' + e.atMs))
     .join(' ')
 
+const searchLine = ({ name, direction, pictures, seconds, cpuSeconds, pace, profile }) => {
+  const total = `${name} ${direction}: ${pictures} pictures, ${seconds?.toFixed(1)} s, ${cpuSeconds.toFixed(1)} s CPU`
+  if (!pace) return total
+  const each = pace.ms.map((ms, i) => Math.round(ms / Math.max(1, pace.frames[i])))
+  const { candidates, steps } = profile
+  return `${total}, by tenth: ${each.join(' ')} ms per picture, ${pace.kept.join(' ')} states kept, ${pace.held.join(' ')} held, ${Math.round(candidates / Math.max(1, steps))} candidates per picture`
+}
+
+// What a whole solve cost, and what the join held after each stage.
+function details({ clip, timed, drawMs, joins, log, score }) {
+  const { truth, endMs, drop, covers } = clip
+  const lengths = truth.filter((t) => !t.move.endsWith('2')).map((t) => t.to - t.from)
+  const quick = lengths.filter((ms) => ms <= 80).length
+  console.log(
+    `   ${(endMs / 1000).toFixed(1)} s, ${truth.length} turns, ${quick} quarter turns of ${Math.round(Math.min(...lengths))} to 80 ms, drawn in ${Math.round(drawMs / 1000)} s`,
+  )
+  for (const { from, to } of drop ? [...covers, drop] : covers) {
+    const hidden = truth.filter((t) => t.to > from && t.from < to).map((t) => t.move)
+    console.log(
+      `   out of sight ${Math.round(from)} to ${Math.round(to)} ms: ${hidden.join(' ') || 'no turn'}`,
+    )
+  }
+  for (const run of timed) console.log('   ' + searchLine(run))
+  // The app runs the two directions of a stage side by side, here they take turns.
+  const names = [...new Set(timed.map((t) => t.name))]
+  const slowest = (n) => Math.max(...timed.filter((t) => t.name === n).map((t) => t.seconds ?? 0))
+  if (!names.includes('spans'))
+    console.log(
+      `   slower direction of each stage: ${names.map((n) => Math.round(slowest(n)) + ' s').join(', ')}`,
+    )
+  for (const { stage, after, confirmed, gaps, verified, firstRejected, dropped } of joins) {
+    const why = firstRejected
+      ? `, first refused join ${firstRejected.reason} at turn ${firstRejected.index}`
+      : ''
+    const { runs, turns, voided, fromMs, toMs, list } = dropped
+    const rivals = list.filter((r) => r.rival).length
+    const left = runs ? ` from ${fromMs} to ${toMs} ms, ${rivals} of the runs beside logged turns` : ''
+    console.log(
+      `   after stage ${stage} ${after}: ${confirmed} turns, ${gaps} gaps, verified ${verified}${why}; left out ${turns} agreed turns in ${runs} runs${left}, ${voided} voided`,
+    )
+  }
+  const { right, visible, missed, silent, wrong, gaps } = score.ordered
+  const { verified } = log.events.at(-1)
+  console.log(
+    `   log: ${right} of ${visible} turns right, ${missed} missing in ${gaps} gaps, ${silent} missing without a gap, ${wrong} wrong, ${score.recoveryErrors} wrong states, verified ${verified}`,
+  )
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const names = process.argv.slice(2)
   for (const name of names.length ? names : Object.keys(stageCases)) {
-    const spec = stageCases[name] ?? JSON.parse(name)
-    const { clip, log, searched, failed, score } = await stages(spec)
+    const known = { ...stageCases, ...fullCases }
+    const { case: base, ...rest } = known[name] ? { case: name } : JSON.parse(name)
+    if (base && !known[base]) throw Error('Unknown case ' + base)
+    const spec = { ...known[base], ...rest }
+    const result = await stages(spec)
+    const { clip, log, searched, failed, score } = result
     const { ordered, recoveryErrors: wrongStates } = score
     const { silent: missing, wrong } = ordered
     console.log(name, '|', clip.script, '|', clip.times.length, 'pictures')
     console.log('  ', line(log))
     console.log('  ', JSON.stringify(searched), JSON.stringify({ missing, wrong, wrongStates }))
+    if (spec.detail) details(result)
     for (const error of failed) console.log('   search failed,', error)
     if (failed.length) process.exitCode = 1
   }
