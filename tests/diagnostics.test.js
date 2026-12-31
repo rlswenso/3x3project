@@ -147,6 +147,14 @@ test('a manual finish stamped just after the last picture reopens with its time 
   assert.throws(() => s.trim(report.fromMs, late), /within this clip/)
   assert.throws(() => s.trim(report.fromMs, report.fromMs), /within this clip/)
   assert.throws(() => s.trim(-1, report.toMs), /within this clip/)
+  // The allowance is for a manual finish with the lift inside the video.
+  const over = Math.ceil(media.durationMs) + 5
+  assert.throws(() => readAttempt({ ...report, toMs: over, finishMethod: 'automatic' }, media), /set-down/)
+  assert.throws(() => readAttempt({ ...report, fromMs: media.durationMs, toMs: over }, media), /set-down/)
+  assert.throws(() => s.trim(media.durationMs, over), /within this clip/)
+  s.source = 'automatic'
+  assert.throws(() => s.trim(report.fromMs, over), /within this clip/)
+  s.trim(report.fromMs, Math.ceil(media.durationMs))
 })
 
 test('paired import rejects mismatched video metadata and tolerates submillisecond rounding', () => {

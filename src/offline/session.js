@@ -300,7 +300,7 @@ export class Solve {
     }
   }
   trim(startMs, endMs) {
-    if (!marksFit(startMs, endMs, this.media.durationMs))
+    if (!marksFit(startMs, endMs, this.media.durationMs, this.source !== 'automatic'))
       throw Error('Choose lift before set-down within this clip.')
     if (this.log) {
       this.method = this.source = 'manual'

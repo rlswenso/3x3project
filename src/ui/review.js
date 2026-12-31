@@ -13,7 +13,10 @@ const offset = () => active?.media?.firstPtsMs ?? 0
 const playhead = () => Math.max(0, Math.round(clip.currentTime * 1000 - offset()))
 function seek(atMs) {
   clip.pause()
-  seekTarget = Math.max(0, atMs + offset()) / 1000
+  // The player clamps a seek past its end; clamp the target as well, so that
+  // a finish stamped just after the last picture still counts as our own seek.
+  const end = Number.isFinite(clip.duration) ? clip.duration : Infinity
+  seekTarget = Math.min(end, Math.max(0, atMs + offset()) / 1000)
   clip.currentTime = seekTarget
 }
 
@@ -63,7 +66,9 @@ export function showClip(s) {
   if (s.phase === 'trim' && !s.trimInitialized) {
     s.trimInitialized = true
     $('from').value = (s.startMs / 1000).toFixed(3)
-    $('to').value = (Math.min(s.endMs, s.media.durationMs) / 1000).toFixed(3)
+    // Not clamped to the video: a manual finish may lie just past its end, and
+    // clamping here would shorten the time when only the lift is corrected.
+    $('to').value = (s.endMs / 1000).toFixed(3)
   }
 }
 
