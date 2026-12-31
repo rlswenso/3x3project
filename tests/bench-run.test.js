@@ -22,6 +22,10 @@ test('the stage count reads the pictures of a short clip', { skip }, async () =>
   assert.deepEqual(failed, [])
   const counts = Object.values(searched).flat()
   assert.ok(counts.length && counts.every((n) => n > 0), JSON.stringify(searched))
+  assert.deepEqual(
+    log.events.filter((e) => e.move).map((e) => e.move),
+    ['R', 'U'],
+  )
   assert.equal(log.events.at(-1).verified, true)
 })
 
@@ -30,7 +34,13 @@ test('the stage count reads the pictures of a short clip', { skip }, async () =>
 test('the fingerprint run finishes the searches of a short clip', { skip }, () => {
   const { status, stdout, stderr } = bench('fit.mjs', 'check')
   assert.equal(status, 0, stderr)
-  assert.equal(stdout.match(/ (stage1|span) \d+ pictures .* [\da-f]{64}$/gm)?.length, 4, stdout)
+  // Forward and backward, each with a search and a span that read pictures.
+  for (const kind of ['stage1', 'span'])
+    assert.equal(
+      stdout.match(RegExp(` ${kind} [1-9]\\d* pictures .* [\\da-f]{64}$`, 'gm'))?.length,
+      2,
+      stdout,
+    )
   assert.match(stdout, /^all searches [\da-f]{64}$/m)
 })
 
