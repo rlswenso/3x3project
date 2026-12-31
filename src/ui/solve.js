@@ -50,7 +50,8 @@ function download(blob, name, extension) {
   link.download = name + '-' + new Date().toISOString().replace(/[:.]/g, '-') + extension
   link.href = URL.createObjectURL(blob)
   link.click()
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+  // A video may be saved while the page is busy; give the browser time to take it.
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000)
 }
 
 function reviewHint(s) {
@@ -287,7 +288,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
       (current.recording || current.blob || current.log) &&
       !confirm(
         analyzing
-          ? 'Stop the analysis and discard this attempt? Save the video and diagnostics first if needed.'
+          ? 'Stop the analysis and discard this attempt? Save it first if needed.'
           : 'Discard this attempt and any temporary video? Save the log first if needed.',
       )
     )

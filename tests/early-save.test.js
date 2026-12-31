@@ -140,6 +140,22 @@ test('no diagnostics file is offered while it could not be reopened or nobody ma
   const marked = readAttempt(saved(s), await inspect(missed.blob))
   assert.deepEqual([marked.startMs, marked.endMs], [300, 1700])
 
+  // An imported video: the page says it is importing from the first redraw, and
+  // no file is offered until the person has marked the interval.
+  const other = await attempt(t, { lift: false })
+  const states = []
+  const imported = new Solve({ state, pose: FACES, source: 'import' }, () =>
+    states.push([imported.phase, imported.imported, imported.savable]),
+  )
+  t.after(() => imported.close())
+  await imported.load(other.blob, true)
+  assert.deepEqual(states, [
+    ['opening', true, false],
+    ['trim', true, false],
+  ])
+  imported.trim(300, 1700)
+  assert.equal(imported.savable, true)
+
   const unreadable = await attempt(t, { decodable: false })
   await settled(unreadable.s)
   unreadable.s.cancelAnalysis()
