@@ -36,11 +36,13 @@ const phase = (value) => page.waitForSelector('main[data-solve="' + value + '"]'
 // The page ignores this press when its last matched picture is over 200 ms old,
 // which a slow hand check can cause. The button only updates on the next
 // picture, so it can still look enabled. Press until the timer runs.
+let ignored = 0
 async function startTimer() {
   const running = () => page.evaluate(() => document.querySelector('main').dataset.solve === 'running')
   for (let tries = 0; tries < 20; tries++) {
     await click('startTimer')
     if (await running()) return
+    ignored++
     await page.waitForTimeout(50)
   }
   throw new Error('Start manually was ignored 20 times')
@@ -317,13 +319,17 @@ try {
   await page.waitForTimeout(320)
   let stickers = state
   const expected = ['R', 'U', "R'", "U'"]
-  for (const move of expected) {
+  // Show the layer part-way, then return the cube after the turn.
+  const showTurn = async (stickers, move) => {
     for (const degrees of [15, 30, 45, 60, 75, 90])
       await show(
         { stickers, action: move[0], degrees: move.length === 2 ? -degrees : degrees, size: 135 },
         60,
       )
-    stickers = turn(stickers, move)
+    return turn(stickers, move)
+  }
+  for (const move of expected) {
+    stickers = await showTurn(stickers, move)
     await show({ stickers, size: 135 }, 220)
   }
   await page.waitForTimeout(480)
@@ -416,7 +422,7 @@ try {
   }
   const hidden = turn(state, 'R')
   await hideTurn(hidden)
-  await show({ stickers: turn(hidden, "U'"), size: 135 }, 400)
+  await show({ stickers: await showTurn(hidden, "U'"), size: 135 }, 400)
   await click('finishTimer')
   await phase('review')
   assert.match(await page.textContent('#notice'), /\. 1 unverified turn below/)
@@ -495,6 +501,7 @@ try {
   console.error(await page.locator('main').innerText(), errors)
   throw error
 } finally {
+  console.log('Start manually presses ignored by the page: ' + ignored)
   await browser.close()
   server.close()
 }

@@ -80,8 +80,9 @@ function surface(maxSide) {
     const width = Math.max(2, 2 * Math.round((w * scale) / 2))
     const height = Math.max(2, 2 * Math.round((h * scale) / 2))
     if (canvas.width !== width || canvas.height !== height) Object.assign(canvas, { width, height })
-    // A transparent picture must not keep showing the previous one.
-    ctx.clearRect(0, 0, width, height)
+    // Opaque black, the default fill. Otherwise a transparent picture keeps the
+    // previous one, and a faint one is read back at almost full color.
+    ctx.fillRect(0, 0, width, height)
     if (rect) ctx.drawImage(frame, ...rect, 0, 0, width, height)
     else ctx.drawImage(frame, 0, 0, width, height)
     return { data: ctx.getImageData(0, 0, width, height).data, width, height }
