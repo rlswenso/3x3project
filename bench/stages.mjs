@@ -8,7 +8,7 @@ import { solveClip } from '../tests/fixtures/solve-clip.js'
 import { score } from './score.mjs'
 
 const small = { width: 480, height: 270, samples: 2, fps: 30 }
-// Where the first pair of searches leaves a gap. Every other turn is confirmed.
+// The turn in brackets is covered, so the first pair of searches leaves a gap there.
 export const stageCases = {
   start: { ...small, seed: 1201, moves: "( R ) U F' L D2 R' U B' R F2" },
   middle: { ...small, seed: 1202, moves: "R U F' L ( D2 ) R' U B' R F2" },
@@ -25,7 +25,9 @@ const pictures = {
   },
 }
 
-async function modules() {
+let loaded
+const modules = () => (loaded ??= load())
+async function load() {
   globalThis.generatedPictures = pictures
   globalThis.OffscreenCanvas = class {
     getContext() {
@@ -49,9 +51,26 @@ async function modules() {
 export async function stages(spec, observe = () => {}) {
   const { Analysis, STAGES, SPAN, decodeSolve, decodeSpan } = await modules()
   // A weaker first pair, or weaker spans, leave gaps without covering the cube.
+  // The settings are shared objects: put them back, so one run cannot leak into the next.
+  const before = [{ ...STAGES[0] }, { ...SPAN }]
   Object.assign(STAGES[0], spec.first)
   Object.assign(SPAN, spec.again)
+  try {
+    return await run(spec, observe, { Analysis, decodeSolve, decodeSpan })
+  } finally {
+    for (const [target, saved] of [
+      [STAGES[0], before[0]],
+      [SPAN, before[1]],
+    ]) {
+      for (const key of Object.keys(target)) delete target[key]
+      Object.assign(target, saved)
+    }
+  }
+}
+
+async function run(spec, observe, { Analysis, decodeSolve, decodeSpan }) {
   const searched = {}
+  const failed = []
   const clip = solveClip(spec)
   const { initialState, colors, endMs, width, height, times } = clip
   const startMs = -times[0]
@@ -85,8 +104,10 @@ export async function stages(spec, observe = () => {}) {
           const data = await search({ frames }, options, settings).catch((error) => ({
             error: error.message,
           }))
-          const name = settings.states === SPAN.states ? 'spans' : 'stage ' + (analysis.stage + 1)
-          ;(searched[name] ??= []).push(data.frames ?? 0)
+          const name = settings.span ? 'spans' : 'stage ' + (analysis.stage + 1)
+          // A search that failed read an unknown number of pictures: say so, do not count 0.
+          if (data.error) failed.push(name + ': ' + data.error)
+          ;(searched[name] ??= []).push(data.error ? null : (data.frames ?? 0))
           observe({ settings, data, analysis })
           if (!worker.ended) worker.onmessage({ data: structuredClone(data) })
         })
@@ -98,7 +119,7 @@ export async function stages(spec, observe = () => {}) {
     analysis.postMessage({ blob: { frames }, options })
   })
   const { log, stats } = result
-  return { clip, log, searched, join: stats.decoder.join, score: score(log, clip) }
+  return { clip, log, searched, failed, join: stats.decoder?.join, score: score(log, clip) }
 }
 
 export const line = ({ events }) =>
@@ -111,11 +132,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const names = process.argv.slice(2)
   for (const name of names.length ? names : Object.keys(stageCases)) {
     const spec = stageCases[name] ?? JSON.parse(name)
-    const { clip, log, searched, score } = await stages(spec)
+    const { clip, log, searched, failed, score } = await stages(spec)
     const { ordered, recoveryErrors: wrongStates } = score
     const { silent: missing, wrong } = ordered
     console.log(name, '|', clip.script, '|', clip.times.length, 'pictures')
     console.log('  ', line(log))
     console.log('  ', JSON.stringify(searched), JSON.stringify({ missing, wrong, wrongStates }))
+    for (const error of failed) console.log('   search failed,', error)
   }
 }
