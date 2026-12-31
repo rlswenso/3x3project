@@ -81,9 +81,13 @@ export function align(
   let best = start
   let value = fitScore(start, view, state, slot)
   let step = first
+  // Axes tried in a row without a gain from this camera at this step.
+  let idle = 0
   for (let round = 0; round < rounds; round++) {
     let moved = false
-    for (let k = 0; k < 6; k++) {
+    // Once all six failed, the same twelve trials would only fail again.
+    for (let k = 0; k < 6 && idle < 6; k++) {
+      idle++
       for (const direction of [step, -step]) {
         const candidate = nudge(best, k, direction)
         const score = fitScore(candidate, view, state, slot) - cost(candidate)
@@ -91,12 +95,16 @@ export function align(
           value = score
           best = candidate
           moved = true
+          idle = 0
           break
         }
       }
     }
     if (round && value < floor) break
-    if (!moved || round % 2) step /= 2
+    if (!moved || round % 2) {
+      step /= 2
+      idle = 0
+    }
   }
   return { camera: best, score: value }
 }

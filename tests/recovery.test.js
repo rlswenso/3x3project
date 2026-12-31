@@ -15,7 +15,7 @@ import {
   uniqueRest,
 } from '../src/offline/decoder/recovery.js'
 import { Search } from '../src/offline/decoder/search.js'
-import { slotOf } from '../src/offline/decoder/project.js'
+import { SLOTS, slotOf } from '../src/offline/decoder/project.js'
 import { blindSpans, trace } from '../src/offline/decoder/trace.js'
 import { readLog } from '../src/offline/record.js'
 import { replay } from '../src/trial.js'
@@ -75,11 +75,11 @@ test('a held frame advances the evidence clock but leaves the full interval for 
     const search = new Search(SOLVED, camera, 0, { cameras: 1, settle: 100 })
     search.heldUntil = heldUntil
     search.fit = () => [{ camera, parent: 0 }]
-    search.evidence[0] = {
+    search.evidence = {
+      scores: new Float32Array(SLOTS).fill(100),
       measure() {},
-      score(_cells, _before, out) {
-        out.fill(100)
-      },
+      read() {},
+      score: (slot) => slot,
     }
     search.step({}, at)
     assert.equal(search.at, at)

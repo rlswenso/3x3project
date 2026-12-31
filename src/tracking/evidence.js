@@ -132,6 +132,7 @@ function measure(p, read, state) {
       miss = 0,
       seen = 0,
       centers = 0,
+      ownCenter = false,
       conflicts = 0
     for (let i = 0, j = 0; i < 54; i++, j += 19) {
       if (probes[j + 1] * ex + probes[j + 2] * ey + probes[j + 3] * ez < 0.14 + (1.5 * s) / f) continue
@@ -180,7 +181,10 @@ function measure(p, read, state) {
         if (correct >= 3) {
           matched?.push(i)
           seen++
-          if (i % 9 === 4) centers++
+          if (i % 9 === 4) {
+            centers++
+            if (i === 9 * p.faceId + 4) ownCenter = true
+          }
         } else if (
           probes.fixedCenters &&
           i % 9 === 4 &&
@@ -191,6 +195,7 @@ function measure(p, read, state) {
           // in the error and trajectory scores above.
           centers++
           seen++
+          if (i === 9 * p.faceId + 4) ownCenter = true
         } else if (known >= 4 && correct < 2) conflicts++
       }
     }
@@ -213,6 +218,7 @@ function measure(p, read, state) {
       moving,
       seen,
       centers,
+      ownCenter, // of the one grid that a single-plane pose was built from
       conflicts,
     }
   }
