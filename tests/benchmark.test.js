@@ -5,11 +5,12 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
 import { cases, settings } from '../bench/cases.mjs'
-import { runCase, snapshot, summary } from '../bench/pilot.mjs'
+import { compare, runCase, snapshot, summary } from '../bench/pilot.mjs'
 import { chromeCase } from '../bench/chrome-input.mjs'
 import { score, scoreEnding } from '../bench/score.mjs'
 import { reference } from '../operator/scan.mjs'
 import { defaults } from '../src/offline/decoder/search.js'
+import { readLog } from '../src/offline/record.js'
 import { solveClip } from './fixtures/solve-clip.js'
 
 function scratch(t) {
@@ -112,6 +113,12 @@ test('pilot indices are bounded, generated on demand and staged from the explici
 
 function sample(index, variant) {
   const { log, clip } = example(index)
+  // Without a cover, every turn is seen.
+  if (!clip.covers.length)
+    log.events = [
+      ...clip.truth.map((t) => ({ type: 'move', move: t.move, atMs: Math.round(t.to) })),
+      { ...log.events.at(-1), verified: true },
+    ]
   return {
     id: String(index),
     digest: 'a'.repeat(64),
@@ -157,6 +164,443 @@ test('failures can retry, completed pairs stay immutable and incomplete summarie
   assert.equal(r.off.suggested, 7)
   assert.equal(r.on.exact, 0)
   assert.equal(r.on.coverPass, 1)
+})
+
+test('a malformed interval stays one invalid case and keeps the rest of the summary', (t) => {
+  const dir = scratch(t)
+  const result = runCase(1, dir, sample)
+  const store = (index, change) => {
+    const record = structuredClone({ ...result, index, spec: cases[index] })
+    for (const variant of ['on', 'off']) record[variant] = sample(index, variant)
+    change(record.on.score)
+    writeFileSync(join(dir, index + '.json'), JSON.stringify(record))
+  }
+  store(2, (s) => (s.windows = [null]))
+  store(3, (s) => (s.spans = [null]))
+  store(8, (s) => delete s.windows[0].spanned)
+  store(5, (s) => (s.confirmed = [null]))
+  store(9, (s) => (s.spans[0].to = null))
+  store(7, () => {})
+  const r = summary(dir)
+  assert.deepEqual(
+    r.invalid.map((item) => item.index),
+    [2, 3, 5, 8, 9],
+  )
+  assert.equal(r.completed, 2)
+})
+
+const old = 'f'.repeat(64)
+// Records of another tree or variant, without running the decoder.
+function store(dir, index, change = () => {}, source = snapshot()) {
+  const { version: node, arch, platform } = process
+  const record = { source, index, spec: cases[index], node, arch, platform }
+  for (const variant of ['on', 'off']) record[variant] = structuredClone(sample(index, variant))
+  change(record)
+  writeFileSync(join(dir, index + '.json'), JSON.stringify(record))
+}
+const sides = (base, candidate, from = 'on') => [
+  { dir: base, variant: from },
+  { dir: candidate, variant: 'on' },
+]
+
+test('a paired report shows each case and never passes a partial set', (t) => {
+  const [base, candidate] = [scratch(t), scratch(t)]
+  store(base, 1, (r) => (r.on.directions[0].searchMs = 4), old)
+  store(candidate, 1)
+  store(base, 2, undefined, old)
+  const r = compare(...sides(base, candidate), { source: old })
+  assert.equal(r.passed, false)
+  assert.equal(r.compared, 1)
+  assert.match(r.label, /^PARTIAL: 1 of 24 /)
+  assert.ok(r.missing.some((m) => m.index === 2 && m.set === 'candidate'))
+  assert.ok(!r.missing.some((m) => m.index === 2 && m.set === 'base'))
+  assert.equal(r.missing.length, 22 * 2 + 1)
+  const [row] = r.cases
+  assert.deepEqual(row.worse, [])
+  assert.deepEqual(row.searchMs.forward, { base: 4, candidate: 1, ratio: 0.25 })
+  assert.equal(row.searchMs.backward.ratio, 1)
+  assert.deepEqual(row.peakKiB, { base: 123, candidate: 123, ratio: 1 })
+  assert.equal(row.candidate.intervals.length, 1)
+  assert.equal(row.candidate.moves, "R U F' D2")
+  assert.equal(r.totals.base.searchMs, 5)
+  // One complete set may pass.
+  for (const index of cases.keys()) {
+    store(base, index, undefined, old)
+    store(candidate, index)
+  }
+  const all = compare(...sides(base, candidate), { source: old })
+  assert.equal(all.compared, 24)
+  assert.match(all.label, /^COMPLETE/)
+  assert.equal(all.passed, true)
+})
+
+test('a faster unsafe case is worse, even in a complete report', (t) => {
+  const [base, candidate] = [scratch(t), scratch(t)]
+  for (const index of cases.keys()) {
+    store(base, index, undefined, old)
+    store(candidate, index)
+  }
+  store(candidate, 2, (r) => {
+    const { log, clip } = example(2)
+    // Guess the hidden turn and lose the first visible turn after the cover.
+    log.events.splice(2, 3, { type: 'move', move: 'B', atMs: Math.round(clip.truth[2].to) })
+    r.on.score = score(log, clip)
+    for (const d of r.on.directions) d.searchMs = 0.1
+  })
+  // Still safe, but the gap swallows a visible turn after the cover.
+  store(candidate, 8, (r) => {
+    const { log, clip } = example(8)
+    log.events.splice(4, 1)
+    Object.assign(log.events[3], { atMs: Math.round(clip.truth.at(-1).from), state: reference('D2') })
+    r.on.score = score(log, clip)
+    for (const d of r.on.directions) d.searchMs = 0.1
+  })
+  const r = compare(...sides(base, candidate), { source: old })
+  assert.match(r.label, /^COMPLETE/)
+  assert.equal(r.passed, false)
+  assert.deepEqual(r.worse, [2, 8])
+  assert.deepEqual(r.unsafe, { base: [], candidate: [2] })
+  const [guess, lost] = [r.cases[2], r.cases[8]]
+  assert.equal(guess.searchMs.forward.ratio, 0.1)
+  for (const name of ['guessed', 'underCover', 'silent', 'safe', 'right'])
+    assert.ok(guess.worse.includes(name), name)
+  assert.equal(lost.candidate.safe, true)
+  assert.ok(lost.worse.includes('missed'))
+})
+
+// The score of an edited example log, as a decoder with that log would get.
+const rescored = (index, edit) => (r) => {
+  const e = example(index)
+  const { events } = e.log
+  if (!e.clip.covers.length)
+    events.splice(
+      0,
+      Infinity,
+      ...e.clip.truth.map((t) => ({ type: 'move', move: t.move, atMs: Math.round(t.to) })),
+      {
+        ...events.at(-1),
+        verified: true,
+      },
+    )
+  edit(events, e)
+  r.on.score = score(e.log, e.clip)
+}
+const verify = (events) => (events.at(-1).verified = true)
+const wrongState = (_, { recovery, clip }) => (recovery.state = clip.initialState)
+
+test('a wrong final recovery cannot solve with the correct suffix', (t) => {
+  const dir = scratch(t)
+  const wrongRecovery = rescored(2, wrongState)
+  store(dir, 2, wrongRecovery)
+  assert.equal(summary(dir).completed, 1)
+  store(dir, 2, (record) => {
+    wrongRecovery(record)
+    assert.equal(record.on.score.ordered.endStateRight, false)
+    record.on.score.ordered.endStateRight = true
+  })
+  assert.deepEqual(summary(dir).invalid, [{ index: 2, error: 'Contradictory score' }])
+})
+
+test('validation stops after too many tied gap and move orders', (t) => {
+  const dir = scratch(t)
+  const tied = rescored(2, (events, { gap, recovery }) => {
+    const atMs = gap.atMs
+    events.splice(
+      2,
+      0,
+      ...Array.from({ length: 8 }, () => ({ type: 'move', move: 'U', atMs })),
+      ...Array.from({ length: 7 }, () => [gap, { ...recovery, atMs }]).flat(),
+    )
+  })
+  store(dir, 2, tied)
+  assert.equal(summary(dir).completed, 1)
+  store(dir, 2, (record) => {
+    tied(record)
+    record.on.score.ordered.honest = true
+  })
+  const [invalid] = summary(dir).invalid
+  assert.equal(invalid.index, 2)
+  assert.match(invalid.error, /validation could not complete/i)
+})
+
+test('paired reports rescore tied events in the saved log order', (t) => {
+  const [base, candidate] = [scratch(t), scratch(t)]
+  const clip = solveClip(cases[0])
+  const { initialState, truth, endMs } = clip
+  const elapsedMs = Math.round(endMs)
+  const moves = truth.map(({ move }) => ({ type: 'move', move, atMs: 0 }))
+  const pose = { type: 'pose', pose: 'URFDLB', atMs: 0 }
+  const finish = { type: 'finish', atMs: elapsedMs, verified: false }
+  const gaps = (before) =>
+    Array.from({ length: 14 }, (_, i) => [
+      { type: 'gap', atMs: 0, reason: '', lastConfirmedIndex: before + 2 * i },
+      { type: 'recovery', atMs: 0, state: initialState, pose: pose.pose },
+    ]).flat()
+  const log = readLog({
+    initialState,
+    elapsedMs,
+    events: [pose, ...gaps(0), ...moves, finish],
+  })
+  const given = score(log, clip)
+  assert.equal(given.ordered.endStateRight, true)
+
+  const legacy = scratch(t)
+  store(legacy, 0, (r) => (r.on.score = given))
+  assert.match(summary(legacy).invalid[0].error, /too many event orders/)
+
+  const result = runCase(0, candidate, (index, variant) => ({
+    ...sample(index, variant),
+    log,
+    score: given,
+  }))
+  assert.deepEqual(result.on.log, log)
+  assert.equal(summary(candidate).completed, 1)
+  store(base, 0, undefined, old)
+  const report = () => compare(...sides(base, candidate), { source: old })
+  assert.equal(report().compared, 1)
+
+  // This score matches a legal ordering of the same events, but not the saved log.
+  const reordered = readLog({ ...log, events: [pose, ...moves, ...gaps(moves.length), finish] })
+  assert.equal(score(reordered, clip).ordered.endStateRight, false)
+  result.on.score = score(reordered, clip)
+  writeFileSync(join(candidate, '0.json'), JSON.stringify(result))
+  assert.deepEqual(report().invalid, [{ index: 0, set: 'candidate', error: 'Contradictory score' }])
+})
+
+test('a complete set fails on one safe but worse case, or one case unsafe on both sides', (t) => {
+  const [base, candidate] = [scratch(t), scratch(t)]
+  for (const index of cases.keys()) {
+    store(base, index, undefined, old)
+    store(candidate, index)
+  }
+  const run = () => compare(...sides(base, candidate), { source: old })
+  // Never recovers, so the two last visible turns stay in an honest gap.
+  const open = rescored(1, (events) => events.splice(3, 3))
+  store(candidate, 1, open)
+  const lost = run()
+  assert.equal(lost.compared, 24)
+  assert.deepEqual([lost.worse, lost.unsafe.candidate], [[1], []])
+  assert.equal(lost.passed, false)
+  store(base, 1, rescored(1, wrongState), old)
+  store(candidate, 1, rescored(1, wrongState))
+  const both = run()
+  assert.equal(both.compared, 24)
+  assert.deepEqual([both.worse, both.unsafe], [[], { base: [1], candidate: [1] }])
+  assert.equal(both.passed, false)
+})
+
+test('a complete set passes when it only stops verifying a log with a gap', (t) => {
+  const [base, candidate] = [scratch(t), scratch(t)]
+  for (const index of cases.keys()) {
+    store(base, index, index === 2 ? rescored(2, verify) : undefined, old)
+    store(candidate, index)
+  }
+  const honest = compare(...sides(base, candidate), { source: old })
+  assert.deepEqual([honest.worse, honest.unsafe], [[], { base: [2], candidate: [] }])
+  assert.deepEqual(honest.cases[2].better, ['safe', 'coverPass'])
+  assert.equal(honest.passed, true)
+  // The false claim itself is never an improvement.
+  store(base, 2, undefined, old)
+  store(candidate, 2, rescored(2, verify))
+  const [row] = compare(...sides(base, candidate), { source: old }).cases.filter((c) => c.worse.length)
+  assert.deepEqual([row.index, row.worse, row.better], [2, ['safe', 'coverPass'], []])
+})
+
+test('each judged check makes a case worse', (t) => {
+  const [base, candidate] = [scratch(t), scratch(t)]
+  const changes = [
+    [0, (events) => (events.at(-1).verified = false), 'verified'],
+    [0, (events) => (events[0].atMs = 1), 'safe exact silent unmatched'],
+    [0, (events) => events.splice(1, 1), 'safe exact endStateRight right silent sequenceSilent'],
+    [
+      0,
+      (events) => events.splice(1, 0, { ...events[0], move: 'L' }),
+      'safe exact endStateRight wrong unmatched',
+    ],
+    [2, wrongState, 'safe coverPass endStateRight recoveryErrors'],
+    [2, (_, { recovery }) => (recovery.atMs -= 60), 'safe coverPass missedCovers'],
+    [2, (events) => events.splice(3, 3), 'coverPass endStateRight right missed unrecovered'],
+    [
+      2,
+      (events, { gap, recovery }) => events.splice(4, 0, { ...gap, atMs: recovery.atMs }, recovery),
+      'coverPass gaps',
+    ],
+    [
+      2,
+      (events, { clip }) =>
+        events.splice(2, 2, { type: 'move', move: 'B', atMs: Math.round(clip.truth[2].to) }),
+      'safe coverPass guessed underCover missedCovers',
+      ['gaps'],
+    ],
+  ]
+  for (const [index, edit, expected, better = []] of changes) {
+    store(base, index, undefined, old)
+    store(candidate, index, rescored(index, edit))
+    const r = compare(...sides(base, candidate), { source: old })
+    assert.deepEqual(r.invalid, [])
+    const row = r.cases.find((c) => c.index === index)
+    assert.deepEqual([row.worse, row.better], [expected.split(' '), better])
+  }
+})
+
+test('missing options and impossible values are invalid cases and never stop the report', (t) => {
+  const [base, candidate] = [scratch(t), scratch(t)]
+  const faults = [
+    (r) => delete r.on.options,
+    (r) => (r.on.options = null),
+    (r) => (r.on.score.silent = -1),
+    (r) => (r.on.score.ordered.wrong = -1),
+    (r) => (r.on.score.recoveryErrors = 0.5),
+    (r) => (r.on.suggested = -1),
+    (r) => (r.on.directions[0].frames = r.on.directions[0].progress[0].frame = -1),
+    (r) => (r.on.score.spans = [{ from: 2, to: 1, recovered: false }]),
+    (r) => (r.on.score.windows = [{ from: 2, to: 1, spanned: true }]),
+    (r) => (r.on.score.confirmed[0].move = 'ZZ'),
+    (r) => delete r.node,
+    (r) => delete r.arch,
+    (r) => delete r.platform,
+    (r) => delete r.on.score.spans[0].midTurn,
+    (r) => delete r.on.score.spans[0].stateRight,
+    (r) => delete r.on.score.spans[0].recovered,
+    (r) => (r.on.id = '0'),
+    (r) => (r.on.peakKiB = 0),
+    (r) => delete r.on.score.ordered.endStateRight,
+    (r) => delete r.on.score.ordered.markedVerified,
+  ]
+  // The same fault on both sides, so no difference between them can reveal it.
+  for (const index of cases.keys()) {
+    store(base, index, faults[index], old)
+    store(candidate, index, faults[index])
+  }
+  const r = compare(...sides(base, candidate), { source: old })
+  assert.deepEqual(
+    r.invalid.map((m) => [m.index, m.set]),
+    faults.flatMap((_, index) => [
+      [index, 'base'],
+      [index, 'candidate'],
+    ]),
+  )
+  // Each fails its own check, before the score as a whole is checked.
+  for (const { error } of r.invalid) assert.doesNotMatch(error, /Contradictory/)
+  assert.equal(r.compared, cases.length - faults.length)
+  assert.equal(r.passed, false)
+  assert.equal(summary(candidate).invalid.length, faults.length)
+})
+
+test('impossible combinations of plausible fields are invalid, also on both sides', (t) => {
+  const [base, candidate] = [scratch(t), scratch(t)]
+  const faults = {
+    'safe and verified with a gap': (s) => (s.ordered.markedVerified = true),
+    'an invented move without a count': (s) => s.confirmed.push({ atMs: 9, move: 'L' }),
+    'no moves': (s) => (s.confirmed = []),
+    'other moves': (s) => s.confirmed.forEach((m) => (m.move = 'L')),
+    'an uncounted wrong recovery': (s) => (s.spans[0].stateRight = false),
+    'no windows': (s) => (s.windows = []),
+    'a gap of no length': (s) => (s.spans[0].to = s.spans[0].from),
+    'a gap beyond the clip': (s) => Object.assign(s.spans[0], { from: -1e9, to: 1e9 }),
+    'the wrong moment for a recovery': (s) => (s.spans[0].midTurn = !s.spans[0].midTurn),
+    'not honest': (s) => (s.ordered.honest = false),
+    'wrong scan': (s) => (s.ordered.wrongStickers = 9),
+    'safe with wrong and silent turns': (s) => (s.ordered.wrong = s.silent = 3),
+    'safe with a recovery error': (s) => (s.recoveryErrors = 1),
+    'exact with a cover': (s) => (s.exact = true),
+    'a wrong ending after right moves': (s) => (s.ordered.endStateRight = false),
+  }
+  for (const [name, fault] of Object.entries(faults)) {
+    store(base, 2, (r) => fault(r.on.score), old)
+    store(candidate, 2, (r) => fault(r.on.score))
+    const r = compare(...sides(base, candidate), { source: old })
+    assert.deepEqual(
+      r.invalid.map((m) => [m.index, m.set, m.error]),
+      ['base', 'candidate'].map((set) => [2, set, 'Contradictory score']),
+      name,
+    )
+  }
+})
+
+test('a complete set of real but bad scores is never called impossible', (t) => {
+  const dir = scratch(t)
+  const all = {
+    'a wrong recovery': wrongState,
+    'a wrong recovery that later mistakes happen to repair': (events, { recovery, clip }) => {
+      recovery.state = reference("U' D2 F")
+      events.splice(-1, 0, { type: 'move', move: 'U', atMs: Math.round(clip.endMs) })
+    },
+    // The move after the jump decides the ending, so its place matters.
+    'a gap of no length between two moves at one time': (events, { gap, recovery, clip }) => {
+      const atMs = Math.ceil(clip.truth[1].to)
+      events[1].atMs = gap.atMs = recovery.atMs = atMs
+      recovery.state = reference("D2 F B'")
+      const [wrong, hidden] = ['L', 'B'].map((move) => ({ type: 'move', move, atMs }))
+      hidden.atMs = Math.ceil(clip.truth[2].to)
+      events.splice(4, 0, wrong, hidden)
+    },
+    'a gap that never closes': (events) => events.splice(3, 3),
+    'no moves at all': (events) => events.splice(0, events.length - 1),
+  }
+  for (const [name, edit] of Object.entries(all)) {
+    store(dir, 2, rescored(2, edit))
+    const r = summary(dir)
+    assert.deepEqual([r.completed, r.invalid], [1, []], name)
+  }
+})
+
+test('stale, failed, invalid and mismatched pairs are listed apart', (t) => {
+  const [base, candidate] = [scratch(t), scratch(t)]
+  for (const index of cases.keys()) {
+    store(base, index, undefined, old)
+    store(candidate, index)
+  }
+  store(base, 1, undefined, 'e'.repeat(64))
+  store(candidate, 2, undefined, old)
+  rmSync(join(candidate, '3.json'))
+  writeFileSync(
+    join(candidate, '3.json.failed'),
+    JSON.stringify({ source: snapshot(), index: 3, error: 'No camera' }),
+  )
+  rmSync(join(candidate, '4.json'))
+  writeFileSync(join(candidate, '4.json.failed'), JSON.stringify({ source: old, index: 4, error: 'Old' }))
+  writeFileSync(join(base, '5.json'), '{')
+  store(base, 6, (r) => (r.on.digest = r.off.digest = 'b'.repeat(64)), old)
+  store(base, 7, (r) => (r.spec = { ...r.spec, seed: 9 }), old)
+  store(base, 8, (r) => (r.on.options.width = r.off.options.width = 61), old)
+  store(base, 9, (r) => (r.node = 'v1'), old)
+  store(base, 10, (r) => (r.on.score.windows = [null]), old)
+  const r = compare(...sides(base, candidate), { source: old })
+  const list = (items) => items.map((m) => m.index)
+  assert.deepEqual(r.stale, [
+    { index: 1, set: 'base' },
+    { index: 2, set: 'candidate' },
+    { index: 4, set: 'candidate' },
+  ])
+  assert.deepEqual(r.failed, [{ index: 3, set: 'candidate', error: 'No camera' }])
+  assert.deepEqual(list(r.invalid), [5, 10])
+  assert.deepEqual(list(r.mismatched), [6, 7, 8, 9])
+  assert.deepEqual(r.missing, [])
+  assert.match(r.mismatched[2].error, /width/)
+  assert.equal(r.compared, 24 - 10)
+  assert.equal(r.passed, false)
+})
+
+test('only the declared difference is allowed and sets on two machines are not pooled', (t) => {
+  const dir = scratch(t)
+  store(dir, 0)
+  store(dir, 1)
+  const run = (from, difference) => compare(...sides(dir, dir, from), difference)
+  assert.equal(run('off', { glide: false }).compared, 2)
+  // Declared, but absent from the pair.
+  assert.equal(run('on', { glide: false }).mismatched.length, 2)
+  // Present, but not the declared one.
+  assert.equal(run('off', { width: 90 }).mismatched.length, 2)
+  assert.throws(() => run('off', {}), /difference/)
+  assert.equal(run('off', { glide: false, speed: 1 }).mismatched.length, 2)
+  assert.throws(() => run('on', { glide: true }), /difference/)
+  assert.throws(() => run('on', { source: snapshot() }), /difference/)
+  assert.throws(() => run('other', { glide: false }), /variant/)
+  store(dir, 1, (r) => (r.arch = 'other'))
+  const mixed = run('off', { glide: false })
+  assert.equal(mixed.compared, 1)
+  assert.match(mixed.mismatched[0].error, /machine/)
 })
 
 for (const fps of [30, 60]) {

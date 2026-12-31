@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { SOLVED, turn } from '../src/cube.js'
 import { parseKey, scoreCovered } from './covered.mjs'
 
@@ -74,4 +75,20 @@ test('unreadable keys are refused', () => {
   assert.throws(() => parseKey('R ( U'), /parentheses/)
   assert.throws(() => parseKey('R ) U'), /parentheses/)
   assert.throws(() => parseKey('R Rw'), /Unknown move/)
+})
+
+test('a long solve is aligned without keeping a copied list for every state', () => {
+  const script = `
+    import { SOLVED } from './src/cube.js'
+    import { scoreCovered } from './operator/covered.mjs'
+    const moves = Array.from({ length: 300 }, (_, i) => 'RU'[i % 2])
+    const events = [...moves.map((move) => ({ type: 'move', move })), { type: 'finish' }]
+    console.log(scoreCovered({ initialState: SOLVED, elapsedMs: 0, events }, { moves: moves.join(' ') }).right)`
+  const result = spawnSync(
+    process.execPath,
+    ['--max-old-space-size=96', '--input-type=module', '-e', script],
+    { cwd: new URL('../', import.meta.url), encoding: 'utf8' },
+  )
+  assert.equal(result.status, 0, 'ran out of its 96 MiB heap')
+  assert.equal(result.stdout.trim(), '300')
 })
