@@ -73,7 +73,9 @@ test('a half turn keeps the two quarter turns it was folded from', () => {
   assert.deepEqual(half.read[1].steps, quarters('R 110-160, R 160-210', 'backward'))
 })
 
-test('a pair that cancels is kept when the turn before it is timed again', () => {
+// This records what the join does today, not what it should do: the log verifies
+// although one direction read a pair that it lacks. Only the summary shows it.
+test('today a log still verifies without a pair one direction read, and the summary lists it', () => {
   for (const at of ['100-180', '100-185']) {
     const { log, verified, turns, readings } = hear(RF, [
       [0, RF],
@@ -149,7 +151,8 @@ test('a canceled pair says whether the cube was in sight, whatever turn is besid
 test('a turn that one direction read is marked as such', () => {
   const { readings, turns } = both('R 100-180, U 400-480, F 700-780', 'R 100-180, F 700-780')
   const [, once] = readings.latest[0].at(-1)
-  assert.deepEqual(once.read, [{ ...once.read[0], from: 400, to: 480, sources: ['forward'] }, null])
+  const steps = quarters('U 400-480', 'forward')
+  assert.deepEqual(once.read, [{ from: 400, to: 480, sources: ['forward'], steps }, null])
   assert.equal(readings.latest[1].at(-1)[0].read[0], null)
   assert.ok(readings.chain().every((t) => t.read.every(Boolean)))
   // The backward reading holds other states before F, so only F is confirmed.
@@ -216,14 +219,83 @@ test('a turn read again in a span names the search that read it there', () => {
   const single = new Readings(options)
   assert.equal(single.bridge(span, [null, inside('U 420-490')]), true)
   assert.deepEqual(single.latest[0][0][1].read[0].sources, ['backward span'])
-  // Reading the same turn at the same times once more adds the search to it.
-  readings.add(trace('R 100-180, U 410-470, F 700-780'), false)
+  // A search that reads the same turn at the same times takes it over, with its
+  // own steps, once it has finished.
+  const again = trace("R 100-180, U' 410-430, U' 430-450, U' 450-470, F 700-780")
+  const read = () => readings.chain()[1].read[0]
+  readings.add(again, false)
+  assert.deepEqual(read().steps, quarters('U 410-470', 'forward span'))
+  assert.deepEqual(read().sources, ['forward span'])
+  readings.finish(again, false)
+  assert.deepEqual(read().steps, quarters("U' 410-430, U' 430-450, U' 450-470", 'forward'))
+  assert.deepEqual(read().sources, ['forward'])
   const { list } = readings.events(options).join.turns
-  assert.deepEqual(readings.chain()[1].read[0].sources, ['forward span', 'forward'])
-  assert.deepEqual(list[1].forward.by, ['forward span', 'forward'])
+  assert.deepEqual(list[1].forward.by, ['forward'])
   // A summary that was handed out does not change with a later report.
-  readings.chain()[1].read[0].sources.push('later')
-  assert.equal(list[1].forward.by.length, 2)
+  read().sources.push('later')
+  assert.equal(list[1].forward.by.length, 1)
+})
+
+test('an unfinished report does not replace the steps of a finished reading', () => {
+  const pair = "U 400-430, U 430-460, U' 460-490"
+  const reports = [
+    [0, 'U 400-490', true],
+    [1, 'U 400-490', true],
+    [0, pair],
+  ]
+  const steps = (...more) => {
+    const { readings, turns } = hear('U 400-490', [...reports, ...more])
+    return [readings.chain()[0].read[0].steps, turns.canceled[0].total]
+  }
+  assert.deepEqual(steps(), [quarters('U 400-490', 'forward'), 0])
+  assert.deepEqual(steps([0, pair, true]), [quarters('U 400-430', 'forward'), 1])
+})
+
+test('a confirmed turn answers for the backward reading that formed it', () => {
+  const once = (forward, backward, [one, two] = []) =>
+    hear(forward, [
+      [0, forward, true, one],
+      [1, backward, true, two],
+    ]).turns
+  // Opposite layers in the other order, another cover and another pose.
+  const poses = [
+    { atMs: 0, pose: FACES },
+    { atMs: 125, pose: 'RFDLBU' },
+  ]
+  for (const turns of [
+    once('R 100-140, L 140-180', 'L 105-145, R 145-185'),
+    once('R 100-120', 'R 130-240', [{ blind: [{ from: 250, to: 300 }] }]),
+    once('R 100-120', 'R 130-240', [{ poses }]),
+  ])
+    assert.deepEqual(
+      [turns.once, turns.unlogged],
+      [
+        [0, 0],
+        [0, 0],
+      ],
+    )
+})
+
+test('a canceled loop spans all of its steps, whichever ends last', () => {
+  const { turns } = hear('', [
+    [0, "U 100-200, U' 150-180", true],
+    [1, '', true, { blind: [{ from: 185, to: 195 }] }],
+  ])
+  assert.deepEqual(turns.canceled[0].list, [listed("U U'", 100, 200, true)])
+})
+
+test('only the four known names can be the source of a step', () => {
+  const options = clip(RF)
+  const readings = new Readings(options)
+  const named = (source) => ({ ...trace(RF), steps: steps(RF).map((s) => ({ ...s, source })) })
+  for (const side of [false, true]) {
+    readings.add(named('private-camera-input'), side)
+    readings.finish(named('private-camera-input'), side)
+  }
+  const { join } = readings.events(options)
+  assert.doesNotMatch(JSON.stringify(join), /private/)
+  assert.deepEqual(join.turns.list[0].forward.by, ['forward'])
+  assert.deepEqual(join.turns.list[0].backward.by, ['backward'])
 })
 
 test('the join summary lists a limited number of turns with their times and sources', () => {

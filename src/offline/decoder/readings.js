@@ -20,10 +20,13 @@ const SOURCES = ['forward', 'backward', 'forward span', 'backward span']
 const MAX_LISTED = 40
 const MAX_CANCELED = 10
 
-// Name the search on each step that does not carry one yet.
+// Name the search on each step. One that a span search read keeps that name.
 const readBy = (trace, source) => ({
   ...trace,
-  steps: trace.steps.map((step) => ({ source: SOURCES[source], ...step })),
+  steps: trace.steps.map((step) => ({
+    ...step,
+    source: SOURCES.includes(step.source) ? step.source : SOURCES[source],
+  })),
 })
 
 const sourcesOf = (steps) => [...new Set(steps.map((s) => s.source))]
@@ -99,12 +102,14 @@ const overlaps = (b, from, to) => b.from < to && b.to > from
 const hidden = (blind, from, to) => blind.some((b) => overlaps(b, from, to))
 const poseAt = (poses, ms) => (poses.findLast((p) => p.atMs <= ms) ?? poses[0]).pose
 
-// The same turn at the same times, read again. The later reading may have split
-// it in other steps. Keep who else read it.
-function readAgain(kept, { sources, steps }) {
-  kept.sources.push(...sources.filter((s) => !kept.sources.includes(s)))
-  kept.steps = steps
-}
+// The same turn at the same times, read again by the same direction.
+const same = (a, b) =>
+  a.from === b.from &&
+  a.to === b.to &&
+  a.moves.length === b.moves.length &&
+  a.moves.every((m, i) => m.to === b.moves[i].to && m.move === b.moves[i].move) &&
+  a.blind.length === b.blind.length &&
+  a.blind.every((k, i) => k.from === b.blind[i].from && k.to === b.blind[i].to)
 
 // Legacy "solved" describes a hypothesis, never a sticker observation.
 export function endEvidence(decoder) {
@@ -190,21 +195,9 @@ export class Readings {
       // crowd out a later observation at the same time.
       if (hidden(one.blind, one.from, one.to)) continue
       const key = one.before + one.after
-      const same = own.get(key) ?? []
-      const twin = same.find(
-        (k) =>
-          k.from === one.from &&
-          k.to === one.to &&
-          k.moves.length === one.moves.length &&
-          k.moves.every((m, i) => m.to === one.moves[i]?.to && m.move === one.moves[i]?.move) &&
-          k.blind.length === one.blind.length &&
-          k.blind.every((b, i) => b.from === one.blind[i].from && b.to === one.blind[i].to),
-      )
-      if (twin) {
-        readAgain(twin.read[+backward], one.read[+backward])
-        continue
-      }
-      own.set(key, [...same, one])
+      const known = own.get(key) ?? []
+      if (known.some((k) => same(k, one))) continue
+      own.set(key, [...known, one])
       for (const match of other.get(key) ?? []) {
         if (!alike(match, one)) continue
         const blind = [...match.blind, ...one.blind]
@@ -240,6 +233,13 @@ export class Readings {
   finish(trace, backward) {
     const canceled = []
     const list = this.read(trace, backward, canceled)
+    // The same turn may have been split in other steps before. It takes those of
+    // the last finished reading, and the searches that read these.
+    for (const one of list) {
+      const known = this.known[+backward].get(one.before + one.after) ?? []
+      const kept = known.find((k) => same(k, one))
+      if (kept) Object.assign(kept.read[+backward], one.read[+backward])
+    }
     this.latest[+backward].push(list)
     this.traces[+backward].push({ trace, list, canceled })
   }
@@ -254,8 +254,8 @@ export class Readings {
     return !last
       ? null
       : last.canceled.map((steps) => {
-          const { from } = steps[0]
-          const { to } = steps.at(-1)
+          const from = Math.min(...steps.map((s) => s.from))
+          const to = Math.max(...steps.map((s) => s.to))
           return { from, to, sources: sourcesOf(steps), steps, guessed: hidden(blind, from, to) }
         })
   }
