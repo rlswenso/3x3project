@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import { FACES, SOLVED, turn } from '../src/cube.js'
 import { DEFAULT } from '../src/vision/colors.js'
 import { Analysis } from '../src/offline/analysis.js'
-import { AttemptMetrics, diagnostics, readAttempt } from '../src/offline/diagnostics.js'
+import { AttemptMetrics, diagnostics, FINISH_SLACK_MS, readAttempt } from '../src/offline/diagnostics.js'
 import { readLog } from '../src/offline/record.js'
+import { Solve } from '../src/offline/session.js'
 
 const media = { width: 1280, height: 720, codec: 'vp8', durationMs: 13000.4, firstPtsMs: 0, rotation: 0 }
 const report = {
@@ -122,9 +123,49 @@ test('paired import requires a legal v1 state, six distinct RGB references and a
     { fromMs: report.toMs },
     { toMs: 9000 },
     { toMs: Infinity },
-    { toMs: Math.ceil(media.durationMs) + 1 },
+    { toMs: media.durationMs + FINISH_SLACK_MS + 0.1 },
   ])
     assert.throws(() => readAttempt({ ...report, ...invalid }, media))
+})
+
+test('a manual finish stamped just after the last picture reopens with its time unchanged', () => {
+  // The click is timed before the recorder stops, so toMs can pass the video's end.
+  for (const over of [0.7, 5, FINISH_SLACK_MS]) {
+    const toMs = media.durationMs + over
+    const attempt = readAttempt({ ...report, toMs }, media)
+    assert.equal(attempt.endMs, toMs)
+    const s = new Solve(attempt.initial, () => {})
+    s.media = media
+    s.trim(attempt.startMs, attempt.endMs)
+    assert.equal(s.endMs, toMs)
+    assert.equal(s.elapsed, Math.round(toMs - report.fromMs))
+  }
+  const late = media.durationMs + FINISH_SLACK_MS + 0.1
+  assert.throws(() => readAttempt({ ...report, toMs: late }, media), /set-down/)
+  const s = new Solve({ state: report.state, pose: FACES, source: 'import' }, () => {})
+  s.media = media
+  assert.throws(() => s.trim(report.fromMs, late), /within this clip/)
+  assert.throws(() => s.trim(report.fromMs, report.fromMs), /within this clip/)
+  assert.throws(() => s.trim(-1, report.toMs), /within this clip/)
+  // The allowance is for a manual finish with the lift inside the video.
+  const over = Math.ceil(media.durationMs) + 5
+  assert.throws(() => readAttempt({ ...report, toMs: over, finishMethod: 'automatic' }, media), /set-down/)
+  assert.throws(() => readAttempt({ ...report, fromMs: media.durationMs, toMs: over }, media), /set-down/)
+  assert.throws(() => s.trim(media.durationMs, over), /within this clip/)
+  s.source = 'automatic'
+  assert.throws(() => s.trim(report.fromMs, over), /within this clip/)
+  s.trim(report.fromMs, Math.ceil(media.durationMs))
+  // Retiming a logged automatic solve makes it manual, so the first try already counts as manual.
+  s.log = { events: [] }
+  s.trim(report.fromMs, over)
+  assert.equal(s.source, 'manual')
+  // An unchanged finish at the limit survives the review screen's seconds field.
+  const round = { ...media, durationMs: 1957 }
+  const edge = new Solve({ state: report.state, pose: FACES, source: 'import' }, () => {})
+  edge.media = round
+  assert.notEqual(2.007 * 1000, 2007)
+  edge.trim(100, Number((2007 / 1000).toFixed(3)) * 1000)
+  assert.throws(() => edge.trim(100, 2007.1), /within this clip/)
 })
 
 test('paired import rejects mismatched video metadata and tolerates submillisecond rounding', () => {
