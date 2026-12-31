@@ -715,7 +715,7 @@ function drop({ height = 0.9, bounce = 0, roll = 0, rollMs = 200, x = 0, level =
 // Change what the camera sees from a time after the first contact.
 const then = (path, after, change) => (t) => ({ ...path(t), ...(t >= CONTACT + after && change(t)) })
 
-function play(path, step = 44, until = 3000) {
+function play(path, step = 44, until = 4200) {
   const { frame, pickup, timer } = trackedTrial()
   pickup()
   for (let t = 780; t <= until; t += step) {
@@ -739,12 +739,35 @@ const drops = {
     t < CONTACT ? grip(0.5) : t < CONTACT + 20 ? grip() : drop({ bounce: 0.15 })(t),
   'let go at the desk, then a roll': (t) =>
     t < CONTACT ? grip(0.5) : t < CONTACT + 40 ? grip() : drop({ roll: 0.4 })(t),
-  'before both hands leave the picture': then(drop({ bounce: 0.2 }), 400, () => ({ hands: [] })),
+  'with a longer roll': drop({ roll: 0.6, rollMs: 400 }),
+  'let go at the desk, then a late slip down': (t) => ({
+    ...(t < CONTACT ? grip(0.5) : t < CONTACT + 20 ? grip() : { hands: landmarks() }),
+    ...(t >= 1180 && { y: 0.12 }),
+  }),
+  'with one hand unseen for a moment': (t) => ({
+    ...drop()(t),
+    ...(t > 2000 && t < 2100 && { hands: [landmarks()[0]] }),
+  }),
 }
 
-// The cube comes to rest well behind the start spot, so the desk height
-// there is unknown and the picture cannot show when it touched down.
-const unsupported = { 'far behind the start spot': drop({ level: 0.45 }) }
+// Behind the start spot the desk height is unknown, so the picture cannot
+// show when the cube touched down. A hand out of the picture may be on it.
+const unsupported = {
+  'far behind the start spot': drop({ level: 0.45 }),
+  'both hands leave the picture': then(drop({ bounce: 0.2 }), 400, () => ({ hands: [] })),
+  'one hand leaves the picture': then(drop(), 300, () => ({ hands: [landmarks()[0]] })),
+}
+
+// A cube slips and both hands recoil. After a while they reach back,
+// grip it 200 ms later and lift it to go on with the solve.
+const slip = (back, bounce) => (t) => {
+  const since = t - CONTACT
+  if (since > back + 250) return grip(Math.min(0.6, (since - back - 250) / 330))
+  const fallen = drop({ height: 0.6, bounce })(t)
+  if (since < -84) return fallen
+  const away = Math.min(1, (since + 84) / 150, Math.max(0, 1 - (since - back) / 200))
+  return { ...fallen, hands: landmarks({ dx: 1.14 + 0.81 * away, dy: 0.12 + 0.18 * away }) }
+}
 
 const [clearLeft, clearRight] = landmarks()
 const controls = {
@@ -783,7 +806,22 @@ const controls = {
   'hands hidden for a while before they are clear': then(drop(), 10, (t) => ({
     hands: t < 1200 ? [] : landmarks(),
   })),
-  'one hand out of sight after the drop': then(drop(), 300, () => ({ hands: [clearLeft] })),
+  'unseen hands lifting the cube': then(drop({ height: 0.6 }), 250, (t) => ({
+    hands: t < 1950 ? [] : grip(0.6).hands,
+    y: t < 1950 ? 0 : -0.6,
+  })),
+  'hands seen only now and then': then(drop(), 200, (t) => ({ hands: t % 120 < 40 ? landmarks() : [] })),
+  'stickers first seen as the hands disappear': then(drop(), 0, (t) => ({
+    prop: t < 3300,
+    ...(t >= 3300 && { hands: t < 3420 ? [] : grip().hands }),
+  })),
+  'a fall from a one-hand grip': (t) => {
+    if (t < 840) return grip()
+    const { hands, ...cube } = drop({ height: 0.6 })(t)
+    return { ...cube, hands: [clearLeft, hands[1]] }
+  },
+  'a cube covered for a moment': then(drop(), 200, (t) => ({ visible: t > 1320 })),
+  'a cube that ends above the desk band': then(drop({ level: 0.2 }), 600, () => ({ y: -0.25 })),
   'a small shift as the hands open': (t) => (t < CONTACT ? grip(0.35) : { y: -0.2, hands: landmarks() }),
   'a drop in front of the start spot, moved later': then(drop({ level: -0.32 }), 500, () => ({ y: 0 })),
   'a cube covered after the drop': then(drop(), 200, () => ({ visible: false })),
@@ -800,8 +838,17 @@ test('a drop finishes at first contact once both hands are clear and the cube ha
     }
 })
 
-test('known limit: a drop far behind the start spot still needs the manual finish', () => {
+test('the two second rest starts over when the cube moves or a hand comes near', () => {
+  assert.ok(play(drop(), 20).confirmedMs >= CONTACT + 2000)
+  assert.ok(play(drops['with a longer roll'], 20).confirmedMs >= CONTACT + 2300)
+  const near = then(drop(), 1400, (t) => ({ hands: landmarks(t < 2700 ? { dx: 0.9, dy: -1.3 } : {}) }))
+  assert.ok(play(near, 20, 5000).confirmedMs >= 4700)
+})
+
+test('known limit: far behind the start spot or with a hand unseen a drop needs the manual finish', () => {
   for (const [name, path] of Object.entries(unsupported)) assert.equal(play(path), null, name)
+  // Views too far apart to tell when the cube landed.
+  assert.equal(play(drop(), 120), null)
 })
 
 test('a fumble leaves nothing behind for the later finish', () => {
@@ -821,6 +868,13 @@ test('color patches alone cannot establish a drop', () => {
     const at = t < 900 ? { dx: 1.14, dy: -0.8 } : {}
     assert.equal(frame(t, { y, yaw, ...at }, false).phase, 'running')
   }
+})
+
+test('a slipped cube that is picked up again within two seconds cannot finish', () => {
+  for (const back of [900, 1300, 1800])
+    for (const bounce of [0, 0.12, 0.3])
+      for (const step of [17, 33, 44, 60])
+        assert.equal(play(slip(back, bounce), step), null, `${back} ms, bounce ${bounce}, ${step} ms`)
 })
 
 test('a hover, a mid-solve rest, one hand, a hidden release or a fumble cannot finish', () => {

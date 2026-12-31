@@ -157,19 +157,20 @@ const touched = (hands, cube, size) => hands.some((h) => gapTo(h.points, cube) <
 // A dropped cube can bounce or roll before it rests. Keep the time of its
 // first contact only while both hands are seen off the moving cube. A
 // touch, a hidden hand during motion or a long roll ends the candidate.
-function settle(drop, cube, hands, pair, landmarks, size, now) {
+// Only time between views of both hands clear of a still cube is rest.
+function settle(drop, cube, hands, pair, size, now) {
   const moved = distance(drop.still, cube) > 0.09 * size
+  const counting = drop.clear
+  drop.clear = false
   if (touched(hands, cube, size)) {
     drop.last = now
     return drop.free != null || moved ? null : drop
   }
-  if (!pair) {
-    drop.release = null
-    // One visible hand says nothing about the other. An empty picture
-    // after both were seen clear does not undo that release.
-    if (landmarks?.length !== 0) drop.released = false
-    return moved || (!drop.released && now - drop.last > 140) ? null : drop
-  }
+  // An unseen hand may be on the cube.
+  if (!pair) return moved || now - drop.last > 140 ? null : drop
+  drop.clear = clear(pair, cube, size)
+  if (moved || !drop.clear) drop.rest = 0
+  else if (counting) drop.rest += now - drop.last
   drop.last = now
   drop.free ??= now
   if (moved) {
@@ -181,9 +182,7 @@ function settle(drop, cube, hands, pair, landmarks, size, now) {
     }
     if (now - drop.at > 500) return null
     drop.still = cube
-    drop.stillAt = now
   }
-  drop.released = released(drop, pair, cube, size, now)
   return drop
 }
 
@@ -512,14 +511,13 @@ export class DeskTimer {
     if (pair && onDesk && !this.landing && this.heldAt != null && now - this.heldAt <= 100)
       this.landing = { cube, at: now }
     const landing = this.landing
-    if (this.tracked) this.follow(cube, hands, pair, landmarks, above, onDesk, landing !== before, now)
+    if (this.tracked) this.follow(cube, hands, pair, above, onDesk, landing !== before, now)
     const { drop } = this
     if (!pair) this.heldAt = null
     if (!landing) {
-      // Longer than a placement needs. Someone who fumbles the cube
-      // reaches for it again well within this time.
-      if (drop?.released && onDesk && now - drop.stillAt >= 800)
-        return this.confirm(data, cube, drop.at, now)
+      // Much longer than a placement needs. A finish in the middle of a
+      // solve loses the rest of it, and a fumble starts out the same way.
+      if (drop?.clear && onDesk && drop.rest >= 2000) return this.confirm(data, cube, drop.at, now)
       return this.result('running', solving)
     }
     if (pair) {
@@ -557,9 +555,9 @@ export class DeskTimer {
   // A drop starts with both hands gripping the cube above the desk, then
   // both seen off it at the first view of it down. Any contact uses up that
   // grip, so a later bounce can never pass for the first contact.
-  follow(cube, hands, pair, landmarks, above, onDesk, placed, now) {
+  follow(cube, hands, pair, above, onDesk, placed, now) {
     const { size } = this.desk
-    if (this.drop) this.drop = settle(this.drop, cube, hands, pair, landmarks, size, now)
+    if (this.drop) this.drop = settle(this.drop, cube, hands, pair, size, now)
     if (above > 0.3) {
       if (pair?.every((h) => h.gap <= 0.1)) this.air = { cube }
       if (this.air) this.air.last = now
@@ -568,9 +566,9 @@ export class DeskTimer {
       this.air = null
       const fell = air && now - air.last <= 100 && cube.bottom - air.cube.bottom >= 0.2 * size
       if (fell && pair && !touched(hands, cube, size))
-        this.drop = { cube, still: cube, at: now, stillAt: now, last: now, free: now }
+        this.drop = { cube, still: cube, at: now, rest: 0, last: now, free: now }
       else if (placed && this.landing)
-        this.drop ??= { cube, still: cube, at: this.landing.at, stillAt: now, last: now, gripped: true }
+        this.drop ??= { cube, still: cube, at: this.landing.at, rest: 0, last: now, gripped: true }
     }
   }
 
