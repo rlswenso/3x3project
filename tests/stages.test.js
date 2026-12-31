@@ -100,6 +100,22 @@ const everyStop = ({ trail, left }, name) => {
   assert.deepEqual(left, [], name)
   assert.deepEqual(named(trail, '-').sort(), named(trail, '+').sort(), name)
 }
+// A search stops at its last report, before anything else starts. Those still
+// running when the result is given stop then, in the order they started.
+const trailOf = (one, heard) => {
+  const trail = []
+  const open = new Set()
+  for (const { name, next } of heard) {
+    if (next < 0) {
+      trail.push('+' + name)
+      open.add(name)
+    } else if (next === one.script(name).length - 1) {
+      trail.push('-' + name)
+      open.delete(name)
+    }
+  }
+  return [...trail, ...[...open].map((name) => '-' + name)]
+}
 
 // The turns logged, whether that is verified, and the searches. Those in one
 // group start together, and all of them stop before the next group starts.
@@ -184,6 +200,7 @@ test('one pair after another gives a fixed result, whichever direction ends firs
       const other = drive(one, pick)
       assert.deepEqual(other.outcome, first.outcome, name)
       assert.deepEqual(named(other.trail, '+'), groups.flat(), name)
+      assert.deepEqual(other.trail, trailOf(one, other.heard), name)
       everyStop(other, name)
       assert.equal(other.peak, 2, name)
     })
@@ -229,6 +246,7 @@ test('the time limit after any reports in any order keeps only what both directi
           name,
         )
         assert.deepEqual(started, EXPECTED[name][2].flat().slice(0, started.length), name)
+        assert.deepEqual(run.trail, trailOf(one, run.heard), name)
         everyStop(run, name)
         if (!statuses.includes('timeout')) return assert.deepEqual(run.outcome, whole, name)
         cut = true
