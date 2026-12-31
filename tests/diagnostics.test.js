@@ -3,8 +3,9 @@ import assert from 'node:assert/strict'
 import { FACES, SOLVED, turn } from '../src/cube.js'
 import { DEFAULT } from '../src/vision/colors.js'
 import { Analysis } from '../src/offline/analysis.js'
-import { AttemptMetrics, diagnostics, readAttempt } from '../src/offline/diagnostics.js'
+import { AttemptMetrics, diagnostics, FINISH_SLACK_MS, readAttempt } from '../src/offline/diagnostics.js'
 import { readLog } from '../src/offline/record.js'
+import { Solve } from '../src/offline/session.js'
 
 const media = { width: 1280, height: 720, codec: 'vp8', durationMs: 13000.4, firstPtsMs: 0, rotation: 0 }
 const report = {
@@ -122,9 +123,30 @@ test('paired import requires a legal v1 state, six distinct RGB references and a
     { fromMs: report.toMs },
     { toMs: 9000 },
     { toMs: Infinity },
-    { toMs: Math.ceil(media.durationMs) + 1 },
+    { toMs: Math.ceil(media.durationMs) + FINISH_SLACK_MS + 1 },
   ])
     assert.throws(() => readAttempt({ ...report, ...invalid }, media))
+})
+
+test('a manual finish stamped just after the last picture reopens with its time unchanged', () => {
+  // The click is timed before the recorder stops, so toMs can pass the video's end.
+  for (const over of [0.5, 5, FINISH_SLACK_MS]) {
+    const toMs = Math.ceil(media.durationMs) + over
+    const attempt = readAttempt({ ...report, toMs }, media)
+    assert.equal(attempt.endMs, toMs)
+    const s = new Solve(attempt.initial, () => {})
+    s.media = media
+    s.trim(attempt.startMs, attempt.endMs)
+    assert.equal(s.endMs, toMs)
+    assert.equal(s.elapsed, Math.round(toMs - report.fromMs))
+  }
+  const late = Math.ceil(media.durationMs) + FINISH_SLACK_MS + 0.5
+  assert.throws(() => readAttempt({ ...report, toMs: late }, media), /set-down/)
+  const s = new Solve({ state: report.state, pose: FACES, source: 'import' }, () => {})
+  s.media = media
+  assert.throws(() => s.trim(report.fromMs, late), /within this clip/)
+  assert.throws(() => s.trim(report.fromMs, report.fromMs), /within this clip/)
+  assert.throws(() => s.trim(-1, report.toMs), /within this clip/)
 })
 
 test('paired import rejects mismatched video metadata and tolerates submillisecond rounding', () => {
