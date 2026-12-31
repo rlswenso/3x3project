@@ -68,6 +68,7 @@ test('stickers remembered for one camera give exactly the same fit', () => {
 test('fits and evidence keep the bits from before the loop without border checks', () => {
   const recorded = JSON.parse(readFileSync(new URL('./fixtures/fit-reference.json', import.meta.url)))
   const paths = {}
+  let remembered = 0
   for (const group of Object.keys(recorded.fits)) {
     const chosen = cases.filter((c) => c.group === group)
     paths[group] = [0, 0]
@@ -77,12 +78,31 @@ test('fits and evidence keep the bits from before the loop without border checks
       const watched = Object.defineProperty({ ...p }, 'w', { get: () => (reads++, p.w) })
       const score = fitScore(watched, view, state, slot)
       paths[group][reads - 1]++
+      // Remembered stickers keep the same bits, when written and when read back.
+      const memo = fitMemo()
+      for (const use of ['written', 'read'])
+        assert.equal(bits(fitScore(p, view, state, slot, memo)), bits(score), `${group} memo ${use}`)
+      // They are really used: once something is remembered, changing it changes the fit.
+      const kept = memo.some((value) => value === value)
+      remembered += kept
+      assert.equal(
+        fitScore(
+          p,
+          view,
+          state,
+          slot,
+          memo.map((value) => value + 1),
+        ) !== score,
+        kept,
+        group,
+      )
       return bits(score)
     })
     assert.deepEqual(fits, recorded.fits[group].match(/.{16}/g), group)
     const evidence = chosen.map((c) => measured({ Evidence }, c))
     assert.deepEqual(evidence, recorded.evidence[group].match(/.{16}/g), group)
   }
+  assert.ok(remembered > cases.length / 2, `${remembered} of ${cases.length} cameras remembered a sticker`)
   // How many cameras of each group took the loop without checks, and with them.
   assert.deepEqual(paths, {
     inside: [48, 0],
