@@ -6,7 +6,7 @@ import { classifier, DEFAULT } from '../vision/colors.js'
 import { detect } from '../vision/detect.js'
 import { Capture, inspect } from './media.js'
 import { HandFrames, MAX_AGE_MS } from './hands.js'
-import { AttemptMetrics } from './diagnostics.js'
+import { AttemptMetrics, marksFit } from './diagnostics.js'
 import { DeskTimer } from './timing.js'
 import { deskEvidence } from './desk-match.js'
 import { draftLog, readLog } from './record.js'
@@ -300,13 +300,8 @@ export class Solve {
     }
   }
   trim(startMs, endMs) {
-    if (
-      !Number.isFinite(startMs) ||
-      !Number.isFinite(endMs) ||
-      startMs < 0 ||
-      endMs <= startMs ||
-      endMs > Math.ceil(this.media.durationMs)
-    )
+    // Retiming a solve that has a log makes its finish manual, below.
+    if (!marksFit(startMs, endMs, this.media.durationMs, !!this.log || this.source !== 'automatic'))
       throw Error('Choose lift before set-down within this clip.')
     if (this.log) {
       this.method = this.source = 'manual'

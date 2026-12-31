@@ -63,7 +63,9 @@ export function showClip(s) {
   if (s.phase === 'trim' && !s.trimInitialized) {
     s.trimInitialized = true
     $('from').value = (s.startMs / 1000).toFixed(3)
-    $('to').value = (Math.min(s.endMs, s.media.durationMs) / 1000).toFixed(3)
+    // Not clamped to the video: a manual finish may lie just past its end, and
+    // clamping here would shorten the time when only the lift is corrected.
+    $('to').value = (s.endMs / 1000).toFixed(3)
   }
 }
 

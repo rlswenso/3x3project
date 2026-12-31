@@ -103,6 +103,20 @@ export function diagnostics(s) {
   }
 }
 
+// A manual finish is stamped at the click, before the recorder stops, so it
+// can fall just after the last recorded picture ends. Allow a little more
+// than one picture at 30 a second, for a manual finish only; the timed result
+// is kept as it was stamped. The lift must lie inside the video.
+export const FINISH_SLACK_MS = 50
+export const marksFit = (fromMs, toMs, durationMs, manual) =>
+  Number.isFinite(fromMs) &&
+  Number.isFinite(toMs) &&
+  fromMs >= 0 &&
+  fromMs < durationMs &&
+  toMs > fromMs &&
+  // The review screen shows seconds; 2.007 s read back is 2007.0000000000002 ms.
+  toMs <= Math.max(Math.ceil(durationMs), manual ? durationMs + FINISH_SLACK_MS : 0) + 1e-6
+
 // Use only the starting scan and timing marks. The worker reacquires the
 // opening pose and reconstructs the path without any prior events or edits.
 export function readAttempt(report, media) {
@@ -131,13 +145,7 @@ export function readAttempt(report, media) {
     (recording.firstPtsMs !== undefined && !matches(recording.firstPtsMs, media.firstPtsMs))
   )
     throw Error('The video does not match this diagnostics file.')
-  if (
-    !Number.isFinite(fromMs) ||
-    !Number.isFinite(toMs) ||
-    fromMs < 0 ||
-    toMs <= fromMs ||
-    toMs > Math.ceil(media.durationMs)
-  )
+  if (!marksFit(fromMs, toMs, media.durationMs, finishMethod !== 'automatic'))
     throw Error('Invalid lift or set-down time for this video.')
   return {
     initial: { state, colors: colors.map((rgb) => [...rgb]), pose: FACES, source: 'import' },
