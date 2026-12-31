@@ -75,18 +75,6 @@ async function open({ recorder, firstMs, live, pastMs, state }) {
     startMethod: 'manual',
     finishMethod: 'manual',
   }
-  const clip = document.querySelector('#clip')
-  window.seen = []
-  for (const type of ['loadedmetadata', 'durationchange', 'seeking', 'seeked'])
-    clip.addEventListener(type, () =>
-      window.seen.push([
-        type,
-        clip.currentTime,
-        String(clip.duration),
-        clip.seekable.length ? clip.seekable.end(0) : null,
-        document.querySelector('#position').textContent,
-      ]),
-    )
   const files = new DataTransfer()
   files.items.add(new File([JSON.stringify(report)], 'diagnostics.json', { type: 'application/json' }))
   files.items.add(new File([blob], 'fixture.webm', { type: blob.type }))
@@ -127,6 +115,11 @@ try {
       )
     console.log(clip.name, recording)
     await selected('on opening', 'Finish')
+    // Otherwise nothing is clamped and the case shows nothing.
+    const end = await page.evaluate(() => document.querySelector('#clip').duration)
+    const finish = (recording.firstPtsMs + recording.durationMs + PAST_MS) / 1000
+    console.log('  the player ends at ' + end + ' s, the finish is at ' + finish + ' s')
+    if (!(end < finish)) failures.push(clip.name + ': the video does not end before the finish')
     // Two turns to step over, 300 and 600 ms after the lift at 100 ms.
     await page.click('#editMoves')
     await page.fill('#actions', "300 R\n600 U'")
@@ -151,7 +144,6 @@ try {
     await rapid(['next', 'next'])
     await drag(450)
     await selected('the person seeks right after two steps', 'Move R')
-    console.log((await page.evaluate(() => window.seen)).map((row) => '    ' + row.join(' | ')).join('\n'))
     await page.close()
   }
   console.log('Chrome', browser.version())

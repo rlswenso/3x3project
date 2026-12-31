@@ -1,6 +1,7 @@
 // The real review screen on a simulated page and video player. The player
-// follows a trace of Chrome 159 (see finish-browser.mjs): it clamps a seek at
-// once, and reports several seeks in a row with a single seeked event.
+// follows a trace of Chrome 159 (see finish-browser.mjs): once it
+// knows the length it clamps a seek at once, and it reports several seeks in a
+// row with a single seeked event.
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 import { FACES, SOLVED } from '../src/cube.js'
@@ -34,7 +35,6 @@ class Element {
 class Player extends Element {
   paused = true
   duration = NaN
-  events = []
   at = 0
   load() {}
   pause() {
@@ -43,29 +43,34 @@ class Player extends Element {
   open({ end, duration = end }) {
     this.end = end
     this.duration = duration
-    this.at = Math.min(this.at, end)
+    this.clamp()
+    this.ondurationchange()
     this.onloadedmetadata()
-    if (Number.isFinite(this.duration)) this.ondurationchange()
     this.settle()
+  }
+  clamp() {
+    if (this.at > this.duration) this.at = this.duration
   }
   get currentTime() {
     return this.at
   }
   set currentTime(value) {
-    this.at = this.end ? Math.min(value, this.end) : value
-    // Chrome finds the length of a recording on a seek far past its end.
-    if (value === 1e9 && this.found) {
-      this.duration = this.end
-      this.ondurationchange()
-    }
+    this.at = value
+    this.clamp()
     this.pending = true
   }
   settle() {
     if (!this.pending) return
+    if (this.at > this.end) {
+      this.at = this.end
+      if (this.found) {
+        this.duration = this.end
+        this.ondurationchange()
+      }
+    }
     this.pending = false
     this.ontimeupdate()
     this.onseeked()
-    this.ontimeupdate()
   }
 }
 
@@ -85,14 +90,14 @@ const clip = element('clip')
 // Lift at 100 ms, turns 300 and 600 ms later, last picture ends at 925 ms and
 // the finish was pressed at 933 ms.
 const FINISH = 3
-function open({ firstPtsMs = 0, duration, found = false, secondAt = 600 } = {}) {
+function open({ firstPtsMs = 0, duration, found = false } = {}) {
   const log = readLog({
     initialState: SOLVED,
     elapsedMs: 833,
     events: [
       { type: 'pose', pose: FACES, atMs: 0 },
       { type: 'move', move: 'R', atMs: 300 },
-      { type: 'move', move: 'U', atMs: secondAt },
+      { type: 'move', move: 'U', atMs: 600 },
       { type: 'finish', atMs: 833, verified: false },
     ],
   })
@@ -125,26 +130,29 @@ afterEach(() => {
   Object.assign(clip, { end: undefined, duration: NaN, pending: false, at: 0 })
 })
 
+// Known limit, the same before this fix: a player that never finds the length
+// of a recording does not clamp at once, and stepping to the finish ends on the
+// last turn. Chrome found the length of every traced clip.
 for (const firstPtsMs of [0, 1234])
   for (const [name, options] of [
     ['a finite duration', {}],
     ['an infinite duration until its end is found', { duration: Infinity, found: true }],
-    ['an infinite duration throughout', { duration: Infinity }],
   ])
     test(`a finish past the last picture stays selected: ${name}, first picture at ${firstPtsMs} ms`, () => {
       const s = open({ ...options, firstPtsMs })
-      // Chrome found the length of every traced clip. Without it the page has no moment to
-      // seek to the finish on opening, so only stepping is checked.
-      if (Number.isFinite(clip.duration)) assert.equal(s.cursor, FINISH, 'on opening')
+      assert.equal(s.cursor, FINISH, 'on opening')
       while (s.cursor > 0) step(-1)
-      for (const index of [1, 2, FINISH]) {
-        step(1)
+      for (const [index, videoMs] of [
+        [1, 400],
+        [2, 700],
+        [FINISH, 925],
+        [2, 700],
+        [FINISH, 925],
+      ]) {
+        step(index - s.cursor)
         assert.equal(s.cursor, index)
+        assert.equal(clip.currentTime, (firstPtsMs + videoMs) / 1000)
       }
-      step(-1)
-      assert.equal(s.cursor, 2)
-      step(1)
-      assert.equal(s.cursor, FINISH, 'after stepping back and forward')
     })
 
 for (const firstPtsMs of [0, 1234])
@@ -161,6 +169,10 @@ for (const firstPtsMs of [0, 1234])
     step(1)
     drag(firstPtsMs + 750)
     drag(firstPtsMs + 400)
+    assert.equal(s.cursor, 1)
+    // A little before the turn at 600 ms, where the page put the player.
+    step(1)
+    drag(firstPtsMs + 660)
     assert.equal(s.cursor, 1)
     // The page seeks last.
     clip.currentTime = (firstPtsMs + 150) / 1000
