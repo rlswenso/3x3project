@@ -140,7 +140,7 @@ try {
   // The page sets its final title just before it calls /ready. If the limit
   // falls between the two, the result is complete and counts. A page still
   // working at the limit can also print a result, but later. That is a timeout.
-  const timedOut = finishedMs == null ? expired : finishedMs > timeoutMs
+  const timedOut = Number.isFinite(finishedMs) ? finishedMs > timeoutMs : expired
   // Chrome sometimes hangs while closing, after it has printed the page. A
   // longer case keeps that measurement and reports the exit code beside it,
   // or null if the driver had to stop Chrome.
