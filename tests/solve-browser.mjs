@@ -150,6 +150,15 @@ try {
       body: 'self.postMessage({error:"Synthetic hands"})',
     })
   })
+  // Hold the analysis worker's script to look at the page during analysis.
+  let release
+  let held
+  const hold = () => (held = new Promise((done) => (release = done)))
+  await page.route('**/src/offline/worker.js', async (route) => {
+    await held
+    // The page may have stopped this worker in the meantime.
+    await route.continue().catch(() => {})
+  })
   await page.goto(root)
   await click('openCam')
   await wait('device')
@@ -185,7 +194,19 @@ try {
   await page.waitForTimeout(360)
   await shot('running')
   await show({ hands: true, dx: 1.14, dy: 0.12 }, 130)
+  hold()
   await show({ hands: true })
+  await phase('analysis')
+  const earlyVideo = await readFile(await (await download('saveVideo')).path())
+  await page.click('#details summary')
+  const early = JSON.parse(await readFile(await (await download('saveDiagnostics')).path(), 'utf8'))
+  await page.click('#details summary')
+  await shot('analysis')
+  assert.equal(await page.getAttribute('main', 'data-solve'), 'analysis')
+  assert.equal(await page.isVisible('#newSolve'), true)
+  for (const id of ['saveSolve', 'editMoves', 'retry', 'remove'])
+    assert.equal(await page.isVisible('#' + id), false)
+  release()
   await phase('review')
   await shot('review')
   assert.equal(await live(), 'live')
@@ -209,6 +230,13 @@ try {
   assert.equal(Math.round(report.toMs - report.fromMs), automatic.elapsedMs)
   assert.doesNotMatch(JSON.stringify(report), /deviceId|groupId|blob:|landmarks|data:image|Generated phone/)
   await page.click('#details summary')
+  // The same recording and marks as the pair saved at Review, no results.
+  assert.equal(earlyVideo.length, await page.evaluate(() => window.generated.size))
+  for (const key of ['state', 'colors', 'fromMs', 'toMs', 'startMethod', 'finishMethod', 'track'])
+    assert.deepEqual(early[key], report[key])
+  assert.equal(early.events, undefined)
+  assert.equal(early.analysis, null)
+  assert.doesNotMatch(JSON.stringify(early), /deviceId|groupId|blob:|landmarks|data:image|Generated phone/)
   assert.equal(automatic.events[0].timing, 'automatic')
   assert.equal(automatic.events.length, 2)
   assert.ok(Number(await page.textContent('#skipped')) >= 4)
@@ -292,8 +320,13 @@ try {
   assert.match(await page.textContent('#camMessage'), /does not match/)
   assert.equal(await page.getAttribute('main', 'data-solve'), null)
   assert.equal(await page.getAttribute('#clip', 'src'), null)
-  for (const reverse of [false, true]) {
-    await pair({ ...report, events: revised.events, edited: true, analysis: { moves: 91 } }, reverse)
+  const edited = { ...report, events: revised.events, edited: true, analysis: { moves: 91 } }
+  for (const [data, reverse] of [
+    [edited, false],
+    [edited, true],
+    [early, false],
+  ]) {
+    await pair(data, reverse)
     await phase('review')
     assert.equal(await page.isVisible('#saveVideo'), false)
     assert.match(await page.getAttribute('#clip', 'src'), /^blob:/)
@@ -357,9 +390,18 @@ try {
   )
   assert.equal(repeated.events.at(-1).atMs, manual.elapsedMs)
   assert.deepEqual(repeated.unverified, [])
+  // A new attempt can start from a running analysis once the video is saved.
+  hold()
+  await click('retry')
+  await phase('analysis')
+  await download('saveVideo')
+  await click('newSolve')
+  release()
+  assert.equal(await page.getAttribute('main', 'data-solve'), null)
+  assert.equal(await page.isVisible('#saveVideo'), false)
+  assert.equal(await page.getAttribute('#clip', 'src'), null)
   // The source is the generated canvas stream only. Reuse it as a
   // file selected through the input without a second download.
-  await click('newSolve')
   await click('closeCam')
   await click('edit')
   await page.fill('#state', state)
@@ -396,12 +438,17 @@ try {
   await page.waitForTimeout(380)
   await click('markTimer')
   await phase('trim')
+  assert.equal(await page.isVisible('#saveVideo'), true)
+  // Nobody has marked the time yet, so there is no pair to save.
+  const unmarked = () => page.locator('#saveDiagnostics').evaluate((button) => button.hidden)
+  assert.equal(await unmarked(), true)
   await page.fill('#from', '0.01')
   await page.fill('#to', '0.30')
   await click('analyze')
   await phase('review')
   const recovered = readLog(JSON.parse(await save()))
   assert.equal(recovered.elapsedMs, 290)
+  assert.equal(await unmarked(), false)
   assert.equal(recovered.events.length, 2)
   assert.equal(recovered.events[0].timing, 'manual')
   assert.equal(await live(), 'live')

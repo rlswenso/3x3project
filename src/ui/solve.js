@@ -45,6 +45,15 @@ function devices(camera) {
   return { refresh, select }
 }
 
+function download(blob, name, extension) {
+  const link = document.createElement('a')
+  link.download = name + '-' + new Date().toISOString().replace(/[:.]/g, '-') + extension
+  link.href = URL.createObjectURL(blob)
+  link.click()
+  // A video may be saved while the page is busy; give the browser time to take it.
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000)
+}
+
 function reviewHint(s) {
   if (s.hint) return s.hint
   const gap = s.log.events.find((e) => e.type === 'gap')
@@ -90,7 +99,7 @@ function timingMetrics(s) {
 
 function metrics(s) {
   timingMetrics(s)
-  $('saveDiagnostics').hidden = !(s.handStats || s.media)
+  $('saveDiagnostics').hidden = !(s.handStats || s.media) || !s.savable
   const m = s.media
   $('mediaMetrics').hidden = !m
   if (!m) return
@@ -256,13 +265,15 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
   $('finishTimer').onclick = () => current.finish(performance.now(), 'manual')
   $('saveDiagnostics').onclick = () => {
     if (!current) return
-    const link = document.createElement('a')
-    link.download = 'diagnostics-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json'
-    link.href = URL.createObjectURL(
-      new Blob([JSON.stringify(diagnostics(current), null, 2)], { type: 'application/json' }),
-    )
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    const report = JSON.stringify(diagnostics(current), null, 2)
+    download(new Blob([report], { type: 'application/json' }), 'diagnostics', '.json')
+  }
+  // The recording itself, not the review player, so that saving works while
+  // the analysis runs and does not load the video a second time.
+  $('saveVideo').onclick = () => {
+    if (!current?.blob || current.imported) return
+    download(current.blob, 'solve', current.blob.type.startsWith('video/mp4') ? '.mp4' : '.webm')
+    text($('notice'), 'Video download requested. Remove video leaves downloaded copies intact.')
   }
   $('cancelAnalysis').onclick = () => current.cancelAnalysis()
   $('remove').onclick = () => {
@@ -272,12 +283,17 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     current.update('review', 'Video released. The log remains available until New solve.')
   }
   $('newSolve').onclick = () => {
+    const analyzing = current.phase === 'analysis'
     if (
       (current.recording || current.blob || current.log) &&
-      !confirm('Discard this attempt and any temporary video? Save the log first if needed.')
+      !confirm(
+        analyzing
+          ? 'Stop the analysis and discard this attempt? Save it first if needed.'
+          : 'Discard this attempt and any temporary video? Save the log first if needed.',
+      )
     )
       return
-    const reuse = current.start == null && !current.log && current.epoch == null
+    const reuse = !analyzing && current.start == null && !current.log && current.epoch == null
     dispose()
     if (!reuse) reset()
     else render()
@@ -319,6 +335,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
       trim = s.phase === 'trim'
     const before = s.needsFrames && !running
     const preview = (review || trim) && !!s.blob
+    const recorded = !!s.blob && !s.imported
     main.dataset.solve = s.phase
     for (const id of [
       'prepare',
@@ -363,8 +380,8 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     show('markTimer', before && s.epoch != null)
     show('finishTimer', running)
     show('cancelAnalysis', s.phase === 'analysis')
-    show('newSolve', !['running', 'stopping', 'analysis'].includes(s.phase))
-    text($('newSolve'), review || s.log ? 'New solve' : 'Cancel')
+    show('newSolve', !['running', 'stopping'].includes(s.phase))
+    text($('newSolve'), review || s.log || s.phase === 'analysis' ? 'New solve' : 'Cancel')
     show('notice', true)
     const hint = review ? reviewHint(s) : s.hint
     const warning = s.warning || ''
@@ -375,13 +392,15 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     show('events', review)
     show('review', review)
     show('playLog', review)
-    show('reviewActions', review)
+    show('reviewActions', review || recorded)
+    show('saveSolve', review)
+    show('editMoves', review)
     show('notation', review)
     show('retry', review && s.blob)
     show('backToReview', trim && s.log)
     show('retime', review && s.blob && s.media)
     show('remove', review && s.blob)
-    show('saveVideo', review && s.blob && !s.imported)
+    show('saveVideo', recorded)
     show('possible', review && s.blob && !s.edited && s.stats?.suggestions?.length)
     show('resumeAt', review && s.blob && s.log.events.some((e) => e.type === 'gap'))
     if (preview || review) showClip(s)

@@ -56,6 +56,19 @@ export class Solve {
   get recording() {
     return !!this.capture
   }
+  // With a recording, a diagnostics file must be able to reopen it. That takes
+  // its details and an interval that was timed or marked, not the defaults
+  // of the trim form. Before a recording exists it is a preview snapshot.
+  get savable() {
+    if (this.phase === 'stopping') return false
+    if (!this.blob) return true
+    // The same interval check as reopening, so that no offered pair is refused later.
+    return (
+      !!this.media &&
+      this.elapsed != null &&
+      marksFit(this.startMs, this.endMs, this.media.durationMs, this.source !== 'automatic')
+    )
+  }
   update(phase, hint = '') {
     if (this.closed) return
     this.phase = phase
@@ -250,10 +263,22 @@ export class Solve {
       if (this.closed) return
       this.capture = this.stream = null
       this.blob = blob
+      this.readDetails()
       this.analyze()
     } catch (error) {
       this.failure(error)
     }
+  }
+  // A pair saved before the analysis answers needs the recording details to
+  // be reopened. Read only the container, beside the worker, and never
+  // replace what the analysis measured.
+  async readDetails() {
+    const { blob } = this
+    // The analysis reports an unreadable recording.
+    const info = await inspect(blob).catch(() => null)
+    if (!info || this.media || this.blob !== blob) return
+    this.media = info
+    this.notify()
   }
   failure(error) {
     if (this.closed) return
@@ -281,12 +306,12 @@ export class Solve {
 
   async load(blob, imported = true) {
     this.blob = blob
+    this.imported = imported
     this.update('opening', 'Checking local file…')
     try {
       const info = await inspect(blob)
       if (this.closed) return
       this.media = info
-      this.imported = imported
       this.method = imported ? 'import' : 'manual'
       this.source = 'manual'
       this.startMs = 0
@@ -316,7 +341,12 @@ export class Solve {
   analyze(checkpoints = []) {
     if (!this.blob || this.worker || this.closed) return
     this.edited = false
-    this.stats = this.refinement = null
+    this.stats = this.refinement = this.wallMs = null
+    if (this.media) {
+      // Keep what identifies the recording, not the last run's measurements.
+      const { durationMs, firstPtsMs, width, height, rotation, codec } = this.media
+      this.media = { durationMs, firstPtsMs, width, height, rotation, codec }
+    }
     this.log = null
     this.checkpoints = checkpoints
     this.update('analysis', 'Analyzing locally…')
