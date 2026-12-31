@@ -54,6 +54,10 @@ async function analyze(blob, options, maxSide, crop) {
         canvas.width = width
         canvas.height = height
       }
+      // Start from opaque black. Otherwise a transparent picture keeps the
+      // previous one, and a faint one is read back at almost full color.
+      ctx.fillStyle = '#000'
+      ctx.fillRect(0, 0, width, height)
       if (rect) ctx.drawImage(frame, ...rect, 0, 0, width, height)
       else ctx.drawImage(frame, 0, 0, width, height)
       const pixels = ctx.getImageData(0, 0, width, height).data

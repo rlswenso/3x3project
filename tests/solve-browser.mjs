@@ -33,6 +33,24 @@ page.on('request', (request) => {
 const click = (id) => page.click('#' + id)
 const wait = (id) => page.waitForSelector('#' + id)
 const phase = (value) => page.waitForSelector('main[data-solve="' + value + '"]')
+// The page ignores this press when its last matched picture is over 200 ms old,
+// which a slow hand check can cause. The button only updates on the next
+// picture, so it can still look enabled. Press again if the timer does not run
+// within 250 ms, but fail after more than 5 ignored presses in the whole script.
+let ignored = 0
+async function startTimer() {
+  const running = () =>
+    page.waitForSelector('main[data-solve="running"]', { timeout: 250 }).then(
+      () => true,
+      () => false,
+    )
+  while (ignored <= 5) {
+    await click('startTimer')
+    if (await running()) return
+    ignored++
+  }
+  throw new Error('Start manually was ignored ' + ignored + ' times')
+}
 const show = (params = {}, delay = 0) =>
   page.evaluate((args) => window.draw(args), params).then(() => page.waitForTimeout(delay))
 const shot = (name) =>
@@ -301,17 +319,21 @@ try {
   await click('prepare')
   await click('record')
   assert.doesNotMatch(await page.textContent('#notice'), /model unavailable/)
-  await click('startTimer')
+  await startTimer()
   await page.waitForTimeout(320)
   let stickers = state
   const expected = ['R', 'U', "R'", "U'"]
-  for (const move of expected) {
+  // Show the layer part-way, then return the cube after the turn.
+  const showTurn = async (stickers, move) => {
     for (const degrees of [15, 30, 45, 60, 75, 90])
       await show(
         { stickers, action: move[0], degrees: move.length === 2 ? -degrees : degrees, size: 135 },
         60,
       )
-    stickers = turn(stickers, move)
+    return turn(stickers, move)
+  }
+  for (const move of expected) {
+    stickers = await showTurn(stickers, move)
     await show({ stickers, size: 135 }, 220)
   }
   await page.waitForTimeout(480)
@@ -386,30 +408,60 @@ try {
   await click('newSolve')
   await click('closeCam')
   assert.equal(await live(), 'ended')
-  // Force an open gap before two different measured views. The draft
-  // suggestions must remain separate from all confirmed events.
-  await click('edit')
-  await page.fill('#state', state)
-  await page.check('#verified')
-  await click('applyState')
-  await click('openCam')
-  await click('prepare')
-  await click('record')
-  await click('startTimer')
-  await page.waitForTimeout(270)
-  await show({ covered: true }, 300)
-  await show({ stickers: turn(state, 'R'), size: 135 }, 380)
-  await show({ stickers: turn(turn(state, 'R'), "U'"), size: 135 }, 400)
+  // A turn hidden behind a transparent picture, then one in view. The cube
+  // rests in view on both sides of the second turn, so the log recovers and
+  // confirms that turn. The hidden one is only suggested.
+  const hideTurn = async (stickers) => {
+    await click('edit')
+    await page.fill('#state', state)
+    await page.check('#verified')
+    await click('applyState')
+    await click('openCam')
+    await click('prepare')
+    await click('record')
+    await startTimer()
+    await page.waitForTimeout(270)
+    await show({ covered: true }, 300)
+    await show({ stickers, size: 135 }, 380)
+  }
+  const hidden = turn(state, 'R')
+  await hideTurn(hidden)
+  await show({ stickers: await showTurn(hidden, "U'"), size: 135 }, 400)
   await click('finishTimer')
   await phase('review')
-  assert.match(await page.textContent('#notice'), /2 unverified turns/)
+  assert.match(await page.textContent('#notice'), /\. 1 unverified turn below/)
+  const seen = readLog(JSON.parse(await save()))
+  assert.deepEqual(
+    seen.events.map((e) => e.type),
+    ['pose', 'gap', 'recovery', 'move', 'finish'],
+  )
+  assert.equal(seen.events[2].state, hidden)
+  assert.equal(seen.events[3].move, "U'")
+  assert.equal(seen.events.at(-1).verified, false)
+  assert.equal(await page.textContent('#moves'), '1 logged move')
+  assert.match(await page.textContent('#possibleTitle'), /^1 possible turn ·/)
+  await click('possibleTitle')
+  assert.match(await page.textContent('#ranges'), / · R$/)
+  // Marks extend the log at its end, so a closed gap offers none.
+  assert.equal(await page.isVisible('#markMove'), false)
+  await click('newSolve')
+  await click('closeCam')
+  await show({ size: 135 })
+  // Hide the cube again until the finish. The gap stays open, and the draft
+  // suggestion must remain separate from all confirmed events.
+  await hideTurn(hidden)
+  await show({ covered: true }, 400)
+  await click('finishTimer')
+  await phase('review')
+  assert.match(await page.textContent('#notice'), /\. 1 unverified turn below/)
   const gap = readLog(JSON.parse(await save()))
   assert.deepEqual(
     gap.events.map((e) => e.type),
     ['pose', 'gap', 'finish'],
   )
+  assert.equal(gap.events.at(-1).verified, false)
   assert.equal(await page.textContent('#moves'), '0 logged moves')
-  assert.match(await page.textContent('#possibleTitle'), /2 possible turns/)
+  assert.match(await page.textContent('#possibleTitle'), /^1 possible turn ·/)
   assert.match(await page.textContent('#mediaMetrics'), /two readable grids/)
   assert.match(await page.textContent('#mediaMetrics'), /later frames/)
   await click('possibleTitle')
@@ -454,6 +506,7 @@ try {
   console.error(await page.locator('main').innerText(), errors)
   throw error
 } finally {
+  console.log('Start manually presses ignored by the page: ' + ignored)
   await browser.close()
   server.close()
 }
