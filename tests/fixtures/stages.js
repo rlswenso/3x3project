@@ -17,19 +17,32 @@ const nameOf = ({ span, backward, finalState, allowLookback, ...settings }) => {
   return stage + 'B' + (stage === 1 && !allowLookback ? ' again' : '')
 }
 
+// The same search asked twice answers the same, in the same time.
+const asked = (name) => name.replace(' again', '')
+
 export const LOST = { error: 'Lost' }
 export const UNSEEN = { error: 'The resting cube was never located' }
 const inverse = (m) => (m.endsWith('2') ? m : m.endsWith("'") ? m[0] : m + "'")
 export const startOf = (text) => text.split(' ').reverse().map(inverse).reduce(turn, SOLVED)
 
-/** A finished report with evenly spaced turns and a rest before each of them. */
-export function report(text, { late = 0, only = () => true, ...rest } = {}) {
+/**
+ * A finished report with evenly spaced turns and a rest before each of them.
+ * As in a real trace, a half turn is two quarter turns, here without a rest
+ * between them. Without any turn, the cube rests at idle.
+ */
+export function report(text, { late = 0, only = () => true, idle = 100, ...rest } = {}) {
   const steps = text
     .split(' ')
-    .map((m, i) => ({ face: FACE.indexOf(m[0]), prime: +m.endsWith("'"), from: 100 + i * 200 + late }))
-    .map((s) => ({ ...s, to: s.from + 100 }))
+    .flatMap((m, i) => {
+      const from = 100 + i * 200 + late
+      const one = { face: FACE.indexOf(m[0]), prime: +m.endsWith("'") }
+      if (!m.endsWith('2')) return [{ ...one, from, to: from + 100 }]
+      return [0, 50].map((ms) => ({ ...one, from: from + ms, to: from + ms + 50 }))
+    })
     .filter(only)
-  const rests = [...steps, null].map((s, i) => ({ atMs: s?.from ?? steps[i - 1]?.to + 50, camera: i }))
+  const end = steps.length ? steps.at(-1).to + 50 : idle
+  const rests = steps.map((s, i) => (steps[i - 1]?.to === s.from ? null : { atMs: s.from, camera: i }))
+  rests.push({ atMs: end, camera: steps.length })
   return { trace: { steps, rests, poses: [{ atMs: 0, pose: FACE }], ...rest }, learned: 'cube', frames: 9 }
 }
 
@@ -48,8 +61,11 @@ export const firstReader = (initialState, type = 'gap') => ({
 
 /**
  * script(name) lists what a search reports, the last entry being its end.
- * pick(running, count) chooses who reports next, or null for the time limit.
+ * pick(running, count) chooses who reports next, or null for the time limit,
+ * which falls at pick.limit if that is given.
  * Clock readings are left out of the outcome. They cannot repeat between runs.
+ * trail and left show what the coordinator had started and stopped by the time
+ * it settled, before anything is cleaned up here.
  */
 export function drive({ text, script, options }, pick, { cores, most } = {}) {
   let clock = 0
@@ -61,7 +77,7 @@ export function drive({ text, script, options }, pick, { cores, most } = {}) {
   const progress = []
   const real = performance.now
   performance.now = () => clock
-  let result, analysis
+  let result, analysis, settled
   try {
     analysis = new Analysis(() => {
       const worker = {
@@ -70,7 +86,7 @@ export function drive({ text, script, options }, pick, { cores, most } = {}) {
           worker.name = nameOf(settings)
           worker.next = 0
           worker.since = clock
-          worker.reports = structuredClone(script(worker.name.replace(' again', '')))
+          worker.reports = structuredClone(script(asked(worker.name)))
           trail.push('+' + worker.name)
           heard.push({ name: worker.name, next: -1 })
           running.push(worker)
@@ -99,6 +115,7 @@ export function drive({ text, script, options }, pick, { cores, most } = {}) {
       const ready = running.filter((w) => w.next < w.reports.length)
       const worker = pick(ready, count++)
       if (!worker) {
+        if (Number.isFinite(pick.limit)) clock = pick.limit
         analysis.settle(true)
         break
       }
@@ -106,6 +123,7 @@ export function drive({ text, script, options }, pick, { cores, most } = {}) {
       heard.push({ name: worker.name, next: worker.next })
       worker.onmessage({ data: worker.reports[worker.next++] })
     }
+    settled = { trail: [...trail], left: running.map((w) => w.name) }
   } finally {
     performance.now = real
     // A failed run must not leave its time limit pending.
@@ -115,7 +133,7 @@ export function drive({ text, script, options }, pick, { cores, most } = {}) {
   const runs = outcome.stats.decoder?.runs ?? []
   const times = runs.map(({ startMs, lastReportMs, wallMs }) => ({ startMs, lastReportMs, wallMs }))
   for (const run of runs) for (const key of ['startMs', 'lastReportMs', 'wallMs']) delete run[key]
-  return { outcome, times, wallMs, trail, heard, progress, peak, left: running.length }
+  return { outcome, times, wallMs, heard, progress, peak, ...settled }
 }
 
 /** Play every order in which the searches can report. */
@@ -137,12 +155,14 @@ export function everyOrder(play) {
 
 /** Every search takes the time that pace(name) gives between its reports. */
 export const byClock = (pace, limit = Infinity) => {
-  const due = (w) => w.since + (w.next + 1) * pace(w.name)
-  return (ready) => {
-    const worker = ready.reduce((a, b) => (due(a) <= due(b) ? a : b))
+  const due = (w) => w.since + (w.next + 1) * pace(asked(w.name))
+  const pick = (ready) => {
+    const worker = ready.reduce((a, b) => (a && due(a) <= due(b) ? a : b), null)
+    if (!worker || due(worker) >= limit) return null
     worker.at = due(worker)
-    return worker.at < limit ? worker : null
+    return worker
   }
+  return Object.assign(pick, { limit })
 }
 
 export const inTurn = (ready) => ready[0]
