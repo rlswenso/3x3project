@@ -790,13 +790,27 @@ const controls = {
   'a dropped object without stickers': then(drop(), 0, () => ({ prop: true })),
 }
 
-test('today a generated drop is rejected, or timed at the end of its bounce', () => {
-  for (const [name, path] of Object.entries({ ...drops, ...unsupported }))
+test('a drop finishes at first contact once both hands are clear and the cube has rested', () => {
+  for (const [name, path] of Object.entries(drops))
     for (const step of [20, 44, 55]) {
       const finish = play(path, step)
-      if (name === 'let go at the desk, then a bounce' && step < 55) assert.ok(finish.atMs > CONTACT + 80)
-      else assert.equal(finish, null, `${name}, ${step} ms`)
+      assert.ok(finish, `${name}, ${step} ms`)
+      // The desk band can be entered one view before the exact contact.
+      assert.ok(finish.atMs <= CONTACT && finish.atMs >= CONTACT - step, `${name}: ${finish.atMs}`)
     }
+})
+
+test('known limit: a drop far behind the start spot still needs the manual finish', () => {
+  for (const [name, path] of Object.entries(unsupported)) assert.equal(play(path), null, name)
+})
+
+test('a fumble leaves nothing behind for the later finish', () => {
+  const finish = play((t) => {
+    if (t < 1400) return drop({ bounce: 0.2 })(t)
+    if (t < 1900) return grip(t < 1500 || t > 1800 ? 0 : 0.6)
+    return { hands: landmarks() }
+  }, 20)
+  assert.equal(finish.atMs, 1820)
 })
 
 test('color patches alone cannot establish a drop', () => {
