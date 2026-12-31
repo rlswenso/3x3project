@@ -44,6 +44,8 @@ async function load() {
     getContext() {
       let shown
       return {
+        // The decoder paints black first. Every picture here covers the whole canvas.
+        fillRect() {},
         drawImage: (frame) => drawn.add((shown = frame)),
         getImageData: () => ({ data: shown.data }),
       }
@@ -135,6 +137,8 @@ async function run(spec, observe, { Analysis, decodeSolve, decodeSpan }) {
           // A search that failed did not read all it was meant to: say so, do not count it.
           if (data.error) failed.push(name + ': ' + data.error)
           ;(searched[name] ??= []).push(data.error ? null : drawn.size)
+          // Counted: let go of the pictures now, not when the next search starts.
+          drawn.clear()
           observe({ settings, data, analysis })
           if (!worker.ended) worker.onmessage({ data: structuredClone(data) })
         })
@@ -169,5 +173,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log('  ', line(log))
     console.log('  ', JSON.stringify(searched), JSON.stringify({ missing, wrong, wrongStates }))
     for (const error of failed) console.log('   search failed,', error)
+    if (failed.length) process.exitCode = 1
   }
 }

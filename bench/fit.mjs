@@ -1,7 +1,8 @@
 // Fingerprint and time the decoder's searches on generated pictures. The real
 // decodeSolve and decodeSpan run in Node; only the video decoder and the canvas
 // are replaced. A change meant to be purely faster must keep every fingerprint.
-//   node bench/fit.mjs all|quick [ROOT]  one line per search, then the totals
+//   node bench/fit.mjs all|quick|check [ROOT]  one line per search, then the totals;
+//     check is one small clip, for the test that keeps this script working
 //   node bench/fit.mjs calls [ROOT]      record real fitScore and align calls in
 //     ROOT, then replay them bit for bit and timed in ROOT and in this checkout
 // ROOT is another checkout, this one by default. FIT_CACHE names a directory to
@@ -9,13 +10,20 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { Session } from 'node:inspector/promises'
-import { registerHooks } from 'node:module'
+import nodeModule from 'node:module'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { solveClip } from '../tests/fixtures/solve-clip.js'
 
+// A named import would fail on an older Node before this line could explain why.
+const { registerHooks } = nodeModule
+if (!registerHooks) {
+  console.error('bench/fit.mjs needs Node 22.15 or newer')
+  process.exit(1)
+}
+
 const [mode, given] = process.argv.slice(2)
-if (!['all', 'quick', 'calls'].includes(mode)) throw Error('Expected all, quick or calls')
+if (!['all', 'quick', 'check', 'calls'].includes(mode)) throw Error('Expected all, quick, check or calls')
 const here = new URL('../', import.meta.url).href
 const root = given ? pathToFileURL(resolve(given)).href + '/' : here
 const { FIT_CACHE: cache, FIT_PROFILE: share } = process.env
@@ -54,7 +62,7 @@ clips.push(
   { ...odd, seed: 7107, moves: "R U' F D2 L", stage: 0, cut: { from: 900, to: 1300, rows: 140 } },
   { ...odd, height: 150, scale: 27, seed: 7101, moves: "R U' F D2", stage: 1 },
 )
-const chosen = { all: clips.map((_, i) => i), quick: [0, 2, 7, 22, 26], calls: [4] }[mode]
+const chosen = { all: clips.map((_, i) => i), quick: [0, 2, 7, 22, 26], check: [0], calls: [4] }[mode]
 
 // Every number counts by its bits, so -0 differs from 0. All NaN are one value.
 function fingerprint(value, hash = createHash('sha256')) {
@@ -93,7 +101,12 @@ function shrink({ data, displayWidth }, w, h) {
 globalThis.OffscreenCanvas = class {
   getContext() {
     let shown
-    return { drawImage: (f) => (shown = f), getImageData: (x, y, w, h) => ({ data: shrink(shown, w, h) }) }
+    return {
+      // The decoder paints black first. Every picture here covers the whole canvas.
+      fillRect() {},
+      drawImage: (f) => (shown = f),
+      getImageData: (x, y, w, h) => ({ data: shrink(shown, w, h) }),
+    }
   }
 }
 
@@ -184,7 +197,11 @@ async function run(name, kind, search, frames, options, settings) {
   let inside = ''
   if (share) {
     const { nodes, samples } = (await session.post('Profiler.stop')).profile
-    const own = new Set(nodes.filter((n) => n.callFrame.functionName === 'fitScore').map((n) => n.id))
+    // A camera near the border is scored by a function that fitScore calls: count that too.
+    const own = new Set()
+    const add = (n) => !own.has(n.id) && (own.add(n.id), n.children?.forEach((id) => add(byId.get(id))))
+    const byId = new Map(nodes.map((n) => [n.id, n]))
+    nodes.filter((n) => n.callFrame.functionName === 'fitScore').forEach(add)
     inside = ` fitScore ${Math.round((100 * samples.filter((id) => own.has(id)).length) / samples.length)}%`
     session.disconnect()
   }

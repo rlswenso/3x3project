@@ -77,6 +77,10 @@ test('fits and evidence keep the bits from before the loop without border checks
       const watched = Object.defineProperty({ ...p }, 'w', { get: () => (reads++, p.w) })
       const score = fitScore(watched, view, state, slot)
       paths[group][reads - 1]++
+      // Remembered stickers keep the same bits, when written and when read back.
+      const memo = fitMemo()
+      for (const use of ['written', 'read'])
+        assert.equal(bits(fitScore(p, view, state, slot, memo)), bits(score), `${group} memo ${use}`)
       return bits(score)
     })
     assert.deepEqual(fits, recorded.fits[group].match(/.{16}/g), group)
