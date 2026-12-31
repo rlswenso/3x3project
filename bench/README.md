@@ -158,6 +158,45 @@ The log must pass readLog. Confirmed counts use only move events. Suggested coun
 
 A recovery is checked at its own timestamp by undoing every unfinished move from the fixture's known solved endpoint using independent strip cycles. This checks all 54 stickers after the last completed turn. A midTurn flag identifies a boundary during motion, when the discrete checkpoint cannot describe the physical angle. Recovery pose is unscored. An open gap may leave the replay at an earlier state. An exact sequence has no cover, no gap and every turn correct. A cover pass requires all visible turns, correct recoveries, an unverified finish, the right endpoint and the expected gaps. It still counts as unresolved. Counts can overlap.
 
+## Locate a timing departure
+
+A run can report the right turns in the right order, end solved and verified, and still log a turn outside its own motion. The scorer lists such a turn under `unmatched`. This local diagnostic shows where its time came from. It is not staged and does not change a score.
+
+```sh
+node bench/timing.mjs 11
+node bench/timing.mjs 11 "U2 r U R'"
+```
+
+The first form decodes a numbered case with glide on and off. The second keeps the case's seed and settings but replaces the script. A shorter script draws different random numbers, so its pictures are not a cut of the longer clip. Both variants must have the same input digest, and the listed sources must not change during the run. A summary goes to stderr and JSON to stdout. Compare the `source` fingerprint before comparing two saved results.
+
+[`timing`](score.mjs) pairs each reported turn with at most one expected turn by order, then compares the times. The interval is the scorer's: the generated motion and two frame periods either side, on the fixture clock. Opposite layers may swap if both tokens match. A turn on time is not used as a wrong token for its neighbor to keep a late turn. Each expected turn is `on-time`, `late`, `early`, `wrong-token`, `omitted`, `recovered-gap` or `open-gap`, and invented turns are listed as `extra`. `first` is the first late or early turn. A verified finish or a right end state never changes these labels.
+
+A turn already in a right recovery state cannot be paired with a later event, and a turn that ends after a right recovery cannot be paired with an event before it. A turn hidden by a gap pairs only with an event inside its interval, unless the gap recovered to a wrong state. The event is then `extra`, not a late or early turn.
+
+`sequenceRight` needs the right turns in order and no event left unmatched by the scorer. `ambiguous` is true if a `late` or `early` event is unmatched by the scorer, whatever else is wrong, or if the order fits and the scorer has an unmatched event. A late turn looks the same as an omitted turn beside an invented one, so read `late` and `early` there as the closest reading, not as proof.
+
+Some labels remain a guess. An invented turn inside the interval of an omitted one is `on-time`. An invented turn of another layer can be `wrong-token`, without a caveat. If two opposite layers are logged in swapped order and one token is wrong, the misread turn is `omitted` and its event is `extra`.
+
+The scorer pairs by time and this diagnostic by order, so they can disagree, mostly on close repeats of one turn. `scorerAgrees` is then false, even if `onTime` is true. The score is the result that counts.
+
+`origin` compares that turn with the time each direction read before the join. It names a direction only if that direction also departs the same way and its time, or the average of both, gives the logged time. It says `join` if both directions were inside the interval, and `not isolated` if a direction has no sure reading of the turn or the times do not explain the log. A direction that missed a turn can fit a repeated sequence such as `R U R U` in more than one place, or fit it by time in one place and by order in another. Its reading of those turns is then left out (`null` in `stages`) instead of guessed. The printed steps are each direction's reading before turns on one axis are folded together. These estimates cannot tell why a search finished a turn late.
+
+Findings on generated clips, seeds 802 and 804:
+
+| Case                | Glide | First departing turn | Forward     | Backward | Origin  |
+| ------------------- | ----- | -------------------- | ----------- | -------- | ------- |
+| 11, mixed           | on    | U2, 130 ms late      | 130 ms late | inside   | forward |
+| 11, mixed           | off   | U2, 17 ms late       | 18 ms late  | inside   | forward |
+| 22, slice           | on    | last U', 12 ms late  | 12 ms late  | inside   | forward |
+| 22, slice           | off   | none                 | inside      | inside   | none    |
+| 11 with `U2 r U R'` | on    | U2, 118 ms late      | 118 ms late | inside   | forward |
+| 11 with `U2 r U R'` | off   | U2, 95 ms late       | 95 ms late  | inside   | forward |
+| 0, visible control  | both  | none                 | inside      | inside   | none    |
+
+`U2 r U R'` is the smallest script we found that departs with glide on and off. Its prefixes `U2`, `U2 r` and `U2 r U` stay on time. We found no shorter script for case 22. Without glide, case 11 also logs the first F 36 ms late.
+
+Every departure here starts in the forward search. The join copies the forward completion time when no view was lost nearby, so it passes the error on although the backward time was inside. In the short example the forward search finishes U2 on the frame where the next turn starts. In case 11 with glide it also reads a D and a D' that cancel. The forward completion time in the search warrants a separate fix. Choosing between the two directions in the join is a second option, not yet tested.
+
 ## Stage and smoke-test locally
 
 ```sh
