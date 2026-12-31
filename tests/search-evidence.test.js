@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { align, apart, spin, tilt } from '../src/offline/decoder/camera.js'
 import { Evidence, SLOTS, fitMemo, fitScore } from '../src/offline/decoder/project.js'
+import { bits, cases, measured } from './fixtures/fit-cases.js'
 
 // The searches share work between cameras and between fits. Sharing may not
 // change a single bit of a score, so these compare without a tolerance.
@@ -61,6 +63,35 @@ test('stickers remembered for one camera give exactly the same fit', () => {
           assert.equal(fitScore(p, v, state, slot, memo), fitScore(p, v, state, slot))
     }
   }
+})
+
+test('fits and evidence keep the bits from before the loop without border checks', () => {
+  const recorded = JSON.parse(readFileSync(new URL('./fixtures/fit-reference.json', import.meta.url)))
+  const paths = {}
+  for (const group of Object.keys(recorded.fits)) {
+    const chosen = cases.filter((c) => c.group === group)
+    paths[group] = [0, 0]
+    const fits = chosen.map(({ p, view, state, slot }) => {
+      // Falling back to the border checks reads the camera a second time.
+      let reads = 0
+      const watched = Object.defineProperty({ ...p }, 'w', { get: () => (reads++, p.w) })
+      const score = fitScore(watched, view, state, slot)
+      paths[group][reads - 1]++
+      return bits(score)
+    })
+    assert.deepEqual(fits, recorded.fits[group].match(/.{16}/g), group)
+    const evidence = chosen.map((c) => measured({ Evidence }, c))
+    assert.deepEqual(evidence, recorded.evidence[group].match(/.{16}/g), group)
+  }
+  // How many cameras of each group took the loop without checks, and with them.
+  assert.deepEqual(paths, {
+    inside: [48, 0],
+    bound: [12, 12],
+    grazing: [12, 12],
+    border: [1, 63],
+    tiny: [2, 22],
+    short: [0, 17],
+  })
 })
 
 test('skipping trials that already failed leaves the fitted camera unchanged', () => {

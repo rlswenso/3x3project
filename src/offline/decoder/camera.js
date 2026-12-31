@@ -9,7 +9,7 @@ export function tilt(p, axis, degrees) {
   const c = Math.cos(a)
   const s = Math.sin(a)
   const { r, d, z } = p
-  const mix = (u, v, k, l) => u.map((x, i) => k * x + l * v[i])
+  const mix = (u, v, k, l) => [k * u[0] + l * v[0], k * u[1] + l * v[1], k * u[2] + l * v[2]]
   if (axis === 0) return { ...p, d: mix(d, z, c, s), z: mix(z, d, c, -s) }
   if (axis === 1) return { ...p, r: mix(r, z, c, s), z: mix(z, r, c, -s) }
   return { ...p, r: mix(r, d, c, s), d: mix(d, r, c, -s) }
@@ -90,7 +90,10 @@ export function align(
       idle++
       for (const direction of [step, -step]) {
         const candidate = nudge(best, k, direction)
-        const score = fitScore(candidate, view, state, slot) - cost(candidate)
+        const fit = fitScore(candidate, view, state, slot)
+        // The cost only lowers the score, so a trial that fails without it is done.
+        if (!(fit > value + 1e-6)) continue
+        const score = fit - cost(candidate)
         if (score > value + 1e-6) {
           value = score
           best = candidate
