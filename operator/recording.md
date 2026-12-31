@@ -19,7 +19,7 @@ Start solved with white up, green facing you and red on your right. Keep this gr
 2. In Chrome choose **Open camera**, scan all six faces and check the accepted stickers against the key's `start`. If they disagree, retain that as a scan miss and rescan. Select **Prepare solve**, set down the cube with two faces visible, and rest both hands beside it.
 3. At **Ready**, lift both hands and pick up the cube. Pause briefly, then make the listed turns at a comfortable pace with clear pauses. At `(` cover the entire cube from the Mac camera for one to two seconds. Make only the enclosed turns and uncover at `)`. In the empty trial hold still under the card. Pause briefly in clear view before continuing.
 4. Put the solved cube down and move your hands clear. Have the observer record what actually happened before anyone looks at the app's moves. A misturn or an obscured reference view means this planned trial needs a repeat. Keep the attempt separate.
-5. At **Review**, save the unedited **Save log**, **Save video** and **Diagnostics → Save diagnostics** files before starting another attempt. Keep the original video including the lead-in. Keep the side recording separate. No uploads are needed.
+5. At **Review**, save the unedited **Save log**, **Save video** and **Save diagnostics** files before starting another attempt. Keep the original video including the lead-in. Keep the side recording separate. No uploads are needed.
 
 ## Score against the independent view
 

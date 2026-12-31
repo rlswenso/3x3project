@@ -97,8 +97,17 @@ function timingMetrics(s) {
   text(el, rows.join(' · '))
 }
 
+// Beside "Save video" whenever the review actions are shown. Before a recording
+// exists, and while an imported video is analyzed, they are not: Diagnostics
+// keeps the button then. Moving it only when needed keeps its focus.
+function placeDiagnostics() {
+  const before = $($('reviewActions').hidden ? 'timingMetrics' : 'saveVideo')
+  if (before.nextElementSibling !== $('saveDiagnostics')) before.after($('saveDiagnostics'))
+}
+
 function metrics(s) {
   timingMetrics(s)
+  placeDiagnostics()
   $('saveDiagnostics').hidden = !(s.handStats || s.media) || !s.savable
   const m = s.media
   $('mediaMetrics').hidden = !m
