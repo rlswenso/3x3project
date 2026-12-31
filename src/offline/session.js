@@ -250,10 +250,26 @@ export class Solve {
       if (this.closed) return
       this.capture = this.stream = null
       this.blob = blob
+      this.readDetails()
       this.analyze()
     } catch (error) {
       this.failure(error)
     }
+  }
+  // A pair saved before the analysis answers needs the recording details to
+  // be reopened. Read only the container, beside the worker, and never
+  // replace what the analysis measured.
+  async readDetails() {
+    const { blob } = this
+    this.checking = true
+    try {
+      const info = await inspect(blob)
+      if (this.blob === blob) this.media ??= info
+    } catch {
+      // The analysis reports an unreadable recording.
+    }
+    this.checking = false
+    if (!this.closed) this.notify()
   }
   failure(error) {
     if (this.closed) return
@@ -281,12 +297,12 @@ export class Solve {
 
   async load(blob, imported = true) {
     this.blob = blob
+    this.imported = imported
     this.update('opening', 'Checking local file…')
     try {
       const info = await inspect(blob)
       if (this.closed) return
       this.media = info
-      this.imported = imported
       this.method = imported ? 'import' : 'manual'
       this.source = 'manual'
       this.startMs = 0

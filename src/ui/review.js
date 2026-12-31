@@ -229,15 +229,6 @@ $('retry').onclick = () => {
   clip.pause()
   active.analyze(active.checkpoints)
 }
-$('saveVideo').onclick = () => {
-  if (!active?.blob || active.imported || !url) return
-  const link = document.createElement('a')
-  const extension = active.blob.type.startsWith('video/mp4') ? '.mp4' : '.webm'
-  link.download = 'solve-' + new Date().toISOString().replace(/[:.]/g, '-') + extension
-  link.href = url
-  link.click()
-  text($('notice'), 'Video download requested. Remove video leaves downloaded copies intact.')
-}
 $('saveSolve').onclick = () => {
   const link = document.createElement('a')
   link.download = 'solve-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json'

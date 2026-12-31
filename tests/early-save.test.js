@@ -1,0 +1,150 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { FACES, SOLVED, turn } from '../src/cube.js'
+import { diagnostics, readAttempt } from '../src/offline/diagnostics.js'
+import { inspect } from '../src/offline/media.js'
+import { Solve } from '../src/offline/session.js'
+import {
+  BufferTarget,
+  EncodedPacket,
+  EncodedVideoPacketSource,
+  Output,
+  WebMOutputFormat,
+} from '../vendor/mediabunny.js'
+
+const state = turn(SOLVED, 'R')
+
+// A real container around empty pictures. Only its timeline is read here.
+async function recording(frames = 60) {
+  const output = new Output({ format: new WebMOutputFormat(), target: new BufferTarget() })
+  const source = new EncodedVideoPacketSource('vp8')
+  output.addVideoTrack(source)
+  await output.start()
+  const decoderConfig = { codec: 'vp8', codedWidth: 640, codedHeight: 360 }
+  for (let i = 0; i < frames; i++)
+    await source.add(new EncodedPacket(new Uint8Array(20), i ? 'delta' : 'key', i / 30, 1 / 30), {
+      decoderConfig,
+    })
+  await output.finalize()
+  return new Blob([output.target.buffer], { type: 'video/webm' })
+}
+
+// Everything in finish() is real except the recorder, the worker and the
+// browser's answer that it can decode the codec.
+async function attempt(t, { decodable = true } = {}) {
+  const workers = []
+  const fakes = {
+    Worker: class {
+      constructor() {
+        workers.push(this)
+      }
+      postMessage(job) {
+        this.job = job
+      }
+      terminate() {
+        this.stopped = true
+      }
+    },
+    VideoDecoder: class {
+      static isConfigSupported = async () => ({ supported: decodable })
+    },
+  }
+  for (const [name, value] of Object.entries(fakes)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name)
+    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
+    t.after(() => (original ? Object.defineProperty(globalThis, name, original) : delete globalThis[name]))
+  }
+  const blob = await recording()
+  const s = new Solve({ state, pose: FACES, source: 'scan' }, () => s.drawn?.())
+  t.after(() => s.close())
+  s.trackSettings = { width: 640, height: 360, frameRate: 30, resizeMode: 'none' }
+  s.capture = { stop: async () => blob, discard() {} }
+  Object.assign(s, { phase: 'running', start: 1000, startMs: 400, method: 'automatic' })
+  await s.finish(2500, 'automatic')
+  return { s, blob, workers }
+}
+const settled = async (s) => {
+  for (let i = 0; s.checking !== false && i < 200; i++) await new Promise((done) => setTimeout(done, 5))
+}
+const saved = (s) => JSON.parse(JSON.stringify(diagnostics(s)))
+
+test('a pair saved during analysis reopens as the same attempt as the pair saved afterwards', async (t) => {
+  const { s, blob, workers } = await attempt(t)
+  await settled(s)
+  assert.equal(s.phase, 'analysis')
+  const early = saved(s)
+  const info = await inspect(blob)
+  const reopened = readAttempt(early, info)
+  assert.deepEqual([reopened.startMs, reopened.endMs], [400, 1900])
+  assert.equal(reopened.source, 'automatic')
+  assert.equal(early.events, undefined)
+  assert.equal(early.analysis, null)
+  // Dimensions, codec and clock only. Nothing about the device or the picture.
+  assert.deepEqual(Object.keys(early.recording).sort(), [
+    'codec',
+    'durationMs',
+    'firstPtsMs',
+    'height',
+    'rotation',
+    'width',
+  ])
+  assert.doesNotMatch(JSON.stringify(early), /deviceId|groupId|label|blob:|data:/)
+
+  // The analysis that was running is the one that answers.
+  assert.equal(workers.length, 1)
+  assert.ok(!workers[0].stopped)
+  assert.equal(workers[0].job.blob, blob)
+  const media = { ...info, frames: 60, decodedFromMs: 0, fps: 30, maxGapMs: 34, duplicatePts: 0 }
+  const events = [
+    { type: 'pose', atMs: 0, pose: FACES, rotation: null },
+    { type: 'move', atMs: 700, move: "R'" },
+    { type: 'finish', atMs: 1500, verified: true },
+  ]
+  const log = { initialState: state, elapsedMs: 1500, events }
+  workers[0].onmessage({ data: { log, media, stats: { moves: 1 }, wallMs: 9 } })
+  assert.equal(s.phase, 'review')
+  const late = saved(s)
+  assert.equal(late.recording.frames, 60)
+  assert.equal(late.events.length, 3)
+  assert.deepEqual(readAttempt(late, info), reopened)
+})
+
+test('a stopped or failed analysis still leaves a pair that reopens', async (t) => {
+  for (const end of [
+    (s) => s.cancelAnalysis(),
+    (s, [worker]) => worker.onmessage({ data: { error: 'Could not analyze the video.' } }),
+  ]) {
+    const { s, blob, workers } = await attempt(t)
+    // Before the recording details have been read.
+    end(s, workers)
+    assert.equal(s.phase, 'review')
+    await settled(s)
+    assert.equal(s.phase, 'review')
+    assert.equal(s.blob, blob)
+    assert.equal(readAttempt(saved(s), await inspect(blob)).endMs, 1900)
+  }
+})
+
+test('reading the recording details never replaces measured ones or outlives the attempt', async (t) => {
+  const first = await attempt(t)
+  const measured = { ...(await inspect(first.blob)), frames: 60 }
+  const again = first.s.readDetails()
+  first.s.media = measured
+  await again
+  assert.equal(first.s.media, measured)
+
+  const second = await attempt(t)
+  let drawn = 0
+  second.s.drawn = () => drawn++
+  second.s.close()
+  assert.ok(second.workers[0].stopped)
+  await settled(second.s)
+  assert.equal(second.s.media, undefined)
+  assert.equal(drawn, 0)
+
+  // An unreadable recording is for the analysis to report.
+  const third = await attempt(t, { decodable: false })
+  await settled(third.s)
+  assert.equal(third.s.phase, 'analysis')
+  assert.equal(third.s.media, undefined)
+})

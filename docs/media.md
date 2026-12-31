@@ -10,7 +10,7 @@
 - Stop requests wait for final [data delivery](https://developer.mozilla.org/en-US/docs/Web/API/MediaRecorder/dataavailable_event) and the stop event. Half-second chunks are a buffering request. The clock and reconstruction never count chunks as frames. Startup and finalization each time out after five seconds.
 - The app accepts up to 512 MiB of chunks and sets a five-minute timeout including lead-in. The encoder can have additional data in flight. JavaScript timers may be delayed. On failure, discard pending chunks, keep the solve clock independent and surface the error. Stop and discard leave the preview track live. Camera close owns track shutdown.
 - Capture releases its chunk references on stop, failure or cancellation. The caller owns the resulting Blob and any object URLs. On explicit removal, discard or page exit, terminate analysis, detach media, revoke URLs and drop references. Chrome manages when it reclaims Blob backing storage. No upload or automatic persistent video store is used.
-- **Save video** is optional for in-app captures. It requests a local download from the existing Blob URL with the recorded WebM or MP4 extension. The copy includes the lead-in and release confirmation, with no overlays, trimming, sound or transcoding. The page cannot remove downloaded copies or imported originals.
+- **Save video** is optional for in-app captures. It is offered as soon as the recorder has stopped, also during analysis. It requests a local download of the recorded Blob with the recorded WebM or MP4 extension. The copy includes the lead-in and release confirmation, with no overlays, trimming, sound or transcoding. The page cannot remove downloaded copies or imported originals.
 
 ## Decoding and import
 
