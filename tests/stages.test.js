@@ -1,8 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { SOLVED, turn } from '../src/cube.js'
 import { Analysis } from '../src/offline/analysis.js'
 import { layers, moves, runs } from '../src/offline/decoder/turns.js'
-import { byClock, drive, everyOrder, inTurn, LOST, report, startOf, UNSEEN } from './fixtures/stages.js'
+import {
+  byClock,
+  drive,
+  everyOrder,
+  firstReader,
+  inTurn,
+  LOST,
+  report,
+  startOf,
+  UNSEEN,
+} from './fixtures/stages.js'
 
 const TEXT = "R U F' L D' B"
 const right = (rest) => [report(TEXT, rest)]
@@ -38,6 +49,13 @@ const blankTail = {
   '1B': wrong(TEXT, { to: 2200, blind: [{ from: 2200, to: 3000 }] }),
 }
 
+// Covered after three turns, then seen at rest before the fourth.
+const cover = {
+  blind: [{ from: 610, to: 650 }],
+  checks: [{ from: 655, to: 695, count: 3, state: startOf("L D' B") }],
+}
+const partly = [{ ...report(TEXT), covered: 0.5 }, report(TEXT)]
+
 const SCENES = {
   'closed by the first pair': scene({ '1F': right(), '1B': right() }),
   'closed by a span of stage 1': scene(SPLIT),
@@ -50,6 +68,8 @@ const SCENES = {
     ...{ 'spanF 450-1100': [LOST], 'spanB 450-1100': [LOST] },
   }),
   'blank tail': scene(blankTail),
+  'covered in the middle': scene({ '1F': right(cover), '1B': right(cover) }),
+  'agreed before the end': scene({ '1F': partly, '1B': partly }),
   'ends unsolved': scene({ '1F': bare("R U F'"), '1B': [UNSEEN], '1K': bare("R U F'") }),
   'ends unsolved, closed in stage 2': scene({
     ...{ '1F': bare("R U F'"), '1B': [UNSEEN], '1K': bare("B L F'") },
@@ -97,6 +117,8 @@ const EXPECTED = {
   'never closed': [0, false, PAIRS],
   'span lost, closed in stage 3': [6, true, SPAN_AND_ALL],
   'blank tail': [6, false, [STAGE_1]],
+  'covered in the middle': [6, false, PAIRS],
+  'agreed before the end': [6, true, [STAGE_1]],
   'ends unsolved': [3, true, [STAGE_1, ['1K']]],
   'ends unsolved, closed in stage 2': [3, true, [STAGE_1, ['1K'], ['2F', '2K']]],
   'ends unsolved, first known in stage 2': [3, true, [STAGE_1, ['2F'], ['2K']]],
@@ -114,12 +136,48 @@ const EXPECTED = {
   '3B fails': [0, false, PAIRS],
 }
 
+// The turns in TEXT and when each ends, written out. Nothing here is read back
+// from the coordinator.
+const TRUTH = Object.entries({ 200: 'R', 400: 'U', 600: "F'", 800: 'L', 1000: "D'", 1200: 'B' }).map(
+  ([ms, move]) => ({ type: 'move', source: 'offline', move, atMs: +ms }),
+)
+const logOf = (events, verified, elapsedMs = 3000) => ({
+  initialState: startOf(TEXT),
+  elapsedMs,
+  events: [
+    { type: 'pose', atMs: 0, source: 'scan', rotation: null, pose: 'URFDLB' },
+    ...events,
+    { type: 'finish', atMs: elapsedMs, source: 'manual', verified },
+  ],
+})
+const UNREAD = 'Turns not seen from both directions'
+const gapAfter = (turns, reason = UNREAD) => {
+  const atMs = turns ? TRUTH[turns - 1].atMs : 0
+  return { type: 'gap', atMs, reason, lastConfirmedIndex: turns }
+}
+const logged = (turns, verified, reason) =>
+  logOf([...TRUTH.slice(0, turns), ...(verified ? [] : [gapAfter(turns, reason)])], verified)
+const recovery = {
+  type: 'recovery',
+  atMs: 695,
+  source: 'offline',
+  pose: 'URFDLB',
+  state: startOf("L D' B"),
+}
+const COVERED = logOf([...TRUTH.slice(0, 3), gapAfter(3), recovery, ...TRUTH.slice(3)], false)
+const EMPTY = logged(0, false)
+const LIMIT = 20 * 60 * 1000
+
 test('one pair after another gives a fixed result, whichever direction ends first', () => {
   assert.deepEqual(Object.keys(EXPECTED), Object.keys(SCENES))
+  assert.equal(TRUTH.map((e) => e.move).reduce(turn, startOf(TEXT)), SOLVED)
   for (const [name, one] of Object.entries(SCENES)) {
     const [turns, verified, groups] = EXPECTED[name]
     const first = drive(one, inTurn)
     assert.deepEqual(result(first), [turns, verified], name)
+    const log = name === 'covered in the middle' ? COVERED : logged(turns, verified)
+    assert.deepEqual(first.outcome.log, log, name)
+    assert.deepEqual(first.limits, [LIMIT], name)
     const inOrder = groups.flatMap((g) => [...g.map((n) => '+' + n), ...g.map((n) => '-' + n)])
     assert.deepEqual(first.trail, inOrder, name)
     everyOrder((pick) => {
@@ -132,33 +190,86 @@ test('one pair after another gives a fixed result, whichever direction ends firs
   }
 })
 
-test('the time limit counts only the searches that had started', () => {
-  const interrupt = (name, reports, statuses) => {
-    const run = drive(SCENES[name], (ready, n) => (n < reports ? ready[0] : null))
-    const { runs, interruption } = run.outcome.stats.decoder
-    assert.equal(interruption, 'timeout')
-    assert.deepEqual(
-      runs.map((r) => r.status),
-      statuses,
-    )
-    assert.equal(run.outcome.log.events.at(-1).verified, false)
-    everyStop(run, name)
+// What the time limit leaves once these two have reported. Before that, and in
+// every other scene, no turn has been read from both directions.
+const AT_LIMIT = {
+  'covered in the middle': [STAGE_1, COVERED],
+  'agreed before the end': [STAGE_1, logged(6, false, 'Search did not finish')],
+  // Every turn is read both ways while the other search of the stage still runs.
+  'ends unsolved, closed in stage 2': [['1F', '2K'], logged(3, false, 'Search did not finish')],
+  '1K fails': [['1F', '2K'], logged(3, false, 'Search did not finish')],
+  '2K fails': [['1F', '3K'], logged(3, false, 'Search did not finish')],
+  // Only one side read turns three to five. The two before them are certain.
+  'spanF fails': [SPAN, logged(2, false)],
+  'spanB fails': [SPAN, logged(2, false)],
+  // 1F misread the fourth turn, so only the three before it are certain.
+  'span lost, closed in stage 3': [['1F', '3B'], logged(3, false)],
+}
+const statusOf = ({ error }) =>
+  error ? (error === UNSEEN.error ? 'no resting view' : 'failed') : 'finished'
+
+test('the time limit after any reports in any order keeps only what both directions read', () => {
+  for (const [name, one] of Object.entries(SCENES)) {
+    const whole = drive(one, inTurn).outcome
+    for (let reports = 0, cut = true; cut; reports++) {
+      cut = false
+      everyOrder((pick) => {
+        const run = drive(one, (ready, n) => (n < reports ? pick(ready) : null))
+        const { log, stats } = run.outcome
+        const started = named(run.trail, '+')
+        const heard = run.heard.filter((h) => h.next >= 0)
+        const statuses = started.map((search) => {
+          const all = one.script(search)
+          const ended = heard.some((h) => h.name === search && h.next === all.length - 1)
+          return ended ? statusOf(all.at(-1)) : 'timeout'
+        })
+        assert.deepEqual(
+          stats.decoder.runs.map((r) => r.status),
+          statuses,
+          name,
+        )
+        assert.deepEqual(started, EXPECTED[name][2].flat().slice(0, started.length), name)
+        everyStop(run, name)
+        if (!statuses.includes('timeout')) return assert.deepEqual(run.outcome, whole, name)
+        cut = true
+        assert.deepEqual([stats.decoder.interruption, stats.decoder.stopped], ['timeout', true], name)
+        const [needed, left] = AT_LIMIT[name] ?? [[], EMPTY]
+        const both = needed.every((search) => heard.some((h) => h.name === search))
+        assert.deepEqual(log, both ? left : EMPTY, name)
+      })
+    }
   }
-  for (let reports = 0; reports < 6; reports++) {
-    const started = 2 * Math.floor(reports / 2) + 2
-    const statuses = Array.from({ length: started }, (_, i) => (i < reports ? 'finished' : 'timeout'))
-    interrupt('closed in stage 3', reports, statuses)
+})
+
+test('the backward search alone proves nothing at the time limit', () => {
+  const { outcome } = drive(SCENES['closed in stage 3'], (ready, n) => (n ? null : ready.at(-1)))
+  assert.deepEqual(
+    outcome.stats.decoder.runs.map((r) => r.status),
+    ['timeout', 'finished'],
+  )
+  assert.deepEqual(outcome.log, EMPTY)
+})
+
+test('the timer of the coordinator ends searches that stay silent', () => {
+  for (const [endMs, limit] of [
+    [3000, LIMIT],
+    [3_600_000, 30 * 3_600_000],
+  ]) {
+    const run = drive({ text: TEXT, script: () => [], options: { endMs } }, inTurn)
+    assert.deepEqual(run.limits, [limit])
+    assert.equal(run.outcome.stats.decoder.interruption, 'timeout')
+    assert.deepEqual(run.outcome.log, logOf([gapAfter(0)], false, endMs))
+    assert.deepEqual(run.trail, ['+1F', '+1B', '-1F', '-1B'])
+    everyStop(run)
   }
-  interrupt('ends unsolved', 2, ['finished', 'no resting view', 'timeout'])
-  interrupt('closed by a span of stage 1', 2, ['finished', 'finished', 'timeout', 'timeout'])
-  interrupt('closed by a span of stage 1', 3, ['finished', 'finished', 'finished', 'timeout'])
 })
 
 test('checkpoints from the person need no search', () => {
   const one = { ...SCENES['closed in stage 3'], options: { checkpoints: [{ state: startOf(TEXT) }] } }
-  const { outcome, trail } = drive(one, inTurn)
-  assert.deepEqual(trail, [])
-  assert.equal(outcome.stats.decoder, undefined)
+  const { outcome, trail, limits } = drive(one, inTurn)
+  assert.deepEqual([trail, limits], [[], []])
+  // The log and the statistics of the first reader, with nothing added.
+  assert.deepEqual(outcome, firstReader(startOf(TEXT)))
 })
 
 test('the script reports a search that settling left running', (t) => {
@@ -175,11 +286,23 @@ test('the script reports a search that settling left running', (t) => {
 test('scripted time ends at the limit, and a repeated search takes as long as before', () => {
   const pace = { '1F': 10, '1B': 20, '2F': 10, '2B': 20, '3F': 10, '3B': 20 }
   const again = scene({ '1F': right({ rests: [] }), '1B': [UNSEEN] })
-  const { outcome, trail } = drive(
+  const { outcome, trail, times, wallMs } = drive(
     again,
     byClock((name) => pace[name]),
   )
-  assert.ok(trail.includes('+1B again'))
+  assert.deepEqual(named(trail, '+'), ['1F', '1B', '1B again', '2F', '2B', '3F', '3B'])
+  assert.deepEqual(
+    times.map((t) => [t.startMs, t.lastReportMs, t.wallMs]),
+    [
+      [0, 10, 10],
+      ...[0, 20].map((at) => [at, 20, 20]),
+      ...[40, 60].flatMap((at) => [
+        [at, 10, 10],
+        [at, 20, 20],
+      ]),
+    ],
+  )
+  assert.equal(wallMs, 80)
   assert.equal(outcome.stats.decoder.interruption, null)
   const at = (script, limit) =>
     drive(
@@ -210,4 +333,6 @@ test('a scripted report names the turns it was given and always has a rest', () 
   )
   const none = report('R U', { only: () => false, idle: 700 }).trace
   assert.deepEqual([none.steps, none.rests], [[], [{ atMs: 700, camera: 0 }]])
+  const empty = report('').trace
+  assert.deepEqual([empty.steps, empty.rests], [[], [{ atMs: 100, camera: 0 }]])
 })

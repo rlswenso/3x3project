@@ -33,6 +33,7 @@ export const startOf = (text) => text.split(' ').reverse().map(inverse).reduce(t
 export function report(text, { late = 0, only = () => true, idle = 100, ...rest } = {}) {
   const steps = text
     .split(' ')
+    .filter(Boolean)
     .flatMap((m, i) => {
       const from = 100 + i * 200 + late
       const one = { face: FACE.indexOf(m[0]), prime: +m.endsWith("'") }
@@ -62,10 +63,11 @@ export const firstReader = (initialState, type = 'gap') => ({
 /**
  * script(name) lists what a search reports, the last entry being its end.
  * pick(running, count) chooses who reports next, or null for the time limit,
- * which falls at pick.limit if that is given.
+ * which falls at pick.limit if that is given. The coordinator's own timer then
+ * fires. Without one the run fails. limits lists the delays it asked for.
  * Clock readings are left out of the outcome. They cannot repeat between runs.
  * trail and left show what the coordinator had started and stopped by the time
- * it settled, before anything is cleaned up here.
+ * it settled, before anything is cleaned up here. That includes its timer.
  */
 export function drive({ text, script, options }, pick, { cores, most } = {}) {
   let clock = 0
@@ -75,8 +77,16 @@ export function drive({ text, script, options }, pick, { cores, most } = {}) {
   const heard = []
   const trail = []
   const progress = []
-  const real = performance.now
+  const limits = []
+  const timers = new Map()
+  const { now } = performance
+  const { setTimeout, clearTimeout } = globalThis
   performance.now = () => clock
+  globalThis.setTimeout = (run, ms) => {
+    timers.set(limits.push(ms), run)
+    return limits.length
+  }
+  globalThis.clearTimeout = (id) => timers.delete(id)
   let result, analysis, settled
   try {
     analysis = new Analysis(() => {
@@ -116,24 +126,28 @@ export function drive({ text, script, options }, pick, { cores, most } = {}) {
       const worker = pick(ready, count++)
       if (!worker) {
         if (Number.isFinite(pick.limit)) clock = pick.limit
-        analysis.settle(true)
-        break
+        const [[id, run] = []] = timers
+        if (!run) throw Error('No time limit is set')
+        timers.delete(id)
+        run()
+        continue
       }
       clock = worker.at ?? clock + 1
       heard.push({ name: worker.name, next: worker.next })
       worker.onmessage({ data: worker.reports[worker.next++] })
     }
     settled = { trail: [...trail], left: running.map((w) => w.name) }
+    if (timers.size) settled.left.push('time limit')
   } finally {
-    performance.now = real
-    // A failed run must not leave its time limit pending.
     analysis?.terminate()
+    performance.now = now
+    Object.assign(globalThis, { setTimeout, clearTimeout })
   }
   const { wallMs, ...outcome } = result
   const runs = outcome.stats.decoder?.runs ?? []
   const times = runs.map(({ startMs, lastReportMs, wallMs }) => ({ startMs, lastReportMs, wallMs }))
   for (const run of runs) for (const key of ['startMs', 'lastReportMs', 'wallMs']) delete run[key]
-  return { outcome, times, wallMs, heard, progress, peak, ...settled }
+  return { outcome, times, wallMs, heard, progress, peak, limits, ...settled }
 }
 
 /** Play every order in which the searches can report. */
