@@ -689,3 +689,127 @@ test('framing advice is specific to a clipped palm', () => {
   hands[0][17] = hands[0][5]
   assert.doesNotMatch(frame(50, {}, hands).hint, /camera back/)
 })
+
+// Generated drops. Heights and distances are cube edges, times ms. A
+// 57 mm cube falls 8.6e-5 edges per ms squared. Contact is known exactly.
+const GRAVITY = 8.6e-5
+const CONTACT = 1000
+const grip = (up = 0) => ({ y: -up, hands: landmarks({ dx: 1.14, dy: 0.12 - up }) })
+
+// Both hands open at the release height while the cube falls between them.
+function drop({ height = 0.9, bounce = 0, roll = 0, rollMs = 200, x = 0, level = 0, open = 0.006 } = {}) {
+  const release = CONTACT - Math.sqrt(height / GRAVITY)
+  const flight = 2 * Math.sqrt(bounce / GRAVITY)
+  return (t) => {
+    const since = t - CONTACT
+    let up = 0
+    if (since < 0) up = height - GRAVITY * Math.max(0, t - release) ** 2
+    else if (since < flight) up = bounce - GRAVITY * (since - flight / 2) ** 2
+    const rolled = Math.max(0, Math.min(1, since / rollMs))
+    const dx = 1.14 + Math.min(0.9, open * Math.max(0, t - release))
+    const hands = landmarks({ dx, dy: 0.12 - height, x })
+    return { x: x + roll * rolled, y: -level - up, yaw: 31 + (roll ? 25 * rolled : 0), hands }
+  }
+}
+
+// Change what the camera sees from a time after the first contact.
+const then = (path, after, change) => (t) => ({ ...path(t), ...(t >= CONTACT + after && change(t)) })
+
+function play(path, step = 44, until = 3000) {
+  const { frame, pickup, timer } = trackedTrial()
+  pickup()
+  for (let t = 780; t <= until; t += step) {
+    const { hands, ...cube } = path(t)
+    const event = frame(t, cube, hands)
+    if (event.phase === 'finish') return { atMs: event.atMs, confirmedMs: t }
+  }
+  assert.equal(timer.phase, 'running')
+  return null
+}
+
+const drops = {
+  'from above the desk': drop(),
+  'from just above the desk': drop({ height: 0.4 }),
+  'with a bounce': drop({ bounce: 0.2 }),
+  'with a high bounce': drop({ height: 1.2, bounce: 0.4 }),
+  'with a short roll': drop({ roll: 0.4 }),
+  'to one side of the start spot': drop({ x: 1.1, bounce: 0.15, roll: -0.3 }),
+  'let go just above the desk': drop({ height: 0.2, bounce: 0.12, open: 0.015 }),
+  'let go at the desk, then a bounce': (t) =>
+    t < CONTACT ? grip(0.5) : t < CONTACT + 20 ? grip() : drop({ bounce: 0.15 })(t),
+  'let go at the desk, then a roll': (t) =>
+    t < CONTACT ? grip(0.5) : t < CONTACT + 40 ? grip() : drop({ roll: 0.4 })(t),
+  'before both hands leave the picture': then(drop({ bounce: 0.2 }), 400, () => ({ hands: [] })),
+}
+
+// The cube comes to rest well behind the start spot, so the desk height
+// there is unknown and the picture cannot show when it touched down.
+const unsupported = { 'far behind the start spot': drop({ level: 0.45 }) }
+
+const [clearLeft, clearRight] = landmarks()
+const controls = {
+  'a held hover': () => grip(0.5),
+  'a hover that ends clear of the desk': (t) =>
+    t < CONTACT ? grip(0.42) : { y: -0.42, hands: landmarks() },
+  'a mid-solve rest in both hands': (t) => (t > 1000 && t < 1900 ? grip() : grip(0.6)),
+  'a mid-solve rest with a short regrip': (t) =>
+    t < CONTACT || t > 1300 ? grip(0.6) : t > 1090 && t < 1190 ? { hands: landmarks() } : grip(),
+  'one hand lifting': (t) =>
+    t < CONTACT ? grip(0.5) : t < 1100 ? grip() : { hands: [clearLeft, grip().hands[1]] },
+  'a drop with one hand still on the cube': then(drop(), -60, () => ({
+    hands: [clearLeft, grip().hands[1]],
+  })),
+  'an obscured release': (t) => ({ ...drop()(t), ...(t > 880 && t < 1100 && { hands: [] }) }),
+  'a release with one hand obscured': (t) => ({
+    ...drop()(t),
+    ...(t > 880 && t < 1100 && { hands: [clearRight] }),
+  }),
+  'a fumble picked up at once': then(drop(), 200, (t) => grip(t < 1320 ? 0 : 0.6)),
+  'a fumble picked up after half a second': then(drop({ bounce: 0.2 }), 500, (t) =>
+    grip(t < 1620 ? 0 : 0.6),
+  ),
+  'a fumble picked up after 700 ms': then(drop(), 700, (t) => grip(t < 1820 ? 0 : 0.6)),
+  'a fumble with one hand back on the cube': then(drop(), 300, () => ({
+    hands: [clearLeft, grip().hands[1]],
+  })),
+  'hands waiting over a dropped cube': then(drop(), -40, () => ({
+    hands: landmarks({ dx: 0.9, dy: -1.3 }),
+  })),
+  'hands lost before they are seen clear': then(drop(), 60, () => ({ hands: [] })),
+  'a slow roll that goes on too long': drop({ roll: 0.9, rollMs: 900 }),
+  'a hidden hand while the cube moves': then(drop({ roll: 0.4 }), 60, (t) => ({
+    hands: t < 1120 ? [clearLeft] : landmarks(),
+  })),
+  'hands hidden for a while before they are clear': then(drop(), 10, (t) => ({
+    hands: t < 1200 ? [] : landmarks(),
+  })),
+  'one hand out of sight after the drop': then(drop(), 300, () => ({ hands: [clearLeft] })),
+  'a small shift as the hands open': (t) => (t < CONTACT ? grip(0.35) : { y: -0.2, hands: landmarks() }),
+  'a drop in front of the start spot, moved later': then(drop({ level: -0.32 }), 500, () => ({ y: 0 })),
+  'a cube covered after the drop': then(drop(), 200, () => ({ visible: false })),
+  'a dropped object without stickers': then(drop(), 0, () => ({ prop: true })),
+}
+
+test('today a generated drop is rejected, or timed at the end of its bounce', () => {
+  for (const [name, path] of Object.entries({ ...drops, ...unsupported }))
+    for (const step of [20, 44, 55]) {
+      const finish = play(path, step)
+      if (name === 'let go at the desk, then a bounce' && step < 55) assert.ok(finish.atMs > CONTACT + 80)
+      else assert.equal(finish, null, `${name}, ${step} ms`)
+    }
+})
+
+test('color patches alone cannot establish a drop', () => {
+  const { frame, pickup } = attempt()
+  pickup()
+  for (let t = 780; t <= 2600; t += 44) {
+    const { y, yaw } = drop()(t)
+    const at = t < 900 ? { dx: 1.14, dy: -0.8 } : {}
+    assert.equal(frame(t, { y, yaw, ...at }, false).phase, 'running')
+  }
+})
+
+test('a hover, a mid-solve rest, one hand, a hidden release or a fumble cannot finish', () => {
+  for (const [name, path] of Object.entries(controls))
+    for (const step of [20, 44, 55]) assert.equal(play(path, step), null, `${name}, ${step} ms`)
+})
