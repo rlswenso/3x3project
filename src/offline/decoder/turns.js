@@ -21,11 +21,11 @@ export function runs(steps, list = []) {
     const axis = face % 3
     let run = list.at(-1)
     if (run?.axis !== axis)
-      list.push((run = { axis, q: [0, 0], from, to, first: step, parts: [null, null] }))
+      list.push((run = { axis, q: [0, 0], from, to, first: step, steps: [], parts: [null, null] }))
     const side = face < 3 ? 0 : 1
     run.q[side] = (run.q[side] + q) % 4
     run.to = to
-    run.last = step
+    if (run.steps.at(-1) !== step) run.steps.push(step)
     run.parts[side] = { from: run.parts[side]?.from ?? from, to }
     if (!run.q[0] && !run.q[1]) list.pop()
   }

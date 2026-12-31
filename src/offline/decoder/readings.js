@@ -14,6 +14,16 @@ import { layers, moves, runs } from './turns.js'
 const SLACK_MS = 150
 // The same turn can look earlier or later while a hand hides its layer.
 const MATCH_MS = 600
+// Who read a step. A span search reads only a short stretch, once more.
+const SOURCES = ['forward', 'backward', 'forward span', 'backward span']
+// The most turns that the join summary lists.
+const MAX_LISTED = 40
+
+// Name the search on each step that does not carry one yet.
+const readBy = (trace, source) => ({
+  ...trace,
+  steps: trace.steps.map((step) => ({ source: SOURCES[source], ...step })),
+})
 
 const follow = (state, face, prime) =>
   layers(face, prime).reduce((s, l) => turn(s, FACES[l.face] + (l.q === 3 ? "'" : '')), state)
@@ -53,12 +63,23 @@ export function turnsOf({ steps, poses, blind = [], checks = [] }, start, backwa
     previous = region
     before = follow(before, face, prime)
   }
-  return groups.flat().map((run) => {
+  // Steps that cancel leave no turn. Keep them with the turn before them, or
+  // with the first one. A trace without any turn has only its steps to show them.
+  const all = groups.flat()
+  const kept = new Set(all.flatMap((run) => run.steps))
+  const folded = all.map(() => [])
+  for (const [i, step] of steps.entries()) {
+    if (kept.has(i)) continue
+    const last = all.findLastIndex((run) => run.first < i)
+    folded[Math.max(0, last)]?.push(step)
+  }
+  return all.map((run, i) => {
     const before = state
     const list = moves([run])
     for (const { move } of list) state = turn(state, move)
     const { from, to, first } = run
-    return { before, after: state, from, to, first, moves: list, poses, blind }
+    const own = { steps: run.steps.map((k) => steps[k]), folded: folded[i] }
+    return { before, after: state, from, to, first, moves: list, poses, blind, ...own }
   })
 }
 
@@ -74,6 +95,14 @@ const alike = (a, b) => a.before === b.before && a.after === b.after && together
 const overlaps = (b, from, to) => b.from < to && b.to > from
 const hidden = (blind, from, to) => blind.some((b) => overlaps(b, from, to))
 const poseAt = (poses, ms) => (poses.findLast((p) => p.atMs <= ms) ?? poses[0]).pose
+
+// The same turn at the same times, read again. Keep who else read it, and any
+// steps that canceled beside it only in this later reading.
+function readAgain(kept, { sources, folded }) {
+  const same = (a, b) => ['face', 'prime', 'from', 'to'].every((k) => a[k] === b[k])
+  kept.sources.push(...sources.filter((s) => !kept.sources.includes(s)))
+  kept.folded.push(...folded.filter((a) => !kept.folded.some((b) => same(a, b))))
+}
 
 // Legacy "solved" describes a hypothesis, never a sticker observation.
 export function endEvidence(decoder) {
@@ -98,8 +127,15 @@ export class Readings {
     this.tried = new Set()
   }
 
+  // Each turn says what either direction read, as [forward, backward]. The
+  // other one is null until a pair confirms the turn. No rule uses this yet.
   read(trace, backward) {
-    return turnsOf(trace, backward ? this.finalState : this.initialState, backward)
+    const start = backward ? this.finalState : this.initialState
+    return turnsOf(readBy(trace, +backward), start, backward).map(({ steps, folded, ...one }) => {
+      const sources = [...new Set(steps.map((s) => s.source))]
+      const own = { from: one.from, to: one.to, sources, steps, folded }
+      return { ...one, read: backward ? [null, own] : [own, null] }
+    })
   }
 
   retryFrom(state) {
@@ -153,18 +189,19 @@ export class Readings {
       if (hidden(one.blind, one.from, one.to)) continue
       const key = one.before + one.after
       const same = own.get(key) ?? []
-      if (
-        same.some(
-          (k) =>
-            k.from === one.from &&
-            k.to === one.to &&
-            k.moves.length === one.moves.length &&
-            k.moves.every((m, i) => m.to === one.moves[i]?.to && m.move === one.moves[i]?.move) &&
-            k.blind.length === one.blind.length &&
-            k.blind.every((b, i) => b.from === one.blind[i].from && b.to === one.blind[i].to),
-        )
+      const twin = same.find(
+        (k) =>
+          k.from === one.from &&
+          k.to === one.to &&
+          k.moves.length === one.moves.length &&
+          k.moves.every((m, i) => m.to === one.moves[i]?.to && m.move === one.moves[i]?.move) &&
+          k.blind.length === one.blind.length &&
+          k.blind.every((b, i) => b.from === one.blind[i].from && b.to === one.blind[i].to),
       )
+      if (twin) {
+        readAgain(twin.read[+backward], one.read[+backward])
         continue
+      }
       own.set(key, [...same, one])
       for (const match of other.get(key) ?? []) {
         if (!alike(match, one)) continue
@@ -178,6 +215,7 @@ export class Readings {
           reverseFrom: reverse.from,
           reverseTo: reverse.to,
           reverseTimes: forward.moves.map(({ move }) => reverse.moves.find((m) => m.move === move)?.to),
+          read: [forward.read[0], reverse.read[1]],
         }
         // Try other estimates when this pair disagrees after a loss.
         // Recheck at chain time too, as a loss can arrive later.
@@ -287,7 +325,8 @@ export class Readings {
       (trace, side) => !joins[side] || dropsTurns({ ...trace, checks }, span.states[side], !!side),
     )
     for (const [side, own] of [span.forward, span.backward].entries()) {
-      const inside = traces[joins[side] ? side : 1 - side]
+      const from = joins[side] ? side : 1 - side
+      const inside = readBy(traces[from], from + 2)
       const trace = { ...rejoin(own.trace, span.cuts[side], inside, span, open), checks }
       // An open span adds a local veto, not a physical occlusion.
       this.add(trace, !!side, true)
@@ -345,11 +384,36 @@ export class Readings {
     return chain
   }
 
+  relative(ms) {
+    const elapsedMs = Math.round(this.endMs - this.startMs)
+    return Math.max(0, Math.min(elapsedMs, Math.round(ms - this.startMs)))
+  }
+
+  // For diagnostics only: when each direction read the turns of a chain, and
+  // how many turns of its last finished reading the other did not confirm.
+  spans(chain) {
+    const span = ({ from, to, sources }) => ({
+      fromMs: this.relative(from),
+      toMs: this.relative(to),
+      by: sources,
+    })
+    return {
+      total: chain.length,
+      once: this.latest.map(
+        (side) => (side.at(-1) ?? []).filter((t) => !this.confirmed.some((k) => alike(k, t))).length,
+      ),
+      list: chain.slice(0, MAX_LISTED).map(({ moves, read }) => ({
+        moves: moves.map((m) => m.move).join(' '),
+        forward: span(read[0]),
+        backward: span(read[1]),
+        folded: read.map((r) => r.folded.length),
+      })),
+    }
+  }
+
   // Inspect an already selected chain without rescoring or mutating it.
   // Windows include the adjacent turns, unlike the gap boundaries in replay.
   explain(chain) {
-    const elapsedMs = Math.round(this.endMs - this.startMs)
-    const relative = (ms) => Math.max(0, Math.min(elapsedMs, Math.round(ms - this.startMs)))
     let firstRejected = null
     let lastRejected = null
     let final
@@ -363,14 +427,14 @@ export class Readings {
       const boundary = {
         reason,
         index: i,
-        fromMs: relative(from),
-        toMs: relative(to),
+        fromMs: this.relative(from),
+        toMs: this.relative(to),
       }
       // A one-sided bridge veto may only be in a local trace. Report a
       // measured interval only when the persistent losses also overlap.
       let loss
       for (const b of this.losses) if (overlaps(b, from, to) && (!loss || b.from < loss.from)) loss = b
-      if (loss) boundary.firstLoss = { fromMs: relative(loss.from), toMs: relative(loss.to) }
+      if (loss) boundary.firstLoss = { fromMs: this.relative(loss.from), toMs: this.relative(loss.to) }
       if (reason !== 'joined') {
         firstRejected ??= boundary
         lastRejected = boundary
@@ -480,7 +544,7 @@ export class Readings {
         showPoses(final?.trace.poses ?? one.poses, this.endMs)
       }
     }
-    const join = this.explain(chain)
+    const join = { ...this.explain(chain), turns: this.spans(chain) }
     const verified = join.firstRejected === null
     if (join.final.reason !== 'joined') {
       open(chain.at(-1))

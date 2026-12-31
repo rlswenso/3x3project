@@ -35,6 +35,9 @@ export function merge(base, readings, searches, stopped = false, bridged = 0) {
   const solved = readings.finalState === SOLVED
   const decoder = { searches, bridged, confirmed, complete: verified, solved, stopped, join }
   decoder.endEvidence = endEvidence(readings)
+  // Its moves carry only the time they were completed. If its log is kept, all
+  // moves are its own, and the turns in the join summary are not in the log.
+  join.firstReader = { moves: count(base.log.events, 'move'), kept: false }
   const { deskView, suggestions: earlier, ...stats } = base.stats
   // The first reader can hold a few turns that the searches could not confirm.
   // Never replace a measured loss with a longer but unsupported first
@@ -47,6 +50,7 @@ export function merge(base, readings, searches, stopped = false, bridged = 0) {
       !base.log.events.some((e) => e.type === 'recovery' && e.atMs >= firstGap.atMs),
   )
   if (coversLoss && count(base.log.events, 'move') >= Math.max(1, confirmed) && !verified) {
+    join.firstReader.kept = true
     // On identical timed prefixes keep the first reader's original gap and
     // append only the independently supported terminal checkpoint.
     const recovery = events.at(-2)
