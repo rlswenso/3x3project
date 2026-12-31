@@ -33,6 +33,18 @@ page.on('request', (request) => {
 const click = (id) => page.click('#' + id)
 const wait = (id) => page.waitForSelector('#' + id)
 const phase = (value) => page.waitForSelector('main[data-solve="' + value + '"]')
+// The page ignores this press when its last matched picture is over 200 ms old,
+// which a slow hand check can cause. The button only updates on the next
+// picture, so it can still look enabled. Press until the timer runs.
+async function startTimer() {
+  const running = () => page.evaluate(() => document.querySelector('main').dataset.solve === 'running')
+  for (let tries = 0; tries < 20; tries++) {
+    await click('startTimer')
+    if (await running()) return
+    await page.waitForTimeout(50)
+  }
+  throw new Error('Start manually was ignored 20 times')
+}
 const show = (params = {}, delay = 0) =>
   page.evaluate((args) => window.draw(args), params).then(() => page.waitForTimeout(delay))
 const shot = (name) =>
@@ -301,7 +313,7 @@ try {
   await click('prepare')
   await click('record')
   assert.doesNotMatch(await page.textContent('#notice'), /model unavailable/)
-  await click('startTimer')
+  await startTimer()
   await page.waitForTimeout(320)
   let stickers = state
   const expected = ['R', 'U', "R'", "U'"]
@@ -395,7 +407,7 @@ try {
   await click('openCam')
   await click('prepare')
   await click('record')
-  await click('startTimer')
+  await startTimer()
   await page.waitForTimeout(270)
   await show({ covered: true }, 300)
   await show({ stickers: turn(state, 'R'), size: 135 }, 380)
