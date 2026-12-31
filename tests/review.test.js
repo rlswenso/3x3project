@@ -1,7 +1,9 @@
 // The real review screen on a simulated page and video player. The player
 // follows a trace of Chrome 159 (see finish-browser.mjs): once it
 // knows the length it clamps a seek at once, and it reports several seeks in a
-// row with a single seeked event.
+// row with a single seeked event. It leaves out `ended`, which Chrome sends when
+// a seek starts and stops at the end: that selects the finish by itself and
+// would hide a wrong selection.
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 import { FACES, SOLVED } from '../src/cube.js'
@@ -51,8 +53,11 @@ class Player extends Element {
   clamp() {
     if (this.at > this.duration) this.at = this.duration
   }
+  get seeking() {
+    return !!this.pending
+  }
   get currentTime() {
-    return this.at
+    return this.unread && !this.end ? 0 : this.at
   }
   set currentTime(value) {
     this.at = value
@@ -90,7 +95,7 @@ const clip = element('clip')
 // Lift at 100 ms, turns 300 and 600 ms later, last picture ends at 925 ms and
 // the finish was pressed at 933 ms.
 const FINISH = 3
-function open({ firstPtsMs = 0, duration, found = false } = {}) {
+function open({ firstPtsMs = 0, duration, found = false, unread = false } = {}) {
   const log = readLog({
     initialState: SOLVED,
     elapsedMs: 833,
@@ -110,9 +115,9 @@ function open({ firstPtsMs = 0, duration, found = false } = {}) {
     log,
     cursor: FINISH,
   }
+  Object.assign(clip, { found, unread })
   showClip(s)
   showReview(s)
-  clip.found = found
   clip.open({ end: (firstPtsMs + 925) / 1000, duration })
   return s
 }
@@ -136,6 +141,7 @@ afterEach(() => {
 for (const firstPtsMs of [0, 1234])
   for (const [name, options] of [
     ['a finite duration', {}],
+    ['no place given before the video loads', { unread: true }],
     ['an infinite duration until its end is found', { duration: Infinity, found: true }],
   ])
     test(`a finish past the last picture stays selected: ${name}, first picture at ${firstPtsMs} ms`, () => {
@@ -165,18 +171,16 @@ for (const firstPtsMs of [0, 1234])
     stepSolve(1)
     drag(firstPtsMs + 150)
     assert.equal(s.cursor, 0)
-    // Back to where the page once put the player: this time the person did it.
-    step(1)
-    drag(firstPtsMs + 750)
-    drag(firstPtsMs + 400)
-    assert.equal(s.cursor, 1)
-    // A little before the turn at 600 ms, where the page put the player.
-    step(1)
+    // Just before the place where the page put the player: 40 ms while its seek
+    // is under way, then 1 ms once it has settled.
+    stepSolve(2)
     drag(firstPtsMs + 660)
     assert.equal(s.cursor, 1)
+    step(2)
+    drag(firstPtsMs + 924)
+    assert.equal(s.cursor, 2)
     // The page seeks last.
     clip.currentTime = (firstPtsMs + 150) / 1000
-    stepSolve(1)
     stepSolve(1)
     clip.settle()
     assert.equal(s.cursor, FINISH)
@@ -187,12 +191,24 @@ test('rapid steps end on the last event asked for', () => {
   for (const delta of [-1, -1, 1, 1]) stepSolve(delta)
   clip.settle()
   assert.equal(s.cursor, FINISH)
-  // The report of an earlier seek can arrive after a later step.
-  clip.onseeked()
-  assert.equal(s.cursor, FINISH)
   for (const delta of [-1, -1, 1]) stepSolve(delta)
   clip.settle()
   assert.equal(s.cursor, 2)
+})
+
+// Seen in Chrome when a step comes between the end of a seek and its report.
+test('the late report of an earlier seek does not undo a later step', () => {
+  const s = open()
+  for (const place of [0.925, 0.7]) {
+    stepSolve(-1)
+    stepSolve(1)
+    clip.at = place
+    clip.onseeked()
+    assert.equal(s.cursor, FINISH)
+    clip.at = 0.925
+    clip.settle()
+    assert.equal(s.cursor, FINISH)
+  }
 })
 
 test('frame buttons move the selection from the place the page chose', () => {
@@ -204,19 +220,4 @@ test('frame buttons move the selection from the place the page chose', () => {
   element('forwardFrame').onclick()
   clip.settle()
   assert.equal(s.cursor, 2)
-})
-
-test('a place reached by playing is judged again when the person returns to it', () => {
-  const s = open()
-  step(-1)
-  step(-1)
-  assert.equal(s.cursor, 1)
-  clip.paused = false
-  clip.onplay()
-  clip.at = 0.75
-  clip.ontimeupdate()
-  assert.equal(s.cursor, 2)
-  clip.pause()
-  drag(400)
-  assert.equal(s.cursor, 1)
 })

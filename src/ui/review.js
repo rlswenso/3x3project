@@ -113,17 +113,16 @@ function tick() {
   }
 }
 clip.onplay = () => {
-  landed = null
   text($('playLog'), 'Pause')
   requestAnimationFrame(tick)
 }
 clip.onpause = () => text($('playLog'), 'Play')
 clip.onseeked = () => {
-  // Still where the page put it: the event is already selected. Rapid steps
-  // can report this place more than once, so keep it until the player moves.
-  if (landed != null && Math.abs(clip.currentTime - landed) < 0.002) return
+  // A newer seek is under way and will send its own report.
+  if (clip.seeking) return
+  const programmatic = landed != null && Math.abs(clip.currentTime - landed) < 0.002
   landed = null
-  sync()
+  if (!programmatic) sync()
 }
 $('playLog').onclick = async () => {
   if (timer || !clip.paused) return stopPlayback()
