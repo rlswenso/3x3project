@@ -2,10 +2,17 @@
 // and searches run in Node on raw generated pictures. Only the video decoder and
 // the canvas are replaced. One search at a time and no progress reports, so a
 // run always gives the same log and the same counts, however busy the machine is.
-import { registerHooks } from 'node:module'
+import nodeModule from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { solveClip } from '../tests/fixtures/solve-clip.js'
 import { score } from './score.mjs'
+
+// A named import would fail on an older Node before this line could explain why.
+const { registerHooks } = nodeModule
+if (!registerHooks) {
+  console.error('bench/stages.mjs needs Node 22.15 or newer')
+  process.exit(1)
+}
 
 const small = { width: 480, height: 270, samples: 2, fps: 30 }
 // The turn in brackets is covered, so the first pair of searches leaves a gap there.
@@ -25,6 +32,10 @@ const pictures = {
   },
 }
 
+// Every picture that the running search has drawn. Its own count starts later,
+// once it has located the resting cube.
+const drawn = new Set()
+
 let loaded
 const modules = () => (loaded ??= load())
 async function load() {
@@ -32,7 +43,10 @@ async function load() {
   globalThis.OffscreenCanvas = class {
     getContext() {
       let shown
-      return { drawImage: (frame) => (shown = frame), getImageData: () => ({ data: shown.data }) }
+      return {
+        drawImage: (frame) => drawn.add((shown = frame)),
+        getImageData: () => ({ data: shown.data }),
+      }
     }
   }
   const source = 'export const { decode, decodeRange } = globalThis.generatedPictures'
@@ -77,6 +91,10 @@ async function one(spec, observe = () => {}) {
 }
 
 async function run(spec, observe, { Analysis, decodeSolve, decodeSpan }) {
+  // The canvas here cannot resize. The searches shrink a side over 640 and round to even sides.
+  const { width: w = 640, height: h = 360 } = spec
+  if (Math.max(w, h) > 640 || w % 2 || h % 2)
+    throw Error(`Pictures of ${w} x ${h} are not supported: use even sides of at most 640`)
   const searched = {}
   const failed = []
   const clip = solveClip(spec)
@@ -109,17 +127,21 @@ async function run(spec, observe, { Analysis, decodeSolve, decodeSpan }) {
         queue = queue.then(async () => {
           if (worker.ended) return
           const search = settings.span ? decodeSpan : decodeSolve
+          drawn.clear()
           const data = await search({ frames }, options, settings).catch((error) => ({
             error: error?.message || String(error) || 'failed',
           }))
           const name = settings.span ? 'spans' : 'stage ' + (analysis.stage + 1)
-          // A search that failed read an unknown number of pictures: say so, do not count 0.
+          // A search that failed did not read all it was meant to: say so, do not count it.
           if (data.error) failed.push(name + ': ' + data.error)
-          ;(searched[name] ??= []).push(data.error ? null : (data.frames ?? 0))
+          ;(searched[name] ??= []).push(data.error ? null : drawn.size)
           observe({ settings, data, analysis })
           if (!worker.ended) worker.onmessage({ data: structuredClone(data) })
         })
-        queue.catch(reject)
+        queue.catch((error) => {
+          analysis.terminate()
+          reject(error)
+        })
       }
       return worker
     })
