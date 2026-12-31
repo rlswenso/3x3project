@@ -44,7 +44,7 @@ async function load() {
     getContext() {
       let shown
       return {
-        // The decoder paints black first. Every picture here covers the whole canvas.
+        // The decoder paints black first. Every picture here is opaque and covers the whole canvas.
         fillRect() {},
         drawImage: (frame) => drawn.add((shown = frame)),
         getImageData: () => ({ data: shown.data }),
@@ -129,7 +129,6 @@ async function run(spec, observe, { Analysis, decodeSolve, decodeSpan }) {
         queue = queue.then(async () => {
           if (worker.ended) return
           const search = settings.span ? decodeSpan : decodeSolve
-          drawn.clear()
           const data = await search({ frames }, options, settings).catch((error) => ({
             error: error?.message || String(error) || 'failed',
           }))

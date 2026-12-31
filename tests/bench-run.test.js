@@ -7,6 +7,13 @@ import nodeModule from 'node:module'
 import { fileURLToPath } from 'node:url'
 
 const skip = !nodeModule.registerHooks && 'the bench scripts need Node 22.15 or newer'
+// FIT_CACHE and FIT_PROFILE of the caller must not reach the scripts.
+const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('FIT_')))
+const bench = (script, ...args) =>
+  spawnSync(process.execPath, [fileURLToPath(new URL('../bench/' + script, import.meta.url)), ...args], {
+    encoding: 'utf8',
+    env,
+  })
 const tiny = { width: 320, height: 180, samples: 1, fps: 30, seed: 1204, moves: 'R U' }
 
 test('the stage count reads the pictures of a short clip', { skip }, async () => {
@@ -18,9 +25,18 @@ test('the stage count reads the pictures of a short clip', { skip }, async () =>
   assert.equal(log.events.at(-1).verified, true)
 })
 
-test('the fingerprint run finishes the searches of a small clip', { skip }, () => {
-  const script = fileURLToPath(new URL('../bench/fit.mjs', import.meta.url))
-  const run = spawnSync(process.execPath, [script, 'check'], { encoding: 'utf8' })
-  assert.equal(run.status, 0, run.stderr)
-  assert.match(run.stdout, /^all searches [\da-f]{64}$/m)
+// Large pictures are shrunk, some are cut to fewer rows, and a span is searched again.
+// The fingerprints are not pinned here: a change to the searches may change them.
+test('the fingerprint run finishes the searches of a short clip', { skip }, () => {
+  const { status, stdout, stderr } = bench('fit.mjs', 'check')
+  assert.equal(status, 0, stderr)
+  assert.equal(stdout.match(/ (stage1|span) \d+ pictures .* [\da-f]{64}$/gm)?.length, 4, stdout)
+  assert.match(stdout, /^all searches [\da-f]{64}$/m)
+})
+
+test('the stage count ends with an error when a search failed', { skip }, () => {
+  // A cube this small is never located.
+  const { status, stdout } = bench('stages.mjs', JSON.stringify({ ...tiny, scale: 3 }))
+  assert.match(stdout, /search failed, stage 1: /)
+  assert.equal(status, 1)
 })

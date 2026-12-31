@@ -2,7 +2,7 @@
 // decodeSolve and decodeSpan run in Node; only the video decoder and the canvas
 // are replaced. A change meant to be purely faster must keep every fingerprint.
 //   node bench/fit.mjs all|quick|check [ROOT]  one line per search, then the totals;
-//     check is one small clip, for the test that keeps this script working
+//     check is one short clip of its own, for the test that keeps this script working
 //   node bench/fit.mjs calls [ROOT]      record real fitScore and align calls in
 //     ROOT, then replay them bit for bit and timed in ROOT and in this checkout
 // ROOT is another checkout, this one by default. FIT_CACHE names a directory to
@@ -62,7 +62,10 @@ clips.push(
   { ...odd, seed: 7107, moves: "R U' F D2 L", stage: 0, cut: { from: 900, to: 1300, rows: 140 } },
   { ...odd, height: 150, scale: 27, seed: 7101, moves: "R U' F D2", stage: 1 },
 )
-const chosen = { all: clips.map((_, i) => i), quick: [0, 2, 7, 22, 26], check: [0], calls: [4] }[mode]
+const chosen = { all: clips.map((_, i) => i), quick: [0, 2, 7, 22, 26], check: [28], calls: [4] }[mode]
+// Only for check: a short clip of large pictures, so they are shrunk, with some cut and a span.
+const large = { width: 1280, height: 400, samples: 1, scale: 44, fps: 30, speed: 2 }
+clips.push({ ...large, seed: 7110, moves: 'R U', stage: 0, cut: { from: 300, to: 500, rows: 360 } })
 
 // Every number counts by its bits, so -0 differs from 0. All NaN are one value.
 function fingerprint(value, hash = createHash('sha256')) {
@@ -102,7 +105,7 @@ globalThis.OffscreenCanvas = class {
   getContext() {
     let shown
     return {
-      // The decoder paints black first. Every picture here covers the whole canvas.
+      // The decoder paints black first. Every picture here is opaque and covers the whole canvas.
       fillRect() {},
       drawImage: (f) => (shown = f),
       getImageData: (x, y, w, h) => ({ data: shrink(shown, w, h) }),
@@ -201,7 +204,9 @@ async function run(name, kind, search, frames, options, settings) {
     const own = new Set()
     const add = (n) => !own.has(n.id) && (own.add(n.id), n.children?.forEach((id) => add(byId.get(id))))
     const byId = new Map(nodes.map((n) => [n.id, n]))
-    nodes.filter((n) => n.callFrame.functionName === 'fitScore').forEach(add)
+    // In calls mode the recorder wraps fitScore under the same name: leave its own time out.
+    const real = ({ functionName, url }) => functionName === 'fitScore' && !url.endsWith('?tap')
+    nodes.filter((n) => real(n.callFrame)).forEach(add)
     inside = ` fitScore ${Math.round((100 * samples.filter((id) => own.has(id)).length) / samples.length)}%`
     session.disconnect()
   }
@@ -236,7 +241,7 @@ for (const id of chosen) {
       options,
       settings,
     )
-    if (id % 5 !== 2 || mode === 'calls') continue
+    if ((id % 5 !== 2 && mode !== 'check') || mode === 'calls') continue
     // Search half a second again from the first resting view this search found.
     const camera = trace.rests.at(backward ? -1 : 0)
     const [fromMs, toMs] = backward ? [camera.atMs - 500, camera.atMs] : [camera.atMs, camera.atMs + 500]
