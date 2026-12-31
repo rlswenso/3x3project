@@ -170,6 +170,24 @@ node bench/chrome.mjs weak-10
 
 The look imitates one kind of stickerless cube at one camera distance. It says nothing about other cubes, light or motion blur.
 
+## Pictures searched per stage
+
+When the first pair of searches leaves a gap, the analysis runs up to two broader pairs. This script counts the pictures each of them reads. It runs the real coordinator, join and searches in Node on raw generated pictures, one search at a time and without progress reports, so logs and counts repeat exactly on a busy machine. There is no media decode, and the frame-by-frame reader is replaced by a log with one gap.
+
+```sh
+node bench/stages.mjs
+node bench/stages.mjs middle
+node bench/stages.mjs '{"width":480,"height":270,"samples":2,"fps":30,"seed":1202,"moves":"R U ( F ) L"}'
+```
+
+Each named case covers one turn, at the start, in the middle or at the end. Forward and backward counts, with every stage searching the whole clip:
+
+| Case   | Stage 1  | Stage 2  | Stage 3  | Log                         |
+| ------ | -------- | -------- | -------- | --------------------------- |
+| start  | 146, 146 | 146, 146 | 146, 146 | gap, L D2 R' U B' R F2      |
+| middle | 160, 160 | 160, 160 | 160, 160 | R U F' L, gap, R' U B' R F2 |
+| end    | 163, 163 | 163, 163 | 163, 163 | R U F' L D2 R' U B', gap    |
+
 ## Reading the score
 
 The log must pass readLog. Confirmed counts use only move events. Suggested counts sum the individual moves in suggestion groups. The ordered fields come from [the independent log scorer](../operator/covered.mjs). Opposite layers may commute. Hidden inverse turns stay in the key. A correctly named hidden turn still counts as guessed.
