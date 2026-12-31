@@ -300,7 +300,8 @@ export class Solve {
     }
   }
   trim(startMs, endMs) {
-    if (!marksFit(startMs, endMs, this.media.durationMs, this.source !== 'automatic'))
+    // Retiming a solve that has a log makes its finish manual, below.
+    if (!marksFit(startMs, endMs, this.media.durationMs, !!this.log || this.source !== 'automatic'))
       throw Error('Choose lift before set-down within this clip.')
     if (this.log) {
       this.method = this.source = 'manual'

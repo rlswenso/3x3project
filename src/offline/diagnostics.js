@@ -114,7 +114,8 @@ export const marksFit = (fromMs, toMs, durationMs, manual) =>
   fromMs >= 0 &&
   fromMs < durationMs &&
   toMs > fromMs &&
-  toMs <= Math.max(Math.ceil(durationMs), manual ? durationMs + FINISH_SLACK_MS : 0)
+  // The review screen shows seconds; 2.007 s read back is 2007.0000000000002 ms.
+  toMs <= Math.max(Math.ceil(durationMs), manual ? durationMs + FINISH_SLACK_MS : 0) + 1e-6
 
 // Use only the starting scan and timing marks. The worker reacquires the
 // opening pose and reconstructs the path without any prior events or edits.

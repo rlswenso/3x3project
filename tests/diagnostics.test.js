@@ -155,6 +155,17 @@ test('a manual finish stamped just after the last picture reopens with its time 
   s.source = 'automatic'
   assert.throws(() => s.trim(report.fromMs, over), /within this clip/)
   s.trim(report.fromMs, Math.ceil(media.durationMs))
+  // Retiming a logged automatic solve makes it manual, so the first try already counts as manual.
+  s.log = { events: [] }
+  s.trim(report.fromMs, over)
+  assert.equal(s.source, 'manual')
+  // An unchanged finish at the limit survives the review screen's seconds field.
+  const round = { ...media, durationMs: 1957 }
+  const edge = new Solve({ state: report.state, pose: FACES, source: 'import' }, () => {})
+  edge.media = round
+  assert.notEqual(2.007 * 1000, 2007)
+  edge.trim(100, Number((2007 / 1000).toFixed(3)) * 1000)
+  assert.throws(() => edge.trim(100, 2007.1), /within this clip/)
 })
 
 test('paired import rejects mismatched video metadata and tolerates submillisecond rounding', () => {
