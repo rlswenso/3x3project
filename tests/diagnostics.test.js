@@ -68,6 +68,22 @@ test('export a bounded join summary without exposing search inputs, errors or tr
     toMs: 2000,
     firstLoss: { fromMs: 500, toMs: 2000 },
   })
+  // Which log was kept is said once, as the first reader's moves have no span.
+  assert.deepEqual(exported.analysis.decoder.join.firstReader, { moves: 1, kept: true })
+  assert.deepEqual(exported.analysis.decoder.join.turns, {
+    total: 1,
+    once: [null, null],
+    unlogged: [null, null],
+    longWay: [null, null],
+    canceled: [null, null],
+    list: [
+      {
+        moves: "R'",
+        forward: { fromMs: 100, toMs: 200, by: ['forward'] },
+        backward: { fromMs: 100, toMs: 200, by: ['backward'] },
+      },
+    ],
+  })
   assert.equal(exported.analysis.decoder.runs[0].frames, 17)
   assert.doesNotMatch(JSON.stringify(exported), /private-|pixels|trace|camera|learned|steps|poses/)
   assert.equal(diagnostics({ ...session, stats: { moves: 1 } }).analysis.decoder, undefined)

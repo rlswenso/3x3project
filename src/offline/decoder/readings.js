@@ -14,6 +14,22 @@ import { layers, moves, runs } from './turns.js'
 const SLACK_MS = 150
 // The same turn can look earlier or later while a hand hides its layer.
 const MATCH_MS = 600
+// Who read a step. A span search reads only a short stretch, once more.
+const SOURCES = ['forward', 'backward', 'forward span', 'backward span']
+// The most turns, and canceled turns per direction, that the join summary lists.
+const MAX_LISTED = 40
+const MAX_CANCELED = 10
+
+// Name the search on each step. One that a span search read keeps that name.
+const readBy = (trace, source) => ({
+  ...trace,
+  steps: trace.steps.map((step) => ({
+    ...step,
+    source: SOURCES.includes(step.source) ? step.source : SOURCES[source],
+  })),
+})
+
+const sourcesOf = (steps) => [...new Set(steps.map((s) => s.source))]
 
 const follow = (state, face, prime) =>
   layers(face, prime).reduce((s, l) => turn(s, FACES[l.face] + (l.q === 3 ? "'" : '')), state)
@@ -31,8 +47,15 @@ function losesTurns(run, { face, prime, from }, before, checks) {
   )
 }
 
-/** The turns of a trace, folded per axis, with the state on either side. */
-export function turnsOf({ steps, poses, blind = [], checks = [] }, start, backward = false) {
+// A quarter turn as read. A slice gives two, one for each layer it moves.
+const quarters = (list) =>
+  list.map(({ face, q, from, to, source, slice }) => ({ face, q, from, to, source, slice }))
+
+/**
+ * The turns of a trace, folded per axis, with the state on either side. Every
+ * quarter turn it read is in the steps of one turn, or in one loop of `canceled`.
+ */
+export function turnsOf({ steps, poses, blind = [], checks = [] }, start, backward = false, canceled = []) {
   let state = start
   if (backward) for (const { face, prime } of steps.toReversed()) state = follow(state, face, 1 - prime)
   // A turn in sight must not be combined with a guessed turn on the
@@ -42,23 +65,27 @@ export function turnsOf({ steps, poses, blind = [], checks = [] }, start, backwa
   const groups = []
   let group, previous
   let before = state
+  const loops = []
   for (const [i, step] of steps.entries()) {
-    const { face, prime, from, to } = step
+    const { face, prime, from, to, source } = step
     const region = blind.reduce((n, b) => n + Number(from > b.to) + Number(to > b.from), 0)
     if (previous !== region || losesTurns(group.at(-1), step, before, checks)) groups.push((group = []))
     runs(
-      layers(face, prime).map((l) => ({ ...l, from, to, step: i })),
+      layers(face, prime).map((l) => ({ ...l, from, to, step: i, source, slice: face > 5 })),
       group,
+      loops,
     )
     previous = region
     before = follow(before, face, prime)
   }
+  canceled.push(...loops.map(quarters))
   return groups.flat().map((run) => {
     const before = state
     const list = moves([run])
     for (const { move } of list) state = turn(state, move)
     const { from, to, first } = run
-    return { before, after: state, from, to, first, moves: list, poses, blind }
+    const own = run.own.flat().sort((a, b) => a.step - b.step)
+    return { before, after: state, from, to, first, moves: list, poses, blind, steps: quarters(own) }
   })
 }
 
@@ -74,6 +101,15 @@ const alike = (a, b) => a.before === b.before && a.after === b.after && together
 const overlaps = (b, from, to) => b.from < to && b.to > from
 const hidden = (blind, from, to) => blind.some((b) => overlaps(b, from, to))
 const poseAt = (poses, ms) => (poses.findLast((p) => p.atMs <= ms) ?? poses[0]).pose
+
+// The same turn at the same times, read again by the same direction.
+const same = (a, b) =>
+  a.from === b.from &&
+  a.to === b.to &&
+  a.moves.length === b.moves.length &&
+  a.moves.every((m, i) => m.to === b.moves[i].to && m.move === b.moves[i].move) &&
+  a.blind.length === b.blind.length &&
+  a.blind.every((k, i) => k.from === b.blind[i].from && k.to === b.blind[i].to)
 
 // Legacy "solved" describes a hypothesis, never a sticker observation.
 export function endEvidence(decoder) {
@@ -98,8 +134,15 @@ export class Readings {
     this.tried = new Set()
   }
 
-  read(trace, backward) {
-    return turnsOf(trace, backward ? this.finalState : this.initialState, backward)
+  // Each turn says what either direction read, as [forward, backward]. The
+  // other one is null until a pair confirms the turn. No rule uses this yet.
+  // The span can be longer than the steps, as a pair may cancel inside it.
+  read(trace, backward, canceled) {
+    const start = backward ? this.finalState : this.initialState
+    return turnsOf(readBy(trace, +backward), start, backward, canceled).map(({ steps, ...one }) => {
+      const own = { from: one.from, to: one.to, sources: sourcesOf(steps), steps }
+      return { ...one, read: backward ? [null, own] : [own, null] }
+    })
   }
 
   retryFrom(state) {
@@ -152,20 +195,9 @@ export class Readings {
       // crowd out a later observation at the same time.
       if (hidden(one.blind, one.from, one.to)) continue
       const key = one.before + one.after
-      const same = own.get(key) ?? []
-      if (
-        same.some(
-          (k) =>
-            k.from === one.from &&
-            k.to === one.to &&
-            k.moves.length === one.moves.length &&
-            k.moves.every((m, i) => m.to === one.moves[i]?.to && m.move === one.moves[i]?.move) &&
-            k.blind.length === one.blind.length &&
-            k.blind.every((b, i) => b.from === one.blind[i].from && b.to === one.blind[i].to),
-        )
-      )
-        continue
-      own.set(key, [...same, one])
+      const known = own.get(key) ?? []
+      if (known.some((k) => same(k, one))) continue
+      own.set(key, [...known, one])
       for (const match of other.get(key) ?? []) {
         if (!alike(match, one)) continue
         const blind = [...match.blind, ...one.blind]
@@ -178,6 +210,7 @@ export class Readings {
           reverseFrom: reverse.from,
           reverseTo: reverse.to,
           reverseTimes: forward.moves.map(({ move }) => reverse.moves.find((m) => m.move === move)?.to),
+          read: [forward.read[0], reverse.read[1]],
         }
         // Try other estimates when this pair disagrees after a loss.
         // Recheck at chain time too, as a loss can arrive later.
@@ -198,9 +231,45 @@ export class Readings {
 
   /** Keep a finished reading, to propose turns inside spans left open. */
   finish(trace, backward) {
-    const list = this.read(trace, backward)
+    const canceled = []
+    const list = this.read(trace, backward, canceled)
+    // The same turn may have been split in other steps before. It takes those of
+    // the last finished reading, and the searches that read these.
+    for (const one of list) {
+      const known = this.known[+backward].get(one.before + one.after) ?? []
+      const kept = known.find((k) => same(k, one))
+      if (kept) Object.assign(kept.read[+backward], one.read[+backward])
+    }
     this.latest[+backward].push(list)
-    this.traces[+backward].push({ trace, list })
+    this.traces[+backward].push({ trace, list, canceled })
+  }
+
+  // The loops that canceled in the last finished reading of one direction, with
+  // their own times. They belong to no turn: the turn beside them can be timed
+  // again, replaced or not be there. Null if no search finished. A guessed one was
+  // read where the cube was covered, or in a span that a bridge left open.
+  canceled(side) {
+    const last = this.traces[side].at(-1)
+    const blind = [...(last?.trace.blind ?? []), ...this.losses]
+    return !last
+      ? null
+      : last.canceled.map((steps) => {
+          const from = Math.min(...steps.map((s) => s.from))
+          const to = Math.max(...steps.map((s) => s.to))
+          return { from, to, sources: sourcesOf(steps), steps, guessed: hidden(blind, from, to) }
+        })
+  }
+
+  // How many turns of the last finished reading of one direction are not among
+  // these confirmed ones, each used at most once. Null if no search finished.
+  unmatched(side, confirmed) {
+    const last = this.traces[side].at(-1)
+    if (!last) return null
+    const left = confirmed.toSorted((a, b) => a.read[side].from - b.read[side].from)
+    return last.list.filter((t) => {
+      const i = left.findIndex((k) => alike({ ...k, ...k.read[side] }, t))
+      return i < 0 || !left.splice(i, 1)
+    }).length
   }
 
   // Both original workers must agree about every visible step. A
@@ -287,7 +356,8 @@ export class Readings {
       (trace, side) => !joins[side] || dropsTurns({ ...trace, checks }, span.states[side], !!side),
     )
     for (const [side, own] of [span.forward, span.backward].entries()) {
-      const inside = traces[joins[side] ? side : 1 - side]
+      const from = joins[side] ? side : 1 - side
+      const inside = readBy(traces[from], from + 2)
       const trace = { ...rejoin(own.trace, span.cuts[side], inside, span, open), checks }
       // An open span adds a local veto, not a physical occlusion.
       this.add(trace, !!side, true)
@@ -345,11 +415,54 @@ export class Readings {
     return chain
   }
 
+  relative(ms) {
+    const elapsedMs = Math.round(this.endMs - this.startMs)
+    return Math.max(0, Math.min(elapsedMs, Math.round(ms - this.startMs)))
+  }
+
+  // For diagnostics only: when each direction read the turns of a chain, and
+  // what else its last finished reading held.
+  spans(chain) {
+    const span = ({ from, to, sources }) => ({
+      fromMs: this.relative(from),
+      toMs: this.relative(to),
+      by: [...sources],
+    })
+    const canceled = (loops) => ({
+      total: loops.length,
+      guessed: loops.filter((c) => c.guessed).length,
+      list: loops.slice(0, MAX_CANCELED).map((c) => ({
+        moves: c.steps.map(({ face, q }) => FACES[face] + (q === 3 ? "'" : '')).join(' '),
+        ...span(c),
+        guessed: c.guessed,
+      })),
+    })
+    return {
+      total: chain.length,
+      // Read by this direction alone, and missing from the chain whoever read it.
+      once: [0, 1].map((side) => this.unmatched(side, this.confirmed)),
+      unlogged: [0, 1].map((side) => this.unmatched(side, chain)),
+      longWay: [0, 1].map((side) => this.longWay(side)),
+      canceled: [0, 1].map((side) => this.canceled(side)).map((loops) => loops && canceled(loops)),
+      list: chain.slice(0, MAX_LISTED).map(({ moves, read }) => ({
+        moves: moves.map((m) => m.move).join(' '),
+        forward: span(read[0]),
+        backward: span(read[1]),
+      })),
+    }
+  }
+
+  // How many turns of that reading took more quarter turns than needed, as U U U
+  // for U'. The log then has fewer turns of the layer than this direction read.
+  longWay(side) {
+    const needed = ({ moves }) => moves.reduce((n, { move }) => n + (move.endsWith('2') ? 2 : 1), 0)
+    const last = this.traces[side].at(-1)
+    return last ? last.list.filter((t) => t.read[side].steps.length > needed(t)).length : null
+  }
+
   // Inspect an already selected chain without rescoring or mutating it.
   // Windows include the adjacent turns, unlike the gap boundaries in replay.
   explain(chain) {
-    const elapsedMs = Math.round(this.endMs - this.startMs)
-    const relative = (ms) => Math.max(0, Math.min(elapsedMs, Math.round(ms - this.startMs)))
     let firstRejected = null
     let lastRejected = null
     let final
@@ -363,14 +476,14 @@ export class Readings {
       const boundary = {
         reason,
         index: i,
-        fromMs: relative(from),
-        toMs: relative(to),
+        fromMs: this.relative(from),
+        toMs: this.relative(to),
       }
       // A one-sided bridge veto may only be in a local trace. Report a
       // measured interval only when the persistent losses also overlap.
       let loss
       for (const b of this.losses) if (overlaps(b, from, to) && (!loss || b.from < loss.from)) loss = b
-      if (loss) boundary.firstLoss = { fromMs: relative(loss.from), toMs: relative(loss.to) }
+      if (loss) boundary.firstLoss = { fromMs: this.relative(loss.from), toMs: this.relative(loss.to) }
       if (reason !== 'joined') {
         firstRejected ??= boundary
         lastRejected = boundary
@@ -480,7 +593,7 @@ export class Readings {
         showPoses(final?.trace.poses ?? one.poses, this.endMs)
       }
     }
-    const join = this.explain(chain)
+    const join = { ...this.explain(chain), turns: this.spans(chain) }
     const verified = join.firstRejected === null
     if (join.final.reason !== 'joined') {
       open(chain.at(-1))
