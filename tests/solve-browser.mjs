@@ -398,30 +398,59 @@ try {
   await click('newSolve')
   await click('closeCam')
   assert.equal(await live(), 'ended')
-  // Force an open gap before two different measured views. The draft
-  // suggestions must remain separate from all confirmed events.
-  await click('edit')
-  await page.fill('#state', state)
-  await page.check('#verified')
-  await click('applyState')
-  await click('openCam')
-  await click('prepare')
-  await click('record')
-  await startTimer()
-  await page.waitForTimeout(270)
-  await show({ covered: true }, 300)
-  await show({ stickers: turn(state, 'R'), size: 135 }, 380)
-  await show({ stickers: turn(turn(state, 'R'), "U'"), size: 135 }, 400)
+  // A turn hidden behind a transparent picture, then one in view. The cube
+  // rests in view on both sides of the second turn, so the log recovers and
+  // confirms that turn. The hidden one is only suggested.
+  const hideTurn = async (stickers) => {
+    await click('edit')
+    await page.fill('#state', state)
+    await page.check('#verified')
+    await click('applyState')
+    await click('openCam')
+    await click('prepare')
+    await click('record')
+    await startTimer()
+    await page.waitForTimeout(270)
+    await show({ covered: true }, 300)
+    await show({ stickers, size: 135 }, 380)
+  }
+  const hidden = turn(state, 'R')
+  await hideTurn(hidden)
+  await show({ stickers: turn(hidden, "U'"), size: 135 }, 400)
   await click('finishTimer')
   await phase('review')
-  assert.match(await page.textContent('#notice'), /2 unverified turns/)
+  assert.match(await page.textContent('#notice'), /\. 1 unverified turn below/)
+  const seen = readLog(JSON.parse(await save()))
+  assert.deepEqual(
+    seen.events.map((e) => e.type),
+    ['pose', 'gap', 'recovery', 'move', 'finish'],
+  )
+  assert.equal(seen.events[2].state, hidden)
+  assert.equal(seen.events[3].move, "U'")
+  assert.equal(seen.events.at(-1).verified, false)
+  assert.equal(await page.textContent('#moves'), '1 logged move')
+  assert.match(await page.textContent('#possibleTitle'), /^1 possible turn ·/)
+  await click('possibleTitle')
+  assert.match(await page.textContent('#ranges'), / · R$/)
+  // Marks extend the log at its end, so a closed gap offers none.
+  assert.equal(await page.isVisible('#markMove'), false)
+  await click('newSolve')
+  await click('closeCam')
+  await show({ size: 135 })
+  // Hide the cube again until the finish. The gap stays open, and the draft
+  // suggestion must remain separate from all confirmed events.
+  await hideTurn(hidden)
+  await show({ covered: true }, 400)
+  await click('finishTimer')
+  await phase('review')
+  assert.match(await page.textContent('#notice'), /\. 1 unverified turn below/)
   const gap = readLog(JSON.parse(await save()))
   assert.deepEqual(
     gap.events.map((e) => e.type),
     ['pose', 'gap', 'finish'],
   )
   assert.equal(await page.textContent('#moves'), '0 logged moves')
-  assert.match(await page.textContent('#possibleTitle'), /2 possible turns/)
+  assert.match(await page.textContent('#possibleTitle'), /^1 possible turn ·/)
   assert.match(await page.textContent('#mediaMetrics'), /two readable grids/)
   assert.match(await page.textContent('#mediaMetrics'), /later frames/)
   await click('possibleTitle')

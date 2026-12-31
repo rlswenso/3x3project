@@ -26,7 +26,10 @@ export function prepareSuggestions(s, jump, pauseAt) {
   const last = s.log.events.at(-2)
   const gap = last.type === 'gap' ? last : null
   const moves = steps.flatMap((step) => (gap && step.to >= gap.atMs ? step.moves : []))
-  text($('possibleTitle'), all.length + ' possible turns · Unverified')
+  text(
+    $('possibleTitle'),
+    all.length + (all.length === 1 ? ' possible turn' : ' possible turns') + ' · Unverified',
+  )
   const pose = s.stats.deskView
   if (pose && pose !== FACES) {
     const color = (face) => names[FACES.indexOf(face)].toLowerCase()
