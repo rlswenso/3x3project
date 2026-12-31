@@ -15,6 +15,7 @@
     "phone:chrome": "node tests/phone-browser.mjs",
     "media:chrome": "node tests/media-browser.mjs",
     "offline:chrome": "node tests/solve-browser.mjs",
+    "finish:chrome": "node tests/finish-browser.mjs",
     "decode:probe": "node tests/decoder-probe.mjs",
     "synthetic": "node tests/synthetic.mjs",
     "format": "prettier --write src tests index.html style.css server.js operator/*.mjs eslint.config.js package.json",
