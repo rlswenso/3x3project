@@ -6,8 +6,13 @@ import { cases, settings, weakCases } from './cases.mjs'
 import { score } from './score.mjs'
 import { decode } from './search.mjs'
 
-export function measure(id, variant, options, detailed = false) {
-  const spec = cases[id] ?? weakCases[id]
+export function measure(
+  id,
+  variant,
+  options,
+  detailed = false,
+  { spec = cases[id] ?? weakCases[id], observe } = {},
+) {
   const { maxFrames = 450, minutes = 10 } = spec
   const started = performance.now()
   function check() {
@@ -30,7 +35,7 @@ export function measure(id, variant, options, detailed = false) {
   const digest = hash.digest('hex')
   const renderMs = Math.round(performance.now() - started)
   console.error('rendered', renderMs, 'ms')
-  const { log, directions, suggested } = decode(
+  const { log, directions, suggested, estimates } = decode(
     { frames, initialState, colors, endMs },
     options,
     check,
@@ -38,6 +43,7 @@ export function measure(id, variant, options, detailed = false) {
   )
   const wallMs = Math.round(performance.now() - started)
   const peakKiB = process.resourceUsage().maxRSS
+  observe?.({ log, clip, estimates })
   return {
     id,
     options,

@@ -5,6 +5,7 @@ import { searchProfile } from '../src/offline/decoder/profile.js'
 import { Decoder } from '../src/offline/decoder/decoder.js'
 import { restingCamera } from '../src/offline/decoder/resting.js'
 import { trace } from '../src/offline/decoder/trace.js'
+import { layers, moves, runs } from '../src/offline/decoder/turns.js'
 import { Readings } from '../src/offline/decoder/readings.js'
 import { readLog } from '../src/offline/record.js'
 
@@ -143,7 +144,17 @@ export function decode(input, options, check, detailed = false) {
     return metrics
   })
   const { events, elapsedMs, suggestions } = readings.events(clock)
+  // What each direction read before the join, for the timing diagnostic only.
+  const [forward, backward] = readings.traces.map(([{ trace, list }]) => ({
+    steps: trace.steps.map(({ face, prime, from, to }) => ({
+      moves: moves(runs(layers(face, prime).map((l) => ({ ...l, from, to })))).map((m) => m.move),
+      from,
+      to,
+    })),
+    turns: list.flatMap((t) => t.moves.map(({ move, from, to }) => ({ move, from, atMs: to }))),
+  }))
   return {
+    estimates: { forward, backward },
     log: readLog({ initialState, elapsedMs, events }),
     directions,
     suggested: suggestions.flatMap((s) => s.moves).length,
