@@ -48,7 +48,15 @@ async function load() {
   }
 }
 
-export async function stages(spec, observe = () => {}) {
+// The search settings are shared, so runs take turns even when started together.
+let turn = Promise.resolve()
+export function stages(spec, observe) {
+  const result = turn.then(() => one(spec, observe))
+  turn = result.catch(() => {})
+  return result
+}
+
+async function one(spec, observe = () => {}) {
   const { Analysis, STAGES, SPAN, decodeSolve, decodeSpan } = await modules()
   // A weaker first pair, or weaker spans, leave gaps without covering the cube.
   // The settings are shared objects: put them back, so one run cannot leak into the next.
@@ -102,7 +110,7 @@ async function run(spec, observe, { Analysis, decodeSolve, decodeSpan }) {
           if (worker.ended) return
           const search = settings.span ? decodeSpan : decodeSolve
           const data = await search({ frames }, options, settings).catch((error) => ({
-            error: error.message,
+            error: error?.message || String(error) || 'failed',
           }))
           const name = settings.span ? 'spans' : 'stage ' + (analysis.stage + 1)
           // A search that failed read an unknown number of pictures: say so, do not count 0.
