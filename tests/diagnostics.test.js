@@ -72,13 +72,15 @@ test('export a bounded join summary without exposing search inputs, errors or tr
   assert.deepEqual(exported.analysis.decoder.join.firstReader, { moves: 1, kept: true })
   assert.deepEqual(exported.analysis.decoder.join.turns, {
     total: 1,
-    once: [0, 0],
+    once: [null, null],
+    unlogged: [null, null],
+    longWay: [null, null],
+    canceled: [null, null],
     list: [
       {
         moves: "R'",
         forward: { fromMs: 100, toMs: 200, by: ['forward'] },
         backward: { fromMs: 100, toMs: 200, by: ['backward'] },
-        folded: [0, 0],
       },
     ],
   })
