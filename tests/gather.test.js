@@ -1,0 +1,257 @@
+// The real solve panel on a simulated page. Real are the attempt, both saved
+// files and the reader that reopens them; the recorder and workers are not.
+import assert from 'node:assert/strict'
+import { afterEach, test } from 'node:test'
+import { FACES, SOLVED, turn } from '../src/cube.js'
+import { readAttempt } from '../src/offline/diagnostics.js'
+import { inspect } from '../src/offline/media.js'
+import { DEFAULT } from '../src/vision/colors.js'
+import { recording } from './fixtures/empty-video.js'
+
+const drawing = new Proxy({}, { get: () => () => ({ addColorStop() {} }) })
+let downloads = [],
+  workers = [],
+  questions = []
+class Element {
+  children = []
+  dataset = {}
+  textContent = ''
+  value = ''
+  getContext() {
+    return drawing
+  }
+  append(...nodes) {
+    this.children.push(...nodes)
+  }
+  replaceChildren(...nodes) {
+    this.children = nodes
+  }
+  querySelector() {
+    return null
+  }
+  getBoundingClientRect() {
+    return { top: 0 }
+  }
+  addEventListener() {}
+  setAttribute() {}
+  removeAttribute() {}
+  load() {}
+  pause() {}
+  click() {
+    if (this.download) downloads.push({ name: this.download, blob: urls.get(this.href) })
+  }
+}
+const elements = new Map()
+const element = (id) => elements.get(id) ?? elements.set(id, new Element()).get(id)
+const stored = new Map()
+const urls = new Map()
+const fakes = {
+  document: {
+    getElementById: element,
+    querySelector: (key) => (key === 'main[data-solve]' ? null : element(key.replace('#', ''))),
+    createElement: () => new Element(),
+  },
+  window: { matchMedia: () => ({ matches: true }), addEventListener() {} },
+  navigator: {},
+  sessionStorage: { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v) },
+  requestAnimationFrame: () => 1,
+  cancelAnimationFrame() {},
+  confirm: (question) => questions.push(question) > 0,
+  Worker: class {
+    constructor() {
+      workers.push(this)
+    }
+    postMessage(job) {
+      this.job = job
+    }
+    terminate() {}
+  },
+  VideoDecoder: class {
+    static isConfigSupported = async () => ({ supported: true })
+  },
+}
+for (const [name, value] of Object.entries(fakes))
+  Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
+URL.createObjectURL = (blob) => {
+  const url = 'blob:' + urls.size
+  urls.set(url, blob)
+  return url
+}
+URL.revokeObjectURL = () => {}
+// Releasing a download or waiting for the hand model must not keep the test
+// process open.
+const later = globalThis.setTimeout
+globalThis.setTimeout = (run, ms, ...args) => {
+  const timer = later(run, ms, ...args)
+  if (ms >= 5000) timer.unref()
+  return timer
+}
+const { solvePanel } = await import('../src/ui/solve.js')
+
+const state = turn(SOLVED, 'R')
+const track = { getSettings: () => ({ width: 640, height: 360, frameRate: 30, resizeMode: 'none' }) }
+const camera = { status: 'live', video: { srcObject: { getVideoTracks: () => [track] } } }
+const analyses = () => workers.filter((w) => w.job?.blob)
+const shown = (id) => !element(id).hidden
+const until = async (done) => {
+  for (let i = 0; !done() && i < 100; i++) await new Promise((resolve) => later(resolve, 5))
+  assert.ok(done())
+}
+
+let panel
+function open() {
+  let initial = { state, pose: FACES, source: 'scan', colors: DEFAULT }
+  const calls = { rescans: 0 }
+  const render = () => (panel.current ? panel.draw() : panel.standby())
+  const reset = () => {
+    initial = null
+    calls.rescans++
+  }
+  panel = solvePanel(camera, () => initial, render, reset, false)
+  return calls
+}
+function gather(on) {
+  element('gather').checked = on
+  element('gather').onchange()
+}
+// Prepare, lift at 400 ms, and be ready for the end 1.5 s later.
+async function solve() {
+  element('prepare').onclick()
+  const s = panel.current
+  const video = await recording()
+  s.capture = { stop: async () => video, discard() {} }
+  Object.assign(s, { phase: 'running', epoch: 600, start: 1000, startMs: 400, method: 'automatic' })
+  return { s, video }
+}
+const pair = async () => {
+  const [report, video] = downloads.splice(0)
+  return { report, video, data: JSON.parse(await report.blob.text()) }
+}
+afterEach(() => {
+  panel.current?.close()
+  downloads = []
+  workers = []
+  questions = []
+  stored.clear()
+})
+
+test('with the switch off a finished solve is analyzed as before', async () => {
+  open()
+  assert.equal(element('gather').checked, false)
+  const { s, video } = await solve()
+  await s.finish(2500, 'automatic')
+  assert.equal(s.phase, 'analysis')
+  assert.equal(analyses().length, 1)
+  assert.equal(analyses()[0].job.blob, video)
+  assert.ok(shown('saveVideo') && shown('reviewActions') && shown('cancelAnalysis'))
+  assert.ok(!shown('saveRecording') && !shown('analyzeNow'))
+})
+
+for (const [how, end] of [
+  ['by itself', (s) => s.finish(2500, 'automatic')],
+  ['by Finish manually', (s) => s.finish(2500, 'manual')],
+])
+  test(`data gathering: a solve that ends ${how} is not analyzed, and saves what the normal flow saves`, async () => {
+    // The normal flow first: its pair is saved while the analysis runs.
+    open()
+    const normal = await solve()
+    await end(normal.s)
+    await until(() => shown('saveDiagnostics'))
+    element('saveDiagnostics').onclick()
+    element('saveVideo').onclick()
+    const usual = await pair()
+    normal.s.close()
+    workers = []
+
+    const calls = open()
+    gather(true)
+    const { s, video } = await solve()
+    await end(s)
+    await until(() => !element('saveRecording').disabled)
+    assert.equal(s.phase, 'held')
+    assert.equal(analyses().length, 0)
+    assert.ok(shown('saveRecording') && shown('analyzeNow') && shown('newSolve'))
+    assert.ok(!shown('reviewActions') && !shown('cancelAnalysis'))
+
+    element('saveRecording').onclick()
+    assert.equal(downloads.length, 2)
+    const held = await pair()
+    const [, stamp] = held.report.name.match(/^diagnostics-(\d{4}-.*Z)\.json$/)
+    assert.equal(held.video.name, 'solve-' + stamp + '.webm')
+    assert.equal(held.video.blob, video)
+    const reopened = readAttempt(held.data, await inspect(held.video.blob))
+    assert.deepEqual(reopened, readAttempt(usual.data, await inspect(usual.video.blob)))
+    assert.equal(reopened.initial.state, state)
+    assert.deepEqual([reopened.startMs, reopened.endMs], [400, 1900])
+    assert.equal(analyses().length, 0)
+
+    // Saved: on to the next scan without a question.
+    element('newSolve').onclick()
+    assert.deepEqual(questions, [])
+    assert.equal(panel.current, null)
+    assert.equal(calls.rescans, 1)
+    assert.ok(!shown('saveRecording') && !shown('analyzeNow'))
+  })
+
+test('data gathering: Analyse now runs the normal analysis, and an unsaved solve is not dropped silently', async () => {
+  open()
+  gather(true)
+  const { s, video } = await solve()
+  await s.finish(2500, 'automatic')
+  await until(() => s.kept)
+  element('analyzeNow').onclick()
+  assert.equal(s.phase, 'analysis')
+  assert.equal(analyses().length, 1)
+  const { blob, options } = analyses()[0].job
+  assert.equal(blob, video)
+  assert.deepEqual([options.initialState, options.startMs, options.endMs], [state, 400, 1900])
+  assert.ok(shown('cancelAnalysis') && shown('saveVideo') && !shown('saveRecording'))
+  // Correcting the times afterwards analyzes again, as in the normal flow.
+  element('cancelAnalysis').onclick()
+  assert.equal(s.phase, 'review')
+  s.trim(300, 1700)
+  assert.equal(s.phase, 'analysis')
+  s.close()
+
+  open()
+  const next = await solve()
+  await next.s.finish(2500, 'automatic')
+  await until(() => next.s.kept)
+  element('newSolve').onclick()
+  assert.equal(questions.length, 1)
+})
+
+test('data gathering: a missed lift is marked by hand and then kept, not analyzed', async () => {
+  open()
+  gather(true)
+  const { s } = await solve()
+  Object.assign(s, { phase: 'ready', start: null, startMs: undefined, method: undefined })
+  await s.markLater()
+  assert.equal(s.phase, 'trim')
+  assert.equal(element('analyze').textContent, 'Use these times')
+  s.trim(300, 1700)
+  await until(() => s.kept)
+  assert.equal(s.phase, 'held')
+  assert.equal(analyses().length, 0)
+  element('saveRecording').onclick()
+  const { data, video } = await pair()
+  const reopened = readAttempt(data, await inspect(video.blob))
+  assert.deepEqual([reopened.startMs, reopened.endMs, reopened.source], [300, 1700, 'manual'])
+})
+
+test('the switch lasts for the page session and may change until the solve ends', async () => {
+  open()
+  gather(true)
+  element('gather').checked = false
+  open()
+  assert.equal(element('gather').checked, true)
+  const { s } = await solve()
+  assert.equal(s.hold, true)
+  gather(false)
+  await s.finish(2500, 'automatic')
+  assert.equal(s.phase, 'analysis')
+  // Too late for this one.
+  gather(true)
+  assert.equal(s.phase, 'analysis')
+  assert.equal(s.hold, false)
+})
