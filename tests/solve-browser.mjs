@@ -35,17 +35,21 @@ const wait = (id) => page.waitForSelector('#' + id)
 const phase = (value) => page.waitForSelector('main[data-solve="' + value + '"]')
 // The page ignores this press when its last matched picture is over 200 ms old,
 // which a slow hand check can cause. The button only updates on the next
-// picture, so it can still look enabled. Press until the timer runs.
+// picture, so it can still look enabled. Press again if the timer does not run
+// within 250 ms, but fail after more than 5 ignored presses in the whole script.
 let ignored = 0
 async function startTimer() {
-  const running = () => page.evaluate(() => document.querySelector('main').dataset.solve === 'running')
-  for (let tries = 0; tries < 20; tries++) {
+  const running = () =>
+    page.waitForSelector('main[data-solve="running"]', { timeout: 250 }).then(
+      () => true,
+      () => false,
+    )
+  while (ignored <= 5) {
     await click('startTimer')
     if (await running()) return
     ignored++
-    await page.waitForTimeout(50)
   }
-  throw new Error('Start manually was ignored 20 times')
+  throw new Error('Start manually was ignored ' + ignored + ' times')
 }
 const show = (params = {}, delay = 0) =>
   page.evaluate((args) => window.draw(args), params).then(() => page.waitForTimeout(delay))
@@ -455,6 +459,7 @@ try {
     gap.events.map((e) => e.type),
     ['pose', 'gap', 'finish'],
   )
+  assert.equal(gap.events.at(-1).verified, false)
   assert.equal(await page.textContent('#moves'), '0 logged moves')
   assert.match(await page.textContent('#possibleTitle'), /^1 possible turn ·/)
   assert.match(await page.textContent('#mediaMetrics'), /two readable grids/)
