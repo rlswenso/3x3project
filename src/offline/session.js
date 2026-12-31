@@ -61,7 +61,13 @@ export class Solve {
   // of the trim form. Before a recording exists it is a preview snapshot.
   get savable() {
     if (this.phase === 'stopping') return false
-    return !this.blob || (!!this.media && this.elapsed != null)
+    if (!this.blob) return true
+    // The same interval check as reopening, so that no offered pair is refused later.
+    return (
+      !!this.media &&
+      this.elapsed != null &&
+      marksFit(this.startMs, this.endMs, this.media.durationMs, this.source !== 'automatic')
+    )
   }
   update(phase, hint = '') {
     if (this.closed) return

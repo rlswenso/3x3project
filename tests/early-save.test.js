@@ -156,6 +156,15 @@ test('no diagnostics file is offered while it could not be reopened or nobody ma
   imported.trim(300, 1700)
   assert.equal(imported.savable, true)
 
+  // A finish stamped well after the last picture could not be reopened, so it is not offered.
+  const late = await attempt(t, { lift: false })
+  Object.assign(late.s, { phase: 'running', start: 1000, startMs: 400, method: 'manual', epoch: 600 })
+  await late.s.finish(2700, 'manual')
+  await settled(late.s)
+  assert.deepEqual([late.s.startMs, late.s.endMs, late.s.media.durationMs], [400, 2100, 2000])
+  assert.equal(late.s.savable, false)
+  assert.throws(() => readAttempt(saved(late.s), late.s.media), /set-down/)
+
   const unreadable = await attempt(t, { decodable: false })
   await settled(unreadable.s)
   unreadable.s.cancelAnalysis()
