@@ -399,3 +399,145 @@ test('a candidate start is told before it is confirmed, and taken back with the 
   )
   for (const change of Object.values(handled)) assert.deepEqual(told(handle(change)), [])
 })
+
+// Both hands shift the cube on the desk by `by` cubies and stay on it. A cube
+// pushed away goes up the picture and looks smaller.
+const pitch = 35
+const shifts = {
+  away: (by) => ({ y: -(by / 3) * Math.sin((pitch * Math.PI) / 180), grow: 1 - 0.05 * by }),
+  nearer: (by) => ({ y: (by / 3) * Math.sin((pitch * Math.PI) / 180), grow: 1 + 0.05 * by }),
+  left: (by) => ({ x: -by / 3 }),
+  right: (by) => ({ x: by / 3 }),
+}
+// Shifted from 250 to 400 ms, then up `wait` ms later.
+const shifted = (direction, by, wait) =>
+  onCube((ms) => {
+    const moved = shifts[direction](by * mix(0, 1, (ms - 250) / 150))
+    return { pitch, ...moved, y: (moved.y ?? 0) - 0.9 * mix(0, 1, (ms - 400 - wait) / 200) }
+  })
+
+test('a cube shifted on the desk in the hands is timed from the later lift', () => {
+  for (const direction of Object.keys(shifts))
+    for (const by of [0.3, 0.5, 0.7, 1])
+      for (const wait of [500, 1500, 2500, 3500, 6000]) {
+        const path = shifted(direction, by, wait)
+        const { starts } = follow({ size: 70, path, until: wait + 1600 })
+        near(starts, 983 + wait, `${by} cubies ${direction}, ${wait} ms before the lift`)
+      }
+})
+
+test('a cube pushed along the desk and held there is not a start and is not told as one', () => {
+  for (const direction of Object.keys(shifts))
+    for (const by of [0.5, 1]) {
+      const { starts, events } = follow({ size: 70, path: shifted(direction, by, Infinity), until: 5000 })
+      assert.deepEqual(starts, [], `${by} cubies ${direction}`)
+      assert.ok(!events.some((e) => e.sinceMs != null), `${by} cubies ${direction}`)
+    }
+})
+
+test('a hand that rests close beside the cube does not count for the other one', () => {
+  for (const off of [0.13, 0.17, 0.2, 0.25])
+    for (const up of [0.4, 0.6, 0.9]) {
+      const beside = { dx: 1.22 + off, dy: 0.5 }
+      const { frame, starts, timer } = trial()
+      const see = (t, options, second) => frame(t, options, [landmarks(options)[0], landmarks(second)[1]])
+      for (let t = 0; t <= 550; t += 50) see(t, rest, beside)
+      assert.equal(timer.phase, 'ready', `${off}`)
+      for (let ms = 0; ms < 2200; ms += 33) see(583 + ms, lift({ up })(ms), beside)
+      assert.deepEqual(starts, [], `${off} beside the cube, raised by ${up}`)
+    }
+})
+
+test('a hand that stays behind, or never left its rest, does not count', () => {
+  const beside = { dx: 1.35, dy: 0.5 }
+  const toward = (ms) => {
+    const k = mix(0, 1, (ms - 200) / 300)
+    return { ...onCube(() => ({}))(ms), yaw: 40, grow: 1 + 0.25 * k, y: -0.17 * k }
+  }
+  for (const [note, size, path, from] of [
+    ['reached the cube and stayed', 88, lift({ up: 0.4 }), rest],
+    ['rests beside a cube raised toward the camera', 60, toward, beside],
+  ]) {
+    const { frame, starts, timer } = trial(size)
+    const see = (t, options, second) =>
+      frame(t, options, [landmarks({ ...options, size })[0], landmarks({ ...second, size })[1]])
+    for (let t = 0; t <= 550; t += 50) see(t, rest, from)
+    assert.equal(timer.phase, 'ready', note)
+    for (let ms = 0; ms < 2600; ms += 33) see(583 + ms, path(ms), between(from, beside, ms / 200))
+    assert.deepEqual(starts, [], note)
+  }
+})
+
+test('a hand that joins long after the other one raised the cube does not start', () => {
+  const { ready, play, starts } = trial()
+  ready()
+  play(583, 6500, (ms) => {
+    const first = lift()(ms)
+    const second = ms < 4000 ? rest : { ...first, dx: mix(rest.dx, on.dx, (ms - 4000) / 200) }
+    return [first, [landmarks(first)[0], landmarks(second)[1]]]
+  })
+  assert.deepEqual(starts, [])
+})
+
+test('a hand that came to the cube and is seen away again does not count', () => {
+  const { ready, play, starts } = trial()
+  ready()
+  play(583, 2600, (ms) => {
+    const first = lift({ hold: 300 })(ms)
+    const second = ms < 300 ? between(rest, on, ms / 200) : between(on, rest, (ms - 300) / 150)
+    // Out of view before the cube is up.
+    const hands = [landmarks(first)[0], landmarks(second)[1]]
+    return [first, ms < 480 ? hands : [hands[0]]]
+  })
+  assert.deepEqual(starts, [])
+})
+
+test('a cube kept moving low in the hands does not lose the later lift or date it back', () => {
+  const low = (ms) => (ms < 250 ? 0 : ms % 260 < 130 ? 0.1 : 0.2)
+  const path = (ms) => ({ y: ms < 4000 ? -low(ms) : -mix(0.1, 0.9, (ms - 4000) / 200) })
+  const { starts } = follow({ path: onCube(path), until: 5600 })
+  assert.equal(starts.length, 1)
+  assert.ok(Math.abs(starts[0] - 4583) <= 1050, `${starts[0]}`)
+})
+
+test('the time between a picture on the desk and one of a raised cube does not count', () => {
+  const path = onCube((ms) => ({ y: ms >= 300 && ms <= 800 ? -0.6 : 0 }))
+  const { starts } = follow({ path, step: 100 })
+  assert.deepEqual(starts, [])
+})
+
+test('a cube bounced in the hands does not add up to a start', () => {
+  const bounce = (ms) => ({ y: ms < 200 ? 0 : (ms - 200) % 450 < 250 ? -0.6 : -0.15 })
+  const { starts } = follow({ path: onCube(bounce), until: 2600 })
+  assert.deepEqual(starts, [])
+})
+
+test('one odd outline during a lift keeps its time', () => {
+  // For one picture the cube seems to be back in its place.
+  const path = (ms) => {
+    const options = lift()(ms)
+    return ms > 500 && ms <= 533 ? { ...options, y: 0 } : options
+  }
+  const { starts } = follow({ path })
+  near(starts, 783, 'one odd outline')
+})
+
+test('a raised cube is measured whole when a finger splits its outline', () => {
+  const size = 88
+  for (const top of [-0.3, -0.1, 0.1]) {
+    const { ready, timer, starts } = trial(size)
+    ready()
+    for (let ms = 0; ms < 2600 && !starts.length; ms += 33) {
+      const options = lift({ up: 0.4 })(ms)
+      const { data, anchor } = scene(size, ms, { tone: [38, 42, 44], ...options })
+      const from = Math.round(anchor.y + (options.y + top) * size)
+      if (ms > 200)
+        for (let y = from; y < from + 0.15 * size; y++)
+          for (let x = Math.round(anchor.x - size); x < anchor.x + size; x++)
+            data.set([38, 42, 44], 4 * (y * width + x))
+      const event = timer.read(data, width, height, 583 + ms, null, landmarks({ ...options, size }))
+      if (event.phase === 'start') starts.push(event.atMs)
+    }
+    near(starts, 783, `finger at ${top}`)
+  }
+})

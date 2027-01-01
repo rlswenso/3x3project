@@ -27,7 +27,7 @@ export function scene(
     prop = false,
   } = {},
 ) {
-  const anchor = { x: 320, y: 215, size }
+  const anchor = { x: 320, y: 215, size, slope: Math.sin((pitch * Math.PI) / 180) }
   const data = renderFree(state, {
     size,
     x: anchor.x + x * size,
