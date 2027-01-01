@@ -423,6 +423,54 @@ test('a cube raised and put back in the hands is timed from the lift that follow
   near(starts, 1783, 'second lift')
 })
 
+// Up from 200 ms on and hidden after 700 for `gap` ms. In between it can be set
+// down and raised again, so that it is up in every picture that shows it.
+const hiddenLift = (gap, again) =>
+  onCube((ms) => {
+    const down = again == null ? 0 : mix(0, 1, (ms - 720) / 120) - mix(0, 1, (ms - again) / 150)
+    return { y: -0.9 * (mix(0, 1, (ms - 200) / 150) - down), visible: ms <= 700 || ms >= 700 + gap }
+  })
+
+test('a raised cube that is hidden for a while and stays up keeps its time', () => {
+  for (const gap of [300, 1500, 4000])
+    near(follow({ path: hiddenLift(gap), until: gap + 1800 }).starts, 783, `hidden for ${gap}`)
+})
+
+test('a hidden cube that shows its lower part first, or is only nearer, keeps its time', () => {
+  const size = 88
+  const { ready, timer, starts } = trial(size)
+  ready()
+  for (let ms = 0; ms < 2600 && !starts.length; ms += 33) {
+    const options = { ...lift({ up: 0.4 })(ms), visible: ms <= 500 || ms >= 800 }
+    const { data } = scene(size, ms, { tone: [38, 42, 44], ...options })
+    // A hand still covers the top in the first picture, down to where it was.
+    if (ms >= 800 && ms < 833) data.fill(0, 0, 4 * width * Math.round(215 - 0.6 * size))
+    const event = timer.read(data, width, height, 583 + ms, null, landmarks({ ...options, size }))
+    if (event.phase === 'start') starts.push(event.atMs)
+  }
+  near(starts, 783, 'lower part first')
+  const nearer = onCube((ms) => {
+    const k = mix(0, 1, (ms - 200) / 300)
+    return { yaw: 40, grow: 1 + 0.25 * k, y: -0.05 * k, visible: ms <= 900 || ms >= 1200 }
+  })
+  const shown = follow({ size: 60, path: nearer }).starts
+  assert.equal(shown.length, 1)
+  assert.ok(shown[0] < 983, `nearer, started at ${shown}`)
+})
+
+test('a cube put down while it is hidden is timed from the lift that follows', () => {
+  for (const gap of [400, 1500, 4000]) {
+    const until = gap + 2200
+    // Up again when it shows. Only the hands were seen back at the desk.
+    const { starts } = follow({ path: hiddenLift(gap, 550 + gap), until })
+    assert.equal(starts.length, 1)
+    assert.ok(Math.abs(starts[0] - 1133 - gap) <= 120, `hidden for ${gap}, ${starts}`)
+    // The hands are hidden too, and one picture shows the cube in its place.
+    const hide = (ms) => (ms > 700 && ms < 700 + gap ? [0, 1] : [])
+    near(follow({ path: hiddenLift(gap, 730 + gap), until, hide }).starts, 1313 + gap, `found after ${gap}`)
+  }
+})
+
 test('a candidate start is told before it is confirmed, and taken back with the cube', () => {
   const told = (path) => follow({ path }).events.filter((e) => e.phase === 'ready' && e.sinceMs != null)
   const { starts, events } = follow({ path: lift() })
@@ -497,6 +545,24 @@ test('a cube held too low to count as raised rests there, also for a camera near
 test('a shifted cube rests after 250 ms, so a lift soon after the shift has its own time', () => {
   for (const by of [0.7, 1])
     near(follow({ size: 70, path: shifted('away', by, 400) }).starts, 1383, `${by} cubies away`)
+})
+
+test('an outline that widens as a shifted cube comes to rest does not bring the shift back', () => {
+  for (const grow of [1.06, 1.08])
+    for (const from of [462, 528, 594]) {
+      const path = onCube((ms) => ({
+        pitch: 45,
+        yaw: 45,
+        y: ms < 300 ? 0 : ms < 700 ? -0.24 : -mix(0.24, 1.1, (ms - 700) / 150),
+        ...(ms >= from ? { grow } : {}),
+      }))
+      const { starts } = follow({ size: 60, path })
+      assert.equal(starts.length, 1)
+      assert.ok(
+        starts[0] >= 583 + from,
+        `${grow} times as wide from ${from}, started at ${starts[0] - 583}`,
+      )
+    }
 })
 
 test('a cube pushed along the desk and held there is not a start and is not told as one', () => {

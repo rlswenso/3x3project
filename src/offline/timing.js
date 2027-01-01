@@ -379,8 +379,14 @@ export class DeskTimer {
       carried: 0,
     })
     // Pictures without the cube, behind the hands, neither count against the
-    // lift nor confirm it.
+    // lift nor confirm it. But hands seen back at the height where they held
+    // it on the desk have put it down.
     if (seen) this.weigh(motion, seen, now)
+    else {
+      motion.hidden = true
+      if (motion.shown && pair?.every((hand, i) => Math.abs(hand.y - motion.palms[i].y) < 0.08 * size))
+        motion.lowered = now
+    }
     const up = seen && risen(seen, motion.place) / size
     for (const [i, hand] of sides.entries()) {
       if (!hand) continue
@@ -437,6 +443,7 @@ export class DeskTimer {
   // pictures counts for little, so it can delay a start but not confirm one.
   weigh(motion, seen, now) {
     const { size, width } = this.desk
+    if (motion.lowered) this.lower(motion, motion.lowered)
     this.settle(motion, seen, now)
     const up = risen(seen, motion.place) / size
     const nearer = raisedNearer(seen, motion.place, size, width)
@@ -447,7 +454,7 @@ export class DeskTimer {
     motion.up = up > 0.22 || nearer > 0.15
     if (Math.max(up, nearer) > 0.08) {
       motion.off ??= (motion.rested + now) / 2
-      motion.back = false
+      motion.back = motion.hidden = false
       // The time since the last picture counts only if the cube was up in both.
       const gain = !motion.up ? -1 / 600 : !before ? 0 : up > 0.3 ? 1 / 600 : 1 / 1200
       motion.proof = Math.max(0, motion.proof + passed * gain)
@@ -457,13 +464,20 @@ export class DeskTimer {
       if (motion.proof === 0) motion.off = Math.max(motion.off, now - 1000)
       return
     }
-    // One odd outline does not put the cube down.
-    if (motion.off == null || motion.back) {
-      motion.off = null
-      motion.proof = motion.carried = 0
-      motion.rested = now
-    }
+    // One odd outline does not put the cube down, unless it is the first one
+    // after the cube was hidden and all of it is back.
+    const found = motion.hidden && shifted(seen, motion.place) <= 0.08 * size
+    if (motion.off == null || motion.back || found) this.lower(motion, now)
     motion.back = true
+    motion.hidden = false
+  }
+
+  // The cube was on the desk at this time. Nothing before it counts.
+  lower(motion, at) {
+    motion.off = motion.lowered = null
+    motion.proof = motion.carried = 0
+    motion.up = false
+    motion.rested = at
   }
 
   // A cube that stays at one height for 250 ms, no higher than a push along the
@@ -480,7 +494,7 @@ export class DeskTimer {
     const { cube } = still
     if (risen(cube, place) > low * size || raisedNearer(cube, place, size, width) > 0.15) return
     motion.place = cube
-    motion.off = null
+    this.lower(motion, now)
   }
 
   solve(data, now, landmarks) {
