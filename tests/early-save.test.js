@@ -4,30 +4,9 @@ import { FACES, SOLVED, turn } from '../src/cube.js'
 import { diagnostics, readAttempt } from '../src/offline/diagnostics.js'
 import { inspect } from '../src/offline/media.js'
 import { Solve } from '../src/offline/session.js'
-import {
-  BufferTarget,
-  EncodedPacket,
-  EncodedVideoPacketSource,
-  Output,
-  WebMOutputFormat,
-} from '../vendor/mediabunny.js'
+import { recording } from './fixtures/empty-video.js'
 
 const state = turn(SOLVED, 'R')
-
-// A real container around empty pictures. Only its timeline is read here.
-async function recording(frames = 60) {
-  const output = new Output({ format: new WebMOutputFormat(), target: new BufferTarget() })
-  const source = new EncodedVideoPacketSource('vp8')
-  output.addVideoTrack(source)
-  await output.start()
-  const decoderConfig = { codec: 'vp8', codedWidth: 640, codedHeight: 360 }
-  for (let i = 0; i < frames; i++)
-    await source.add(new EncodedPacket(new Uint8Array(20), i ? 'delta' : 'key', i / 30, 1 / 30), {
-      decoderConfig,
-    })
-  await output.finalize()
-  return new Blob([output.target.buffer], { type: 'video/webm' })
-}
 
 // Everything in finish() is real except the recorder, the worker and the
 // browser's answer that it can decode the codec.

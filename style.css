@@ -385,6 +385,14 @@ input {
   user-select: all;
   padding-block: 4px;
 }
+#gatherSwitch {
+  display: flex;
+  gap: 6px;
+  color: var(--muted);
+}
+#gatherSwitch:has(:checked) {
+  color: var(--ok);
+}
 #scanReport {
   overflow-wrap: anywhere;
 }
