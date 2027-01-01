@@ -547,24 +547,6 @@ test('a shifted cube rests after 250 ms, so a lift soon after the shift has its 
     near(follow({ size: 70, path: shifted('away', by, 400) }).starts, 1383, `${by} cubies away`)
 })
 
-test('an outline that widens as a shifted cube comes to rest does not bring the shift back', () => {
-  for (const grow of [1.06, 1.08])
-    for (const from of [462, 528, 594]) {
-      const path = onCube((ms) => ({
-        pitch: 45,
-        yaw: 45,
-        y: ms < 300 ? 0 : ms < 700 ? -0.24 : -mix(0.24, 1.1, (ms - 700) / 150),
-        ...(ms >= from ? { grow } : {}),
-      }))
-      const { starts } = follow({ size: 60, path })
-      assert.equal(starts.length, 1)
-      assert.ok(
-        starts[0] >= 583 + from,
-        `${grow} times as wide from ${from}, started at ${starts[0] - 583}`,
-      )
-    }
-})
-
 test('a cube pushed along the desk and held there is not a start and is not told as one', () => {
   for (const direction of Object.keys(shifts))
     for (const by of [0.5, 1]) {

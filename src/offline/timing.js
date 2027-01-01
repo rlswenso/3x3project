@@ -494,7 +494,7 @@ export class DeskTimer {
     const { cube } = still
     if (risen(cube, place) > low * size || raisedNearer(cube, place, size, width) > 0.15) return
     motion.place = cube
-    this.lower(motion, now)
+    motion.off = null
   }
 
   solve(data, now, landmarks) {
