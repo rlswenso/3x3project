@@ -27,7 +27,10 @@ export function scene(
     prop = false,
   } = {},
 ) {
-  const anchor = { x: 320, y: 215, size, slope: Math.sin((pitch * Math.PI) / 180) }
+  // Beyond 45 degrees the session's pose has the face at the back on top.
+  const tilt = (pitch * Math.PI) / 180
+  const slope = pitch > 45 ? -Math.cos(tilt) : Math.sin(tilt)
+  const anchor = { x: 320, y: 215, size, slope }
   const data = renderFree(state, {
     size,
     x: anchor.x + x * size,

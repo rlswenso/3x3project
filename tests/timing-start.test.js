@@ -242,7 +242,8 @@ test('a cube that rises without both hands on it does not start', () => {
 // Pictures keep coming until `until`. `skip` drops those of a pause.
 function follow({ size, until = 3000, step = 33, path, skip = () => false, hide = () => [] }) {
   const { ready, frame, starts, timer } = trial(size)
-  ready()
+  // The camera does not move between Ready and the reach.
+  ready({ ...rest, pitch: path(0).pitch })
   const events = []
   for (let ms = 0; ms < until && timer.phase !== 'finish'; ms += step) {
     if (skip(ms)) continue
@@ -440,18 +441,35 @@ test('a cube shifted on the desk in the hands is timed from the later lift', () 
 })
 
 test('a cube pushed away by one cubie rests there, however steeply the camera looks down', () => {
-  // In ray-cast views such a push measures up to 0.035 more than a third of the slope.
-  for (const pitch of [25, 30, 35, 40, 44]) {
-    const rise = Math.sin((pitch * Math.PI) / 180) / 3 + 0.035
-    const path = (wait) =>
-      onCube((ms) => ({
-        pitch,
-        y: -rise * mix(0, 1, (ms - 250) / 150) - 0.9 * mix(0, 1, (ms - 400 - wait) / 200),
-      }))
-    near(follow({ size: 70, path: path(1000), until: 2600 }).starts, 1983, `${pitch} degrees`)
-    const held = follow({ size: 70, path: path(Infinity), until: 5000 })
-    assert.deepEqual(held.starts, [], `held, ${pitch} degrees`)
+  // In ray-cast views such a push measures up to 0.035 more than a third of the
+  // slope. A quick one is not seen on its way, so it is measured in full.
+  for (const pitch of [25, 30, 35, 40, 44, 50])
+    for (const quick of [30, 150]) {
+      const rise = Math.sin((pitch * Math.PI) / 180) / 3 + 0.035
+      const path = (wait) =>
+        onCube((ms) => ({
+          pitch,
+          y: -rise * mix(0, 1, (ms - 250) / quick) - 0.9 * mix(0, 1, (ms - 400 - wait) / 200),
+        }))
+      const note = `${pitch} degrees in ${quick} ms`
+      near(follow({ size: 70, path: path(1000), until: 2600 }).starts, 1983, note)
+      assert.deepEqual(follow({ size: 70, path: path(Infinity), until: 5000 }).starts, [], `held, ${note}`)
+    }
+})
+
+test('a cube held too low to count as raised rests there, also for a camera near the desk', () => {
+  for (const pitch of [10, 15, 20]) {
+    const path = onCube((ms) => ({
+      pitch,
+      y: -0.19 * mix(0, 1, (ms - 250) / 150) - 0.9 * mix(0, 1, (ms - 1900) / 200),
+    }))
+    near(follow({ size: 70, path }).starts, 2483, `${pitch} degrees`)
   }
+})
+
+test('a shifted cube rests after 250 ms, so a lift soon after the shift has its own time', () => {
+  for (const by of [0.7, 1])
+    near(follow({ size: 70, path: shifted('away', by, 400) }).starts, 1383, `${by} cubies away`)
 })
 
 test('a cube pushed along the desk and held there is not a start and is not told as one', () => {
@@ -482,16 +500,22 @@ test('a hand that stays behind, or never left its rest, does not count', () => {
     const k = mix(0, 1, (ms - 200) / 300)
     return { ...onCube(() => ({}))(ms), yaw: 40, grow: 1 + 0.25 * k, y: -0.17 * k }
   }
-  for (const [note, size, path, from] of [
-    ['reached the cube and stayed', 88, lift({ up: 0.4 }), rest],
-    ['rests beside a cube raised toward the camera', 60, toward, beside],
+  // `share` is how far the second hand goes up, as a part of the cube's rise.
+  for (const [note, size, path, from, share] of [
+    ['reached the cube and stayed', 88, lift({ up: 0.4 }), rest, 0],
+    ['reached the cube and rose a quarter as far', 88, lift({ up: 0.6 }), rest, 0.25],
+    ['rests beside a cube raised toward the camera', 60, toward, beside, 0],
   ]) {
     const { frame, starts, timer } = trial(size)
     const see = (t, options, second) =>
       frame(t, options, [landmarks({ ...options, size })[0], landmarks({ ...second, size })[1]])
     for (let t = 0; t <= 550; t += 50) see(t, rest, from)
     assert.equal(timer.phase, 'ready', note)
-    for (let ms = 0; ms < 2600; ms += 33) see(583 + ms, path(ms), between(from, beside, ms / 200))
+    for (let ms = 0; ms < 2600; ms += 33) {
+      const options = path(ms)
+      const second = between(from, beside, ms / 200)
+      see(583 + ms, options, { ...second, dy: second.dy + share * options.y })
+    }
     assert.deepEqual(starts, [], note)
   }
 })

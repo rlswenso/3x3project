@@ -177,6 +177,14 @@ test('the clock runs from a candidate lift before it is confirmed, and returns t
   assert.match(back.s.hint, /^Pick the cube up/)
 })
 
+test('a low lift starts from the session, which tells the timer how steeply the camera looks', () => {
+  // Without the angle, this height could be a push along the desk.
+  const { s, see, up } = lifted()
+  for (let t = 650; t <= 2400; t += 50) see(t, { ...up, y: -0.26, dy: 0.14 })
+  assert.equal(s.phase, 'running')
+  assert.ok(s.start >= 600 && s.start <= 650, `${s.start}`)
+})
+
 test('a candidate lift ends with Ready, however the attempt leaves it', async () => {
   for (const [name, leave, phase] of [
     ['time marked by hand', (s) => s.markLater(), 'stopping'],
