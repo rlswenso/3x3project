@@ -6,6 +6,7 @@ const hold = 'Rest both hands beside the cube on a contrasting mat.'
 const waiting = 'Keep the cube still and both hands in view.'
 const ready = 'Lift both hands toward the cube.'
 const solving = 'Set the cube down near its starting spot and move both hands clear.'
+const resting = 'Keep both hands clear until the time stops.'
 const manual = 'Use Finish. The desk position is unavailable.'
 
 // A wrist can project well above the desk even with fingers resting
@@ -152,29 +153,81 @@ function withdrawal(trace, pair, cube, size, now) {
   return { cube: touch.cube, at: touch.at, partial: true }
 }
 
-// At a putative stop only, check that the stationary object has a sticker
-// lattice. A partial face is enough. Neither color order nor a solved state
-// is required. Suppress repeated checks on a featureless object.
-function hasGrid(data, desk, cube) {
+const touched = (hands, cube, size) => hands.some((h) => gapTo(h.points, cube) <= 0.1 * size)
+
+// A dropped cube can bounce or roll before it rests. Keep the time of its
+// first contact only while both hands are seen off the moving cube. A
+// touch, a hidden hand during motion or a long roll ends the candidate.
+// Only time between views of both hands clear of a still cube is rest.
+function settle(drop, cube, hands, pair, size, now) {
+  const moved = distance(drop.still, cube) > 0.09 * size
+  const counting = drop.clear
+  drop.clear = false
+  if (touched(hands, cube, size)) {
+    drop.last = now
+    return drop.free != null || moved ? null : drop
+  }
+  // An unseen hand may be on the cube.
+  if (!pair) return moved || now - drop.last > 140 ? null : drop
+  drop.clear = clear(pair, cube, size)
+  if (moved || !drop.clear) drop.rest = 0
+  else if (counting) drop.rest += now - drop.last
+  drop.last = now
+  drop.free ??= now
+  if (moved) {
+    // Hands opening just above the desk: it was not down yet, so the
+    // contact is where the fall ends.
+    if (drop.gripped && now - drop.free <= 100 && cube.bottom - drop.cube.bottom > 0.09 * size) {
+      drop.cube = cube
+      drop.at = now
+    }
+    if (now - drop.at > 500) return null
+    drop.still = cube
+  }
+  return drop
+}
+
+// The sticker lattices on the stationary object, checked at a putative
+// stop only, with the positions actually observed on it.
+function grids(data, desk, cube) {
   const margin = desk.size * 0.15
-  return detect(data, desk.width, desk.height).some((face) => {
-    const inside = face.points.filter(
+  return detect(data, desk.width, desk.height).map(({ rgb, points, observed }) => ({
+    rgb,
+    seen: points.map(
       ([x, y], i) =>
-        face.observed[i] &&
+        observed[i] &&
         x > cube.left - margin &&
         x < cube.right + margin &&
         y > cube.top - margin &&
         y < cube.bottom + margin,
-    )
-    return inside.length >= 5
-  })
+    ),
+  }))
+}
+
+// A partial face is enough for a placement. Neither color order nor a
+// solved state is required.
+const hasGrid = (faces) => faces.some(({ seen }) => seen.filter(Boolean).length >= 5)
+
+// Any side with two colors is unsolved. Two neighboring sides together
+// cross all six layers, so two complete ones show every single turn. Only a
+// printed center may be unread. Null means there is too little to tell.
+function readsSolved(faces, classify) {
+  const complete = new Set()
+  for (const { rgb, seen } of faces) {
+    const read = rgb.map((color, i) => (seen[i] ? classify(color) : -1))
+    if (new Set(read.filter((id) => id >= 0)).size > 1) return false
+    if (read.every((id, i) => id >= 0 || i === 4)) complete.add(read[0])
+  }
+  return complete.size >= 2 || null
 }
 
 // One instance per attempt. Times are monotonic presentation timestamps
 // in ms. arm() is a positive acknowledgement from the recorder. Starting
 // the recorder and starting the solve are deliberately separate events.
+// classify maps a color to a scanned center. Without it no drop can finish.
 export class DeskTimer {
-  constructor() {
+  constructor(classify = null) {
+    this.classify = classify
     this.phase = 'prepare'
     this.armedAt = null
     this.last = null
@@ -198,7 +251,7 @@ export class DeskTimer {
     this.phase = 'running'
     this.started = nowMs
     this.rest = this.lifting = null
-    this.descent = this.landing = this.raised = this.heldAt = null
+    this.descent = this.landing = this.raised = this.heldAt = this.air = this.drop = null
     this.picked = false
   }
 
@@ -237,11 +290,11 @@ export class DeskTimer {
 
   clearPlacement() {
     if (this.landing) this.stats.landingResets++
-    this.descent = this.landing = this.raised = this.heldAt = null
+    this.descent = this.landing = this.raised = this.heldAt = this.air = this.drop = null
   }
 
   read(data, width, height, now, anchor, landmarks) {
-    if (this.phase === 'finish') return this.result('finish', 'Cube set down.', this.landing.at)
+    if (this.phase === 'finish') return this.result('finish', 'Cube set down.', this.finishedAt)
     if (!Number.isFinite(now) || (this.last != null && now <= this.last))
       return this.started == null ? this.reset(waiting) : this.result('running', solving)
     const tracked = landmarks !== undefined
@@ -450,6 +503,7 @@ export class DeskTimer {
     // free fall. Require a grip at or immediately before desk height.
     if (held && Math.abs(above) <= 0.3) this.heldAt = now
     else if (Math.abs(above) > 0.3) this.heldAt = null
+    const before = this.landing
     // A placement slightly farther away can shift both the projected
     // center and the lower edge. Only use the wider desk band if
     // landmarks are available and a grip was measured near desk height.
@@ -476,8 +530,15 @@ export class DeskTimer {
     if (pair && onDesk && !this.landing && this.heldAt != null && now - this.heldAt <= 100)
       this.landing = { cube, at: now }
     const landing = this.landing
+    if (this.tracked) this.follow(cube, hands, pair, above, onDesk, landing !== before, now)
+    const { drop } = this
     if (!pair) this.heldAt = null
-    if (!landing) return this.result('running', solving)
+    if (!landing) {
+      // Much longer than a placement needs. A finish in the middle of a
+      // solve loses the rest of it, and a fumble starts out the same way.
+      if (drop?.clear && onDesk && drop.rest >= 2000) return this.confirm(data, cube, drop.at, now, true)
+      return this.result('running', drop?.clear ? resting : solving)
+    }
     if (pair) {
       landing.last = now
       landing.missed = false
@@ -493,14 +554,45 @@ export class DeskTimer {
         return this.result('running', solving)
       }
     }
-    if (landing.released && now - landing.at >= 200) {
-      if (this.checked == null || now - this.checked >= 200) {
-        this.checked = now
-        if (hasGrid(data, this.desk, cube)) return this.result('finish', 'Cube set down.', this.landing.at)
-      }
-      return this.result('running', 'Show the sticker seams or use Finish.')
-    }
+    // After a bounce the drop still holds the earlier, first contact.
+    if (landing.released && now - landing.at >= 200)
+      return this.confirm(data, cube, drop?.at ?? landing.at, now)
     return this.result('running', solving)
+  }
+
+  confirm(data, cube, at, now, dropped = false) {
+    if (this.checked == null || now - this.checked >= 200) {
+      this.checked = now
+      const faces = grids(data, this.desk, cube)
+      const solved = !dropped || (this.classify && readsSolved(faces, this.classify))
+      // A fumble in the middle of a solve. Do not look again.
+      if (solved === false) this.drop = null
+      if (solved && hasGrid(faces)) {
+        this.finishedAt = at
+        return this.result('finish', 'Cube set down.', at)
+      }
+    }
+    return this.result('running', 'Show the sticker seams or use Finish.')
+  }
+
+  // A drop starts with both hands gripping the cube above the desk, then
+  // both seen off it at the first view of it down. Any contact uses up that
+  // grip, so a later bounce can never pass for the first contact.
+  follow(cube, hands, pair, above, onDesk, placed, now) {
+    const { size } = this.desk
+    if (this.drop) this.drop = settle(this.drop, cube, hands, pair, size, now)
+    if (above > 0.3) {
+      if (pair?.every((h) => h.gap <= 0.1)) this.air = { cube }
+      if (this.air) this.air.last = now
+    } else if (onDesk) {
+      const { air } = this
+      this.air = null
+      const fell = air && now - air.last <= 100 && cube.bottom - air.cube.bottom >= 0.2 * size
+      if (fell && pair && !touched(hands, cube, size))
+        this.drop = { cube, still: cube, at: now, rest: 0, last: now, free: now }
+      else if (placed && this.landing)
+        this.drop ??= { cube, still: cube, at: this.landing.at, rest: 0, last: now, gripped: true }
+    }
   }
 
   pickup(cube, hands, held, above, now) {

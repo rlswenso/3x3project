@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { SOLVED, turn } from '../src/cube.js'
+import { Solve } from '../src/offline/session.js'
 import { DeskTimer } from '../src/offline/timing.js'
-import { DEFAULT } from '../src/vision/colors.js'
+import { classifier, DEFAULT } from '../src/vision/colors.js'
 import { acquire } from '../src/tracking/acquire.js'
 import { detectedFrame } from './fixtures/frame.js'
 import { renderFree } from './fixtures/free-fixture.js'
@@ -276,8 +277,8 @@ function landmarks({ dx = 1.95, dy = 0.67, left = dy, right = dy, x = 0 } = {}) 
   })
 }
 
-function trackedTrial() {
-  const timer = new DeskTimer()
+function trackedTrial(classify = classifier(DEFAULT)) {
+  const timer = new DeskTimer(classify)
   const frame = (t, options = {}, hands = landmarks(options)) => {
     const { data, anchor } = scene(88, t, { ...options, tone: [38, 42, 44] })
     return timer.read(data, width, height, t, anchor, hands)
@@ -688,4 +689,286 @@ test('framing advice is specific to a clipped palm', () => {
   hands[0] = landmarks()[0]
   hands[0][17] = hands[0][5]
   assert.doesNotMatch(frame(50, {}, hands).hint, /camera back/)
+})
+
+// Generated drops. Heights and distances are cube edges, times ms. A
+// 57 mm cube falls 8.6e-5 edges per ms squared. Contact is known exactly.
+const GRAVITY = 8.6e-5
+const CONTACT = 1000
+const grip = (up = 0) => ({ y: -up, hands: landmarks({ dx: 1.14, dy: 0.12 - up }) })
+
+// Both hands open at the release height while the cube falls between them.
+function drop({ height = 0.9, bounce = 0, roll = 0, rollMs = 200, x = 0, level = 0, open = 0.006 } = {}) {
+  const release = CONTACT - Math.sqrt(height / GRAVITY)
+  const flight = 2 * Math.sqrt(bounce / GRAVITY)
+  return (t) => {
+    const since = t - CONTACT
+    let up = 0
+    if (since < 0) up = height - GRAVITY * Math.max(0, t - release) ** 2
+    else if (since < flight) up = bounce - GRAVITY * (since - flight / 2) ** 2
+    const rolled = Math.max(0, Math.min(1, since / rollMs))
+    const dx = 1.14 + Math.min(0.9, open * Math.max(0, t - release))
+    const hands = landmarks({ dx, dy: 0.12 - height, x })
+    return { x: x + roll * rolled, y: -level - up, yaw: 31 + (roll ? 25 * rolled : 0), hands }
+  }
+}
+
+// Change what the camera sees from a time after the first contact.
+const then = (path, after, change) => (t) => ({ ...path(t), ...(t >= CONTACT + after && change(t)) })
+
+// The cube is solved unless a case says otherwise, so that every control
+// has to be stopped by its own rule.
+function play(path, step = 44, until = 4200, trial = trackedTrial()) {
+  const { frame, pickup, timer } = trial
+  pickup()
+  for (let t = 780; t <= until; t += step) {
+    const { hands, ...cube } = path(t)
+    const event = frame(t, { state: SOLVED, ...cube }, hands)
+    if (event.phase === 'finish') return { atMs: event.atMs, confirmedMs: t }
+  }
+  assert.equal(timer.phase, 'running')
+  return null
+}
+
+const drops = {
+  'from above the desk': drop(),
+  'from just above the desk': drop({ height: 0.4 }),
+  'with a bounce': drop({ bounce: 0.2 }),
+  'with a high bounce': drop({ height: 1.2, bounce: 0.4 }),
+  'with a short roll': drop({ roll: 0.4 }),
+  'to one side of the start spot': drop({ x: 1.1, bounce: 0.15, roll: -0.3 }),
+  'let go just above the desk': drop({ height: 0.2, bounce: 0.12, open: 0.015 }),
+  'let go at the desk, then a bounce': (t) =>
+    t < CONTACT ? grip(0.5) : t < CONTACT + 20 ? grip() : drop({ bounce: 0.15 })(t),
+  'let go at the desk, then a roll': (t) =>
+    t < CONTACT ? grip(0.5) : t < CONTACT + 40 ? grip() : drop({ roll: 0.4 })(t),
+  'with a longer roll': drop({ roll: 0.6, rollMs: 400 }),
+  'let go at the desk, then a late slip down': (t) => ({
+    ...(t < CONTACT ? grip(0.5) : t < CONTACT + 20 ? grip() : { hands: landmarks() }),
+    ...(t >= 1180 && { y: 0.12 }),
+  }),
+  'with two sides in view': (t) => ({ ...drop()(t), ...(t > CONTACT && { yaw: 5 }) }),
+  'with one hand unseen for a moment': (t) => ({
+    ...drop()(t),
+    ...(t > 2000 && t < 2100 && { hands: [landmarks()[0]] }),
+  }),
+}
+
+// Behind the start spot the desk height is unknown, so the picture cannot
+// show when the cube touched down. A hand out of the picture may be on it.
+const unsupported = {
+  'far behind the start spot': drop({ level: 0.45 }),
+  'both hands leave the picture': then(drop({ bounce: 0.2 }), 400, () => ({ hands: [] })),
+  'one hand leaves the picture': then(drop(), 300, () => ({ hands: [landmarks()[0]] })),
+}
+
+// A cube slips and both hands recoil. After a while they reach back,
+// grip it 200 ms later and lift it to go on with the solve.
+const slip = (back, bounce) => (t) => {
+  const since = t - CONTACT
+  if (since > back + 250) return grip(Math.min(0.6, (since - back - 250) / 330))
+  const fallen = drop({ height: 0.6, bounce })(t)
+  if (since < -84) return fallen
+  const away = Math.min(1, (since + 84) / 150, Math.max(0, 1 - (since - back) / 200))
+  return { ...fallen, hands: landmarks({ dx: 1.14 + 0.81 * away, dy: 0.12 + 0.18 * away }) }
+}
+
+const [clearLeft, clearRight] = landmarks()
+const controls = {
+  'a held hover': () => grip(0.5),
+  'a hover that ends clear of the desk': (t) =>
+    t < CONTACT ? grip(0.42) : { y: -0.42, hands: landmarks() },
+  'a mid-solve rest in both hands': (t) => (t > 1000 && t < 1900 ? grip() : grip(0.6)),
+  'a mid-solve rest with a short regrip': (t) =>
+    t < CONTACT || t > 1300 ? grip(0.6) : t > 1090 && t < 1190 ? { hands: landmarks() } : grip(),
+  'one hand lifting': (t) =>
+    t < CONTACT ? grip(0.5) : t < 1100 ? grip() : { hands: [clearLeft, grip().hands[1]] },
+  'a drop with one hand still on the cube': then(drop(), -60, () => ({
+    hands: [clearLeft, grip().hands[1]],
+  })),
+  'an obscured release': (t) => ({ ...drop()(t), ...(t > 880 && t < 1100 && { hands: [] }) }),
+  'a release with one hand obscured': (t) => ({
+    ...drop()(t),
+    ...(t > 880 && t < 1100 && { hands: [clearRight] }),
+  }),
+  'a fumble picked up at once': then(drop(), 200, (t) => grip(t < 1320 ? 0 : 0.6)),
+  'a fumble picked up after half a second': then(drop({ bounce: 0.2 }), 500, (t) =>
+    grip(t < 1620 ? 0 : 0.6),
+  ),
+  'a fumble picked up after 700 ms': then(drop(), 700, (t) => grip(t < 1820 ? 0 : 0.6)),
+  'a fumble with one hand back on the cube': then(drop(), 300, () => ({
+    hands: [clearLeft, grip().hands[1]],
+  })),
+  'hands waiting over a dropped cube': then(drop(), -40, () => ({
+    hands: landmarks({ dx: 0.9, dy: -1.3 }),
+  })),
+  'hands lost before they are seen clear': then(drop(), 60, () => ({ hands: [] })),
+  'a slow roll that goes on too long': drop({ roll: 0.9, rollMs: 900 }),
+  'a hidden hand while the cube moves': then(drop({ roll: 0.4 }), 60, (t) => ({
+    hands: t < 1120 ? [clearLeft] : landmarks(),
+  })),
+  'hands hidden for a while before they are clear': then(drop(), 10, (t) => ({
+    hands: t < 1200 ? [] : landmarks(),
+  })),
+  'unseen hands lifting the cube': then(drop({ height: 0.6 }), 250, (t) => ({
+    hands: t < 1950 ? [] : grip(0.6).hands,
+    y: t < 1950 ? 0 : -0.6,
+  })),
+  'hands seen only now and then': then(drop(), 200, (t) => ({ hands: t % 120 < 40 ? landmarks() : [] })),
+  'stickers first seen as the hands disappear': then(drop(), 0, (t) => ({
+    prop: t < 3300,
+    ...(t >= 3300 && { hands: t < 3420 ? [] : grip().hands }),
+  })),
+  'a fall from a one-hand grip': (t) => {
+    if (t < 840) return grip()
+    const { hands, ...cube } = drop({ height: 0.6 })(t)
+    return { ...cube, hands: [clearLeft, hands[1]] }
+  },
+  'a cube covered for a moment': then(drop(), 200, (t) => ({ visible: t > 1320 })),
+  'a cube that ends above the desk band': then(drop({ level: 0.2 }), 600, () => ({ y: -0.25 })),
+  'a small shift as the hands open': (t) => (t < CONTACT ? grip(0.35) : { y: -0.2, hands: landmarks() }),
+  'a drop in front of the start spot, moved later': then(drop({ level: -0.32 }), 500, () => ({ y: 0 })),
+  'a still cube held by one hand for a moment': then(drop(), 800, (t) => ({
+    hands: t < 2500 ? [clearLeft, grip().hands[1]] : landmarks(),
+  })),
+  'an unsolved cube that later reads as solved': (t) => ({
+    ...drop()(t),
+    state: t < 3400 ? mixed : SOLVED,
+  }),
+  'a cube covered after the drop': then(drop(), 200, () => ({ visible: false })),
+  'a dropped object without stickers': then(drop(), 0, () => ({ prop: true })),
+}
+
+test('a drop finishes at first contact once both hands are clear and the cube has rested', () => {
+  for (const [name, path] of Object.entries(drops))
+    for (const step of [20, 44, 55]) {
+      const finish = play(path, step)
+      assert.ok(finish, `${name}, ${step} ms`)
+      // The desk band can be entered one view before the exact contact.
+      assert.ok(finish.atMs <= CONTACT && finish.atMs >= CONTACT - step, `${name}: ${finish.atMs}`)
+    }
+})
+
+test('the two second rest starts over when the cube moves or a hand comes near', () => {
+  assert.ok(play(drop(), 20).confirmedMs >= CONTACT + 2000)
+  assert.ok(play(drops['with a longer roll'], 20).confirmedMs >= CONTACT + 2300)
+  const near = then(drop(), 1400, (t) => ({ hands: landmarks(t < 2700 ? { dx: 0.9, dy: -1.3 } : {}) }))
+  assert.ok(play(near, 20, 5000).confirmedMs >= 4700)
+})
+
+test('known limit: far behind the start spot or with a hand unseen a drop needs the manual finish', () => {
+  for (const [name, path] of Object.entries(unsupported)) assert.equal(play(path), null, name)
+  // Views too far apart to tell when the cube landed.
+  assert.equal(play(drop(), 120), null)
+})
+
+test('a fumble leaves nothing behind for the later finish', () => {
+  const finish = play((t) => {
+    if (t < 1400) return drop({ bounce: 0.2 })(t)
+    if (t < 1900) return grip(t < 1500 || t > 1800 ? 0 : 0.6)
+    return { hands: landmarks() }
+  }, 20)
+  assert.equal(finish.atMs, 1820)
+})
+
+test('color patches alone cannot establish a drop', () => {
+  const { frame, pickup } = attempt()
+  pickup()
+  for (let t = 780; t <= 2600; t += 44) {
+    const { y, yaw } = drop()(t)
+    const at = t < 900 ? { dx: 1.14, dy: -0.8 } : {}
+    assert.equal(frame(t, { y, yaw, ...at }, false).phase, 'running')
+  }
+})
+
+test('a slipped cube that is picked up again within two seconds cannot finish', () => {
+  for (const back of [900, 1300, 1800])
+    for (const bounce of [0, 0.12, 0.3])
+      for (const step of [17, 33, 44, 60])
+        assert.equal(play(slip(back, bounce), step), null, `${back} ms, bounce ${bounce}, ${step} ms`)
+})
+
+test('a hover, a mid-solve rest, one hand, a hidden release or a fumble cannot finish', () => {
+  for (const [name, path] of Object.entries(controls))
+    for (const step of [20, 44, 55]) assert.equal(play(path, step), null, `${name}, ${step} ms`)
+})
+
+const after = (moves) => moves.split(' ').reduce(turn, SOLVED)
+// The last one shows two solved sides and a single wrong sticker on a third.
+const unsolved = ['U', "U'", 'D', 'R', 'L', 'F', 'B', "F U' F U F U F U' F' U' F2"].map(after)
+
+test('an unsolved cube that is dropped and left alone never finishes', () => {
+  for (const state of [mixed, ...unsolved])
+    for (const bounce of [0, 0.2])
+      assert.equal(
+        play((t) => ({ ...drop({ bounce })(t), state }), 44, 6200),
+        null,
+        `${state}, ${bounce}`,
+      )
+  for (const back of [2100, 3000, 5000])
+    for (const step of [17, 44, 60])
+      assert.equal(
+        play((t) => ({ ...slip(back, 0.12)(t), state: mixed }), step, 6800),
+        null,
+        `${back}, ${step}`,
+      )
+})
+
+test('a drop needs two complete sides of one color each, and a palette to read them', () => {
+  // Glare on the bottom row hides every wrong sticker of a D turn.
+  const row = [
+    [323, 268],
+    [297, 260],
+    [272, 252],
+    [344, 265],
+    [358, 252],
+    [371, 240],
+  ]
+  const centers = [
+    [320, 174],
+    [296, 232],
+    [359, 225],
+  ]
+  const glare = (state, spots, tone = 255) => {
+    const trial = trackedTrial()
+    const read = trial.timer.read.bind(trial.timer)
+    trial.timer.read = (data, w, h, now, ...rest) => {
+      if (now > CONTACT + 100)
+        for (const [x, y] of spots)
+          for (let v = y - 8; v <= y + 8; v++) data.fill(tone, 4 * (v * w + x - 8), 4 * (v * w + x + 9))
+      return read(data, w, h, now, ...rest)
+    }
+    return play((t) => ({ ...drop()(t), state }), 44, 4200, trial)
+  }
+  assert.ok(glare(SOLVED, centers))
+  for (const tone of [0, 255])
+    for (const state of [turn(SOLVED, 'D'), SOLVED]) assert.equal(glare(state, row, tone), null)
+  assert.equal(play(drop(), 44, 4200, trackedTrial(null)), null)
+  // Only one side can be read from straight in front.
+  assert.equal(
+    play((t) => ({ ...drop()(t), ...(t > CONTACT && { yaw: 0, pitch: 12 }) })),
+    null,
+  )
+})
+
+test('a pending drop asks for clear hands', () => {
+  const { frame, pickup } = trackedTrial()
+  pickup()
+  let hint
+  for (let t = 780; t <= 1800; t += 44) {
+    const { hands, ...cube } = drop()(t)
+    hint = frame(t, cube, hands).hint
+  }
+  assert.match(hint, /both hands clear/i)
+  assert.doesNotMatch(hint, /set the cube down/i)
+})
+
+test('the session gives every timer the scanned palette', () => {
+  const session = new Solve({ state: SOLVED, colors: [...DEFAULT].reverse() }, () => {})
+  assert.equal(session.timer.classify(DEFAULT[0]), 5)
+  const { timer } = session
+  session.handStats = {}
+  session.handFailure()
+  assert.notEqual(session.timer, timer)
+  assert.equal(session.timer.classify(DEFAULT[0]), 5)
 })
