@@ -22,14 +22,20 @@ class Element {
     this.children = []
     this.append(...nodes)
   }
+  // As in a browser, a moved element loses focus and a hidden one cannot get it.
   after(node) {
     moves++
+    if (document.activeElement === node) document.activeElement = null
     node.parent.children = node.parent.children.filter((child) => child !== node)
     node.parent = this.parent
     this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, node)
   }
   get nextElementSibling() {
     return this.parent.children[this.parent.children.indexOf(this) + 1] ?? null
+  }
+  focus() {
+    for (let el = this; el; el = el.parent) if (el.hidden) return
+    document.activeElement = this
   }
   querySelector() {
     return null
@@ -61,6 +67,7 @@ for (const [, close, tag, attributes] of html.matchAll(/<(\/?)([a-z]\w*)([^>]*)>
   if (!/^(meta|link|input)$/.test(tag)) at = node
 }
 globalThis.document = {
+  activeElement: null,
   getElementById: (id) => ids.get(id) ?? null,
   querySelector: (key) => (key === 'main' ? main : ids.get(key.slice(1))),
   createElement: () => new Element(),
@@ -72,7 +79,8 @@ const button = ids.get('saveDiagnostics')
 function place() {
   if (button.hidden) return 'not offered'
   for (let el = button.parent; el; el = el.parent) if (el.hidden) return 'out of reach'
-  if (ids.get('saveVideo').nextElementSibling === button) return 'after Save video'
+  const video = ids.get('saveVideo')
+  if (video.nextElementSibling === button) return video.hidden ? 'in the review row' : 'after Save video'
   return ids.get('timingMetrics').nextElementSibling === button ? 'in Diagnostics' : 'elsewhere'
 }
 
@@ -91,6 +99,7 @@ const log = () => ({ log: draftLog(initial, 1500, 'automatic', 'Unclear'), curso
 test('the page itself puts "Save diagnostics" directly after "Save video" in the review row', () => {
   assert.equal(ids.get('saveVideo').nextElementSibling.id, 'saveDiagnostics')
   assert.equal(button.parent.id, 'reviewActions')
+  assert.equal(html.match(/>\s*Save diagnostics\s*</g).length, 1)
 })
 
 test('"Save diagnostics" follows "Save video" and stays in Diagnostics while there is no review row', () => {
@@ -104,14 +113,14 @@ test('"Save diagnostics" follows "Save video" and stays in Diagnostics while the
     ['analysis', 'analysis', own, 'after Save video'],
     ['review', 'review', { ...own, ...log() }, 'after Save video'],
     ['adjusting the time', 'trim', { ...own, ...log() }, 'after Save video'],
-    ['review after Remove video', 'review', { ...own, ...log(), blob: null }, 'after Save video'],
+    ['review after Remove video', 'review', { ...own, ...log(), blob: null }, 'in the review row'],
     ['review of an unreadable video', 'review', { ...own, ...log(), media: null }, 'not offered'],
-    ['review without a recording', 'review', { ...live, ...timed, ...log() }, 'after Save video'],
+    ['review without a recording', 'review', { ...live, ...timed, ...log() }, 'in the review row'],
     ['a missed lift, not marked yet', 'trim', { ...live, blob, media }, 'not offered'],
     ['interrupted before lift', 'failed', live, 'in Diagnostics'],
     ['imported video, not marked yet', 'trim', { blob, media, imported: true }, 'not offered'],
     ['imported video, analysis', 'analysis', opened, 'in Diagnostics'],
-    ['imported video, review', 'review', { ...opened, ...log() }, 'after Save video'],
+    ['imported video, review', 'review', { ...opened, ...log() }, 'in the review row'],
     ['imported video, adjusting the time', 'trim', { ...opened, ...log() }, 'in Diagnostics'],
     ['a saved log', 'review', log(), 'not offered'],
   ]) {
@@ -119,9 +128,26 @@ test('"Save diagnostics" follows "Save video" and stays in Diagnostics while the
     Object.assign(panel.current, fields)
     panel.current.update(phase)
     assert.equal(place(), expected, name)
-    // Progress redraws the page many times. Moving the button again would drop its focus.
+    // Progress redraws the page many times. The button must not move each time.
     const before = moves
     draw()
     assert.equal(moves, before, name)
+  }
+})
+
+test('"Save diagnostics" keeps focus when it moves, and does not take it from another control', () => {
+  for (const focused of [button, ids.get('newSolve')]) {
+    ids.get('prepare').onclick()
+    Object.assign(panel.current, opened)
+    panel.current.update('analysis')
+    focused.focus()
+    assert.equal(document.activeElement, focused)
+    Object.assign(panel.current, log())
+    for (const phase of ['review', 'trim', 'review']) {
+      const before = moves
+      panel.current.update(phase)
+      assert.equal(moves, before + 1, phase)
+      assert.equal(document.activeElement?.id, focused.id, phase)
+    }
   }
 })

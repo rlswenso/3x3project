@@ -99,10 +99,15 @@ function timingMetrics(s) {
 
 // Beside "Save video" whenever the review actions are shown. Before a recording
 // exists, and while an imported video is analyzed, they are not: Diagnostics
-// keeps the button then. Moving it only when needed keeps its focus.
+// keeps the button then. Moving an element drops its focus, so move it only
+// when needed and give the focus back, without scrolling the page.
 function placeDiagnostics() {
+  const button = $('saveDiagnostics')
   const before = $($('reviewActions').hidden ? 'timingMetrics' : 'saveVideo')
-  if (before.nextElementSibling !== $('saveDiagnostics')) before.after($('saveDiagnostics'))
+  if (before.nextElementSibling === button) return
+  const focused = document.activeElement === button
+  before.after(button)
+  if (focused) button.focus({ preventScroll: true })
 }
 
 function metrics(s) {
