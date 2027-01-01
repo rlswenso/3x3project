@@ -188,8 +188,10 @@ try {
   await shot('ready')
   await show({ hands: true, dx: 1.87, dy: 0.56 }, 85)
   await show({ hands: true, dx: 1.6, dy: 0.38 })
+  // The clock starts once the cube has stayed up.
+  await show({ hands: true, dx: 1.14, y: -0.55, dy: -0.55 })
   await phase('running')
-  await show({ hands: true, dx: 1.14, y: -0.55, dy: -0.55 }, 260)
+  await page.waitForTimeout(260)
   await page.evaluate(() => (window.skip = 4))
   await page.waitForTimeout(360)
   await shot('running')
