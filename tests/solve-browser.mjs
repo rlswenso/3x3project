@@ -193,6 +193,9 @@ try {
     page.evaluate(() => ({
       dim: document.querySelector('#timer').classList.contains('pending'),
       text: document.querySelector('#timer').textContent,
+      name: document.querySelector('#timer').getAttribute('aria-label'),
+      status: document.querySelector('#trackStatus').textContent,
+      notice: document.querySelector('#notice').textContent,
       phase: document.querySelector('main').dataset.solve,
     }))
   await show({ hands: true, dx: 1.14, y: -0.55, dy: -0.55 }, 250)
@@ -201,7 +204,18 @@ try {
   assert.equal(raised.phase, 'ready')
   assert.equal(raised.dim, true)
   assert.notEqual(raised.text, '00:00.000')
-  assert.deepEqual(await pending(), { dim: false, text: '00:00.000', phase: 'ready' })
+  assert.equal(raised.status, 'Starting…')
+  assert.match(raised.name, /^\d\d:\d\d\.\d{3}, start not confirmed yet$/)
+  assert.match(raised.notice, /Keep the cube up in both hands\.$/)
+  const { notice, ...back } = await pending()
+  assert.match(notice, /Pick the cube up with both hands\.$/)
+  assert.deepEqual(back, {
+    dim: false,
+    text: '00:00.000',
+    name: '00:00.000',
+    status: 'Ready',
+    phase: 'ready',
+  })
   // The clock starts once the cube has stayed up.
   await show({ hands: true, dx: 1.14, y: -0.55, dy: -0.55 })
   await phase('running')

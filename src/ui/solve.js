@@ -328,9 +328,10 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     }
   }
   // A candidate start runs dimmed until the lift is confirmed, or back to zero.
+  const pending = () => current.start == null && current.since != null
   function drawClock() {
-    drawTime(current.clock(performance.now()))
-    $('timer').classList.toggle('pending', current.start == null && current.since != null)
+    drawTime(current.clock(performance.now()), pending())
+    $('timer').classList.toggle('pending', pending())
   }
   function draw() {
     const s = current
@@ -376,7 +377,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     show('timeStatus', s.recording)
     text($('timeStatus'), '● Recording')
     $('timeStatus').className = 'stop'
-    text($('trackStatus'), label[s.phase])
+    text($('trackStatus'), pending() ? 'Starting…' : label[s.phase])
     $('trackStatus').className = s.phase === 'ready' ? 'good' : s.phase === 'failed' ? 'warn' : ''
     show('record', before && !s.recording)
     $('record').disabled = !s.matched
