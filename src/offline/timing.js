@@ -74,7 +74,7 @@ const shifted = (a, b) => Math.max(Math.abs(a.top - b.top), Math.abs(a.bottom - 
 // The highest a push along the desk, by one cubie, brings a cube up the
 // picture. That depends on how steeply the camera looks down. Beyond 45 degrees
 // the pose has another face on top, and the slope is negative.
-const deskHeight = (slope = 1) => (slope < 0 ? 0.3 : Math.min(0.3, Math.max(0.17, slope / 3 + 0.02)))
+const deskHeight = (slope = 1) => (slope < 0 ? 0.3 : Math.min(0.3, Math.max(0.22, slope / 3 + 0.07)))
 
 // How far the cube is above its rest. Hands can cover its lower edge and a
 // tilt can raise its upper edge, so both must rise.
