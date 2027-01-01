@@ -350,6 +350,12 @@ test('hands can wait on the cube before the lift', () => {
   }
 })
 
+test('the ten seconds that hands can wait on the cube end at the lift', () => {
+  const path = (hold) => follow({ path: lift({ hold }), until: hold + 2000, step: 50 }).starts
+  near(path(9700), 10483, 'just before')
+  assert.deepEqual(path(10100), [])
+})
+
 test('hands hidden around the grip do not lose the start', () => {
   for (const [note, hidden, from, to] of [
     ['both for 300 ms before the lift', [0, 1], 220, 520],

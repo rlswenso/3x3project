@@ -423,10 +423,11 @@ export class DeskTimer {
       return this.result('start', solving, motion.off)
     }
     // Hands can wait on the cube. After ten seconds it may have been turned.
+    // A lift before that has three more to be confirmed.
     const lost = !held && now - motion.seen > 600
     // A cube held up without both hands on it is no start either.
     const idle = !held && motion.proof >= 1 && now - motion.off > 3000
-    if (lost || idle || now - motion.at > 10000) return this.reset(waiting)
+    if (lost || idle || now - motion.at > (motion.off == null ? 10000 : 13000)) return this.reset(waiting)
     return motion.shown
       ? { ...this.result('ready', starting), sinceMs: motion.off }
       : this.result('ready', ready)
