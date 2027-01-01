@@ -439,6 +439,21 @@ test('a cube shifted on the desk in the hands is timed from the later lift', () 
       }
 })
 
+test('a cube pushed away by one cubie rests there, however steeply the camera looks down', () => {
+  // In ray-cast views such a push measures up to 0.035 more than a third of the slope.
+  for (const pitch of [25, 30, 35, 40, 44]) {
+    const rise = Math.sin((pitch * Math.PI) / 180) / 3 + 0.035
+    const path = (wait) =>
+      onCube((ms) => ({
+        pitch,
+        y: -rise * mix(0, 1, (ms - 250) / 150) - 0.9 * mix(0, 1, (ms - 400 - wait) / 200),
+      }))
+    near(follow({ size: 70, path: path(1000), until: 2600 }).starts, 1983, `${pitch} degrees`)
+    const held = follow({ size: 70, path: path(Infinity), until: 5000 })
+    assert.deepEqual(held.starts, [], `held, ${pitch} degrees`)
+  }
+})
+
 test('a cube pushed along the desk and held there is not a start and is not told as one', () => {
   for (const direction of Object.keys(shifts))
     for (const by of [0.5, 1]) {
