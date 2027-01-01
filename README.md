@@ -18,7 +18,7 @@ Open [localhost:4173](http://localhost:4173) in desktop Chrome. Reload after res
 4. Return the cube near the same spot and move both hands clear. Wait for local analysis. The camera stays on. If detection misses a boundary, use **Finish manually**, **Stop and mark time** or **Adjust timing** as appropriate.
 5. Play or step through the replay. Check gaps against the clip. If **Possible turns** appears, verify each suggestion against the video. **Review moves** applies manual corrections. **Save log** downloads JSON. **Save video** optionally keeps a local copy for testing. Confirm the downloads you need, then **Remove video** releases the temporary clip. **Open log or recording** replays the saved log alone or [reanalyzes a local video with its diagnostics](docs/usage.md#reopen-a-recording).
 
-For the first test try a known scramble and one slow visible turn. For a missed pickup or turn, **Save video** and **Diagnostics → Save diagnostics**, during analysis or at Review, preserve a matched pair for local investigation. The [Chrome guide](docs/usage.md) covers scanner checks, phone setup, timing fallbacks, notation, checkpoints and a physical test sequence.
+For the first test try a known scramble and one slow visible turn. For a missed pickup or turn, **Save video** and **Save diagnostics** beside it, during analysis or at Review, preserve a matched pair for local investigation. The [Chrome guide](docs/usage.md) covers scanner checks, phone setup, timing fallbacks, notation, checkpoints and a physical test sequence.
 
 ## Privacy and limits
 
