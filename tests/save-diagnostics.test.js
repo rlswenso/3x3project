@@ -4,61 +4,26 @@ import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { FACES, SOLVED } from '../src/cube.js'
 import { draftLog } from '../src/offline/record.js'
+import { Element } from './fixtures/element.js'
 
-const drawing = new Proxy({}, { get: () => () => ({ addColorStop() {} }) })
-class Element {
-  children = []
-  dataset = {}
-  textContent = ''
-  hidden = false
-  getContext() {
-    return drawing
-  }
-  append(...nodes) {
-    for (const node of nodes) if (node instanceof Element) node.parent = this
-    this.children.push(...nodes)
-  }
-  replaceChildren(...nodes) {
-    this.children = []
-    this.append(...nodes)
-  }
-  // As in a browser, a moved element loses focus and a hidden one cannot get it.
+class Counted extends Element {
   after(node) {
     moves++
-    if (document.activeElement === node) document.activeElement = null
-    node.parent.children = node.parent.children.filter((child) => child !== node)
-    node.parent = this.parent
-    this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, node)
+    super.after(node)
   }
-  get nextElementSibling() {
-    return this.parent.children[this.parent.children.indexOf(this) + 1] ?? null
-  }
-  focus() {
-    for (let el = this; el; el = el.parent) if (el.hidden) return
-    document.activeElement = this
-  }
-  querySelector() {
-    return null
-  }
-  getBoundingClientRect() {
-    return { top: 0 }
-  }
-  pause() {}
-  addEventListener() {}
-  setAttribute() {}
 }
 
 let moves = 0
 const ids = new Map()
 const html = await readFile(new URL('../index.html', import.meta.url), 'utf8')
-let at = new Element()
+let at = new Counted()
 let main
 for (const [, close, tag, attributes] of html.matchAll(/<(\/?)([a-z]\w*)([^>]*)>/g)) {
   if (close) {
     at = at.parent
     continue
   }
-  const node = new Element()
+  const node = new Counted()
   node.hidden = /\shidden(\s|$)/.test(attributes)
   node.id = attributes.match(/\sid="(\w+)"/)?.[1]
   if (node.id) ids.set(node.id, node)
@@ -70,7 +35,7 @@ globalThis.document = {
   activeElement: null,
   getElementById: (id) => ids.get(id) ?? null,
   querySelector: (key) => (key === 'main' ? main : ids.get(key.slice(1))),
-  createElement: () => new Element(),
+  createElement: () => new Counted(),
 }
 globalThis.window = { matchMedia: () => ({ matches: true }), addEventListener() {} }
 const { solvePanel } = await import('../src/ui/solve.js')
