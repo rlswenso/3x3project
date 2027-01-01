@@ -115,8 +115,18 @@ test('the pace of a search splits its clip into tenths and copies only known num
     { ...whole, held: whole.held.map(() => -1) },
     { ...whole, kept: whole.kept.map(() => 0.5) },
     Object.fromEntries(Object.keys(whole).map((k) => [k, Array(11).fill(0)])),
+    // More pictures held than read, no picture at all, and fewer than before.
+    { ...whole, held: whole.frames.map((n) => n + 1) },
+    { ms: [], frames: [], held: [], kept: [] },
+    { ...whole, frames: whole.frames.map(() => 0), held: whole.frames.map(() => 0) },
+    { ms: [12], frames: [2], held: [0], kept: [16] },
   ])
     assert.equal(readPace(bad, whole), whole)
+  assert.equal(readPace({ ms: [], frames: [], held: [], kept: [] }), undefined)
+  // The same total again is no loss: the last report may repeat the one before.
+  assert.deepEqual(readPace({ ...whole }, whole), whole)
+  const more = { ...whole, frames: whole.frames.with(-1, 3) }
+  assert.deepEqual(readPace(more, whole), more)
 })
 
 test('comparison totals count real evidence calls and a held cover never reuses the previous step', () => {

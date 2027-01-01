@@ -83,7 +83,7 @@ test(
         pace.frames.reduce((a, b) => a + b),
         frames,
       )
-      assert.ok(Math.min(...pace.kept) > 0, pace.kept.join())
+      assert.ok(Math.min(...pace.kept) > 1, pace.kept.join())
     }
     assert.deepEqual(
       runs.map((r) => r.pace),
@@ -91,3 +91,19 @@ test(
     )
   },
 )
+
+test('the pace counts the pictures under a cover as held, and no others', { skip }, async () => {
+  const { stages } = await import('../bench/stages.mjs')
+  const seen = []
+  // One turn, a cover over the resting cube, another turn. The first pair is enough.
+  await stages({ ...tiny, moves: 'R ( ) U' }, ({ data, analysis }) => {
+    if (seen.push(data.pace) === 2) analysis.settle()
+  })
+  assert.equal(seen.length, 2)
+  for (const { frames, held, kept } of seen) {
+    const shown = JSON.stringify({ frames, held, kept })
+    // The cover slides in during the fourth tenth and out during the seventh.
+    for (const i of [4, 5]) assert.ok(held[i] === frames[i] && kept[i] === 0, shown)
+    for (const i of [0, 1, 2, 7, 8, 9]) assert.ok(held[i] === 0 && kept[i] > 1, shown)
+  }
+})

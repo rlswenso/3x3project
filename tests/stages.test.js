@@ -300,7 +300,7 @@ test('the statistics of the join decide nothing and end with what was logged', (
       const pick = (ready, n) => (n < reports ? ready.at(-1) : null)
       const [run, plain] = [drive(one, pick), without(() => drive(one, pick))]
       const [{ joins }, { joins: none }] = [run, plain].map((r) => r.outcome.stats.decoder)
-      assert.deepEqual(labels(joins), labels(joins).slice(0, none.length), name)
+      assert.deepEqual(labels(joins), labels(none), name)
       delete run.outcome.stats.decoder.joins
       delete plain.outcome.stats.decoder.joins
       assert.deepEqual(run, plain, name)
@@ -363,6 +363,35 @@ test('a run left out is a rival only if it lies over turns that are logged', () 
   }
   assert.deepEqual(again(1200), [{ turns: 6, fromMs: 1300, toMs: 2400, rival: false }])
   assert.deepEqual(again(800), [{ turns: 6, fromMs: 900, toMs: 2000, rival: true }])
+})
+
+test('a run left out starts with its earliest turn, whichever turn comes first by its middle', () => {
+  // The backward search never read F, so R and U float. A later forward report
+  // gives U a longer stretch, which starts before R does.
+  const readings = new Readings({ initialState: startOf('F R U'), startMs: 0, endMs: 3000 })
+  const add = (backward, ...turns) => {
+    const steps = turns.map(([face, from, to]) => ({ face: 'URFDLB'.indexOf(face), prime: 0, from, to }))
+    readings.add({ steps, poses: [{ atMs: 0, pose: null }] }, backward)
+  }
+  add(false, ['F', 0, 50], ['R', 200, 210])
+  add(true, ['R', 200, 210], ['U', 220, 400])
+  add(false, ['F', 0, 50], ['R', 100, 140], ['U', 150, 400])
+  const { dropped } = readings.standing()
+  assert.deepEqual(dropped.list, [{ turns: 2, fromMs: 150, toMs: 400, rival: false }])
+  assert.equal(dropped.fromMs, 150)
+})
+
+test('a logged turn over only the early start of a run left out still makes it a rival', () => {
+  const placed = (before, move, from, to) => ({
+    ...{ before, after: turn(before, move), from, to, moves: [{ move, to }] },
+    ...{ reverseFrom: from, reverseTo: to, reverseTimes: [to], blind: [], poses: [], steps: [] },
+  })
+  const first = placed(turn(SOLVED, 'L'), 'R', 100, 110)
+  const second = placed(first.after, 'U', 95, 200)
+  const inLog = placed(SOLVED, 'F', 50, 98)
+  const readings = new Readings({ initialState: SOLVED, startMs: 0, endMs: 3000 })
+  readings.confirmed = [first, second, inLog]
+  assert.deepEqual(readings.dropped([inLog]).list, [{ turns: 2, fromMs: 95, toMs: 200, rival: true }])
 })
 
 test('the statistics of each search keep the last good pace it reported', () => {

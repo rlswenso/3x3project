@@ -526,7 +526,8 @@ export class Readings {
       else runs.push([one])
     }
     const list = runs.map((run) => {
-      const [from, to] = [run[0].from, Math.max(...run.map((t) => t.to))]
+      // Sorted by their middles, so a later turn of the run can start before the first.
+      const [from, to] = [Math.min(...run.map((t) => t.from)), Math.max(...run.map((t) => t.to))]
       const rival = chain.some((t) => overlaps(t, from, to))
       return { turns: turnCount(run), fromMs: this.relative(from), toMs: this.relative(to), rival }
     })

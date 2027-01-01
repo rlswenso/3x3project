@@ -155,6 +155,7 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
       if (backward && picture.small) visible = endView(picture.small, postRoll, pts, origin, colors)
       decoder.begin(retry?.observedMs != null ? -retry.observedMs : Math.max(first, at - 17))
       if (profile) decoder.search.measurePhase = profile
+      // The clock starts here, so the first picture counts without its preparation.
       pace = searchPace()
     }
     decoder.step(picture.large, at)

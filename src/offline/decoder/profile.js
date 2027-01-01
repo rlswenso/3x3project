@@ -76,7 +76,9 @@ export function searchPace(now = () => performance.now()) {
   }
 }
 
-// Copy only the known lists of whole numbers out of a worker report.
+// Copy only the known lists of whole numbers out of a worker report. Reports are
+// cumulative, so one without pictures, with more held than read, or with fewer
+// pictures than the one before cannot be right.
 export function readPace(value, previous) {
   const lists = ['ms', 'frames', 'held', 'kept'].map((k) => value?.[k])
   const good = (list) =>
@@ -85,6 +87,9 @@ export function readPace(value, previous) {
     list.every((n) => Number.isSafeInteger(n) && n >= 0)
   if (!lists.every(good) || lists[0].length > PARTS) return previous
   const [ms, frames, held, kept] = lists.map((list) => [...list])
+  const total = (list = []) => list.reduce((a, b) => a + b, 0)
+  if (!total(frames) || total(frames) < total(previous?.frames)) return previous
+  if (held.some((n, i) => n > frames[i])) return previous
   return { ms, frames, held, kept }
 }
 
