@@ -376,18 +376,39 @@ test('a hand hidden on its way to the cube does not lose the start', () => {
   near(starts, 883, 'hidden on the way')
 })
 
-test('the second hand can come late', () => {
-  for (const late of [300, 600, 900]) {
-    const { ready, play, starts } = trial()
-    ready()
-    play(583, 3000, (ms) => {
-      if (starts.length) return rest
-      const first = lift({ hold: late + 50 })(ms)
-      const second = first.y ? first : between(rest, on, (ms - late) / 200)
-      return [first, [landmarks(first)[0], landmarks(second)[1]]]
-    })
-    near(starts, 833 + late, `late ${late}`)
-  }
+// One hand raises the cube from 200 ms on and sets it down at `land`, within
+// `down` ms. The other hand leaves its rest to be on the cube at `join`.
+function oneHand({ join, land = Infinity, down = 150, up = 0.9 }) {
+  const { ready, play, starts } = trial()
+  ready()
+  play(583, 583 + Math.min(land, 3000) + 1000, (ms) => {
+    if (starts.length) return rest
+    const y = -up * (mix(0, 1, (ms - 200) / 200) - mix(0, 1, (ms - land + down) / down))
+    const first = { ...between(rest, on, ms / 200), y }
+    const second = between(rest, on, (ms - join + 200) / 200)
+    const share = mix(0, 1, (ms - join + 200) / 200)
+    const hands = [
+      { ...first, dy: first.dy + y },
+      { ...second, dy: second.dy + share * y },
+    ]
+    return [first, hands.map((hand, i) => landmarks(hand)[i])]
+  })
+  return starts
+}
+
+test('the second hand can come late, also once the cube is up', () => {
+  for (const late of [-100, 0, 150, 300, 600, 900, 1100, 2700])
+    near(oneHand({ join: 200 + late }), 783, `${late} ms after the cube left the desk`)
+})
+
+test('a cube raised by one hand does not start when the other one takes it at the landing', () => {
+  for (const up of [0.6, 0.9])
+    for (const down of [150, 400])
+      for (const join of [-300, -200, -100, 0, 100]) {
+        const land = 1200 + down
+        const starts = oneHand({ up, down, land, join: land + join })
+        assert.deepEqual(starts, [], `up ${up}, down in ${down}, other hand at ${join}`)
+      }
 })
 
 test('a cube raised and put back in the hands is timed from the lift that follows', () => {

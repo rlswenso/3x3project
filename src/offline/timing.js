@@ -374,7 +374,9 @@ export class DeskTimer {
       place,
       x: cube.x,
       cubeAt: now,
+      // How long it has been up, and how long of that in both hands.
       proof: 0,
+      carried: 0,
     })
     // Pictures without the cube, behind the hands, neither count against the
     // lift nor confirm it.
@@ -414,15 +416,16 @@ export class DeskTimer {
       }
     }
     const held = motion.on.every((at) => at != null && at >= (motion.off ?? now) - 1000)
+    motion.held = held
     motion.shown = motion.off != null && held && (motion.shown || up > 0.3)
-    if (motion.proof >= 1 && held) {
+    if (motion.carried >= 1 && held) {
       this.start(motion.off, true)
       return this.result('start', solving, motion.off)
     }
     // Hands can wait on the cube. After ten seconds it may have been turned.
     const lost = !held && now - motion.seen > 600
     // A cube held up without both hands on it is no start either.
-    const idle = motion.proof >= 1 && now - motion.off > 3000
+    const idle = !held && motion.proof >= 1 && now - motion.off > 3000
     if (lost || idle || now - motion.at > 10000) return this.reset(waiting)
     return motion.shown
       ? { ...this.result('ready', starting), sinceMs: motion.off }
@@ -447,6 +450,8 @@ export class DeskTimer {
       // The time since the last picture counts only if the cube was up in both.
       const gain = !motion.up ? -1 / 600 : !before ? 0 : up > 0.3 ? 1 / 600 : 1 / 1200
       motion.proof = Math.max(0, motion.proof + passed * gain)
+      // A second hand can come late, but what one hand did alone is no start.
+      if (gain < 0 || motion.held) motion.carried = Math.max(0, motion.carried + passed * gain)
       // A cube moved about low for longer was not being lifted yet.
       if (motion.proof === 0) motion.off = Math.max(motion.off, now - 1000)
       return
@@ -454,7 +459,7 @@ export class DeskTimer {
     // One odd outline does not put the cube down.
     if (motion.off == null || motion.back) {
       motion.off = null
-      motion.proof = 0
+      motion.proof = motion.carried = 0
       motion.rested = now
     }
     motion.back = true
