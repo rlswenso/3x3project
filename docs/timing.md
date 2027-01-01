@@ -57,12 +57,13 @@ The clock on the page runs dimmed from that time once the cube has been more tha
 
 - Lifting the cube in both hands to inspect it, for more than about half a second, looks the same as a start. Use Finish, New solve and scan again.
 - Pushing the cube about 1.5 cubies or more away from the camera in one go and holding it there can start the clock, since one camera cannot tell it from a lift. Sometimes a cube held tilted with an edge off the desk for over a second is enough.
-- For the same reason a cube raised by less than about 1.5 cubies and held still there can count as resting on the desk. It starts once it is raised further, and the time is then from that second rise.
+- For the same reason a cube raised by less than about 1.5 cubies and held still there can count as resting on the desk. In generated views, 17 of 40 lifts of 1 to 1.5 cubies held still were missed. The start comes once the cube is raised further, and is then usually timed from that second rise: up to 1.2 s late when a cube raised by 0.5 to 1 cubie waits there for 1 s.
+- With both hands on the cube, a hand that is hidden for more than 1 s before the lift and never seen again loses the start. If the hand shows again once the cube is up, the start is found, with the right time.
 - A cube shifted and lifted within about 250 ms of the shift can be timed from the shift, up to half a second early.
-- A cube turned on the desk by the hands that then lift it keeps the pose from before the turn.
+- A cube turned on the desk by the hands that then lift it keeps the pose from before the turn. If one layer is turned there, the cube no longer matches the scan: the analysis reports "Starting view not verified" and gives no moves.
 - A solve done on the desk without lifting the cube does not start. It looks the same as handling the cube before a solve. Start manually.
 - A lift toward a camera that looks steeply down may not be seen.
-- After 10 s with the hands on the cube, rest both hands again.
+- Hands that stay on the cube for more than 10 s before the lift lose the start. In generated views, lifts after 12 s were all missed. Rest both hands beside the cube again and wait for Ready.
 
 During descent, the worker may report only one hand. After a confirmed pickup, this hand can provide contact evidence only if it overlaps the raised silhouette and stays on the same side through a measured descent. The lower edge must come down at least 0.20 cube edge and the center at least 0.15. The last elevated overlap may precede desk contact by up to 750 ms. Gaps in the observed hand trajectory may not exceed 100 ms. A stable contact requires repeated overlaps spanning at least 30 ms. Within 250 ms of the last overlap the observed hand must move out at least 0.15 edge with a gap over 0.20, and **both** hands must return and stay clear for 130 ms. The normal stationary placement and sticker lattice checks still apply. A lone hand cannot supply either timing endpoint by itself.
 
