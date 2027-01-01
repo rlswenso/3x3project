@@ -180,6 +180,9 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
   // user releases or discards that video.
   let current, warm, last
   let selection = 0
+  // Analyze now and Next solve appear where Finish manually was. They take no
+  // click for a moment, so that a fast second click there does nothing.
+  let settling
   const main = document.querySelector('main')
   const { refresh, select } = devices(camera)
   const show = (id, visible) => {
@@ -188,7 +191,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
   // The only place that shows what is kept, so the page cannot offer a pair that
   // is gone or hide that one is still there.
   function showKept() {
-    show('saveAgain', last && (!current || current.needsFrames))
+    show('saveAgain', last && last.blob !== current?.blob)
     text($('privacy'), current?.blob || last ? 'Temporary video · Local only' : 'Local only · No audio')
   }
   function forgetSaved() {
@@ -207,6 +210,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     warm = null
     current?.close()
     current = null
+    settling = clearTimeout(settling)
     releaseVideo()
     delete main.dataset.solve
     $('events').replaceChildren()
@@ -327,15 +331,20 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
   // The recording itself, not the review player, so that saving works while
   // the analysis runs and does not load the video a second time.
   const saveBlob = (blob, stamp) => download(blob, 'solve', videoType(blob), stamp)
-  // Both files of one solve carry the same time, and open together later.
-  function savePair() {
-    download(last.report, 'diagnostics', '.json', last.stamp)
+  // Both files of one solve carry the same time, and open together later. Chrome
+  // may let only the first download of a click through, so a repeated save asks
+  // for the video first: after two clicks both files have arrived.
+  function savePair(again) {
+    const saveReport = () => download(last.report, 'diagnostics', '.json', last.stamp)
+    if (!again) saveReport()
     saveBlob(last.blob, last.stamp)
+    if (again) saveReport()
   }
   $('saveRecording').onclick = () => {
     const { blob } = current
-    last = { report: report(), blob, stamp: timeStamp() }
-    savePair()
+    const again = last?.blob === blob
+    last = { report: report(), blob, stamp: again ? last.stamp : timeStamp() }
+    savePair(again)
     const { stamp } = last
     current.update(
       'held',
@@ -345,7 +354,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
         (current.savable ? '' : ' This pair may not reopen.'),
     )
   }
-  $('saveAgain').onclick = () => last && savePair()
+  $('saveAgain').onclick = () => last && savePair(true)
   $('analyzeNow').onclick = () => current.analyze()
   $('saveVideo').onclick = () => {
     if (!current?.blob || current.imported) return
@@ -467,6 +476,13 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     $('saveRecording').disabled = !s.kept
     show('analyzeNow', held)
     if (held) text($('newSolve'), 'Next solve')
+    if (!held) settling = clearTimeout(settling)
+    else if (settling === undefined)
+      settling = setTimeout(() => {
+        settling = null
+        render()
+      }, 400)
+    $('analyzeNow').disabled = $('newSolve').disabled = !!settling
     text($('analyze'), s.hold ? 'Use these times' : 'Analyze')
     show('notice', true)
     const hint = review ? reviewHint(s) : s.hint

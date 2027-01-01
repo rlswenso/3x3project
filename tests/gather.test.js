@@ -131,8 +131,9 @@ async function solve(frames) {
   Object.assign(s, { phase: 'running', epoch: 600, start: 1000, startMs: 400, method: 'automatic' })
   return { s, video }
 }
+// A repeated save asks for the video first.
 const pair = async () => {
-  const [report, video] = downloads.splice(0)
+  const [report, video] = downloads.splice(0).sort((a, b) => a.name.localeCompare(b.name))
   return { report, video, data: JSON.parse(await report.blob.text()) }
 }
 afterEach(() => {
@@ -329,6 +330,48 @@ test('a requested download is not called certain, and can be repeated until the 
   assert.ok(!shown('saveAgain'))
 })
 
+// Chrome may let only the first download of a click through.
+test('with one download per click, a second save brings the missing video', async () => {
+  for (const second of ['saveRecording', 'saveAgain']) {
+    open()
+    gather(true)
+    const { video } = await held()
+    const arrived = []
+    const click = (id) => {
+      element(id).onclick()
+      arrived.push(downloads.splice(0)[0])
+    }
+    click('saveRecording')
+    if (second === 'saveAgain') element('newSolve').onclick()
+    click(second)
+    const [report, copy] = arrived
+    const [, stamp] = report.name.match(/^diagnostics-(.*Z)\.json$/)
+    assert.equal(copy.name, 'solve-' + stamp + '.webm')
+    assert.equal(copy.blob, video)
+    const { startMs, endMs } = readAttempt(JSON.parse(await report.blob.text()), await inspect(copy.blob))
+    assert.deepEqual([startMs, endMs], [400, 1900])
+  }
+})
+
+test('the saved pair is offered while another video is open', async () => {
+  const calls = open()
+  gather(true)
+  const { video } = await held()
+  element('saveRecording').onclick()
+  assert.ok(!shown('saveAgain'))
+  element('newSolve').onclick()
+  calls.scanAgain()
+  element('videoFile').files = [await recording()]
+  element('videoFile').onchange()
+  await until(() => panel.current.phase === 'trim')
+  assert.ok(shown('saveAgain'))
+  downloads = []
+  element('saveAgain').onclick()
+  assert.equal((await pair()).video.blob, video)
+  element('newSolve').onclick()
+  assert.ok(shown('saveAgain'))
+})
+
 test('the switch is disabled while it cannot change what happens to the solve', async () => {
   open()
   gather(true)
@@ -448,7 +491,7 @@ test('Remove video also releases the saved copy of that video, but not of anothe
   assert.ok(shown('saveAgain'))
   downloads = []
   element('saveAgain').onclick()
-  assert.equal(downloads[1].blob, saved.video)
+  assert.equal(downloads[0].blob, saved.video)
 })
 
 test('the question names only what exists', async () => {
@@ -489,6 +532,33 @@ test('leaving the page drops the saved pair and its button together', async () =
     assert.ok(!shown('saveAgain'))
     assert.match(element('privacy').textContent, /Local only · No audio/)
   }
+})
+
+// They appear where Finish manually was, so a fast second click would land on them.
+test('Analyze now and Next solve take no click in the moment they appear', async () => {
+  const off = () => [!!element('analyzeNow').disabled, !!element('newSolve').disabled]
+  open()
+  gather(true)
+  const { s } = await held()
+  assert.ok(shown('analyzeNow') && shown('newSolve'))
+  assert.deepEqual(off(), [true, true])
+  assert.equal(element('saveRecording').disabled, false)
+  await until(() => !element('newSolve').disabled)
+  assert.deepEqual(off(), [false, false])
+  s.notify()
+  assert.deepEqual(off(), [false, false])
+  s.close()
+
+  // A solve that is analyzed right away never waits, not even after one that did.
+  const calls = open()
+  await held()
+  element('newSolve').onclick()
+  calls.scanAgain()
+  gather(false)
+  const next = await solve()
+  await next.s.finish(2500, 'manual')
+  assert.equal(next.s.phase, 'analysis')
+  assert.ok(shown('newSolve') && !element('newSolve').disabled)
 })
 
 test('the page uses one spelling of analyze', async () => {
