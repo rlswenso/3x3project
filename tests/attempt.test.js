@@ -177,6 +177,31 @@ test('the clock runs from a candidate lift before it is confirmed, and returns t
   assert.match(back.s.hint, /^Pick the cube up/)
 })
 
+test('a candidate lift ends with Ready, however the attempt leaves it', async () => {
+  for (const [name, leave, phase] of [
+    ['time marked by hand', (s) => s.markLater(), 'stopping'],
+    ['manual start', (s) => s.begin(800, 'manual'), 'running'],
+    ['camera closed', (s) => s.interrupted(), 'failed'],
+    ['recorder failure', (s) => s.failure(new Error('codec')), 'failed'],
+    ['new solve', (s) => s.close(), 'ready'],
+  ]) {
+    const { s } = lifted(650, 700, 750)
+    assert.notEqual(s.since, null, name)
+    s.capture = { stop: async () => new Blob(['video']), discard() {} }
+    s.matchedAt = performance.now()
+    const seen = []
+    s.notify = () => seen.push(s.since)
+    const left = leave(s)
+    assert.equal(s.phase, phase, name)
+    assert.equal(s.since, null, name)
+    await left
+    assert.ok(
+      seen.every((since) => since === null),
+      name,
+    )
+  }
+})
+
 test('the opening pose is that of the cube at rest, not as it is turned in the hands', async (t) => {
   const original = globalThis.Worker
   t.after(() => {

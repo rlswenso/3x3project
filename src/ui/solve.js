@@ -328,7 +328,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     }
   }
   // A candidate start runs dimmed until the lift is confirmed, or back to zero.
-  const pending = () => current.start == null && current.since != null
+  const pending = () => current.phase === 'ready' && current.since != null
   function drawClock() {
     drawTime(current.clock(performance.now()), pending())
     $('timer').classList.toggle('pending', pending())

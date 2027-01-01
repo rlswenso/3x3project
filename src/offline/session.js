@@ -83,6 +83,8 @@ export class Solve {
   }
   update(phase, hint = '') {
     if (this.closed) return
+    // A candidate start belongs to Ready, however the attempt leaves it.
+    if (phase !== 'ready') this.since = null
     this.phase = phase
     this.hint = hint
     this.notify()
@@ -100,7 +102,6 @@ export class Solve {
     this.handFrames = null
     // Never infer motion across two different ways of locating the hands.
     this.beforeFallback = this.timer.stats
-    this.since = null
     this.timer = new DeskTimer()
     if (this.start != null) {
       this.handStats.interruptedDuringSolve = true
@@ -135,7 +136,6 @@ export class Solve {
     if (!this.needsFrames || this.closed) return
     const limit = this.timer.patience
     if (!interrupted && (this.phase !== 'ready' || now - this.metrics.lastObservation <= limit)) return
-    this.since = null
     this.ignoreThrough = now
     this.metrics.interruptions++
     this.matchedAt = -Infinity
@@ -447,6 +447,7 @@ export class Solve {
   close() {
     this.handFrames?.close()
     this.closed = true
+    this.since = null
     this.stopWorker()
     this.capture?.discard()
     this.capture = this.stream = this.blob = null
