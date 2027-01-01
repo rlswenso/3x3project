@@ -42,22 +42,27 @@ A start is the **cube** leaving the desk in both hands. Hand movement neither st
 - **Ready** needs one silhouette within 0.30 of the match, both hands clear and low beside it, and both palms within 0.10 of the first picture of the rest. The rest must last 150 ms to ask for recording and 300 ms after the recorder answers.
 - **Ready ends** when the cube moves by more than 0.10 with the hands at rest or clear of it, when a landmark stays on the cube for 300 ms with the palms at rest, or when the pair or the silhouette is missing for 140 ms.
 - **A reach** begins when the hands leave their rest, and ends Ready only after 10 s, or after 600 ms without a hand at the cube. Hands that stay still and clear for 150 ms have a new resting place and keep Ready. Hands may wait on the cube.
-- **Both hands on the cube** means each was seen within 0.20 of it, or within half its resting distance, no more than 1,000 ms before the cube left its place, or later. A hand seen more than 0.35 away again does not count. Hands may be hidden in between, and one may arrive late.
+- **A new resting place.** Hands often shift the cube a little as they grip it. A cube that keeps its height within 0.08 for 250 ms, no higher than a push along the desk by one cubie can bring it, rests there. Every lift is judged and timed from the latest resting place, so a shift neither starts the clock nor dates the start back. That height is 0.22 to 0.30, depending on how steeply the camera looks down. Sideways movement never counts.
+- **Both hands on the cube** means each came from its rest to within 0.20 of the cube, or within half its resting distance, no more than 1,000 ms before the cube left its place, or later. Once the cube is 0.22 up, a visible hand must touch it or have gone up with it by at least 0.4 of its rise. So a hand that only rests beside the cube does not count, and one hand alone does not start, as before. A hand seen more than 0.35 away again does not count. Hands may be hidden in between, and one may arrive late.
 - **The cube is up** by the smaller rise of its top and its bottom. Fingers can hide the lower edge and a tilt can raise the upper one, so one edge is not enough. Separate pieces of the silhouette count together.
 - **Toward the camera** the cube rises little but grows. Only width beyond the diagonal of a resting cube counts, so a turn on the desk adds nothing. It is converted to a distance with a usual webcam focal length, half of which makes up for the drop in the picture.
-- **Start** needs 600 ms with the cube more than 0.30 up, or 1,200 ms more than 0.22 up or 0.15 by growth. Both add up, and time lower than that counts back down. The cube back within 0.08 of its rest in two pictures running starts over, so a cube raised for a moment and put back is not a start, and the next lift has its own time.
+- **Start** needs 600 ms with the cube more than 0.30 up, or 1,200 ms more than 0.22 up or 0.15 by growth. Both add up, and time lower than that counts back down at the rate of the faster one. The cube back within 0.08 of its rest in two pictures running starts over, so a cube raised for a moment and put back is not a start, and the next lift has its own time.
 - **A pause in the pictures** of up to 600 ms keeps the lift but adds at most 100 ms to it. It can delay a start, not confirm one.
-- **The time** is halfway between the last picture with the cube in its place and the first with it more than 0.08 off it.
+- **The time** is halfway between the last picture with the cube in its place and the first with it more than 0.08 off it. Time spent moving low counts for at most 1,000 ms.
+- **The opening pose** is the last one matched before the hands left their rest, since the cube can be turned in the hands before the start is confirmed. If the reach ends without a start, matching sets it again. A manual start takes the latest match.
 
-The clock on the page runs dimmed from that time once the cube has been more than 0.30 up with both hands on it. Nothing else happens before the start is confirmed.
+The clock on the page runs dimmed from that time once the cube has been more than 0.30 up with both hands on it. The status then reads "Starting…" instead of "Ready", and the clock's label says that the start is not confirmed yet. Nothing else happens before the start is confirmed.
 
 #### Known limits
 
 - Lifting the cube in both hands to inspect it, for more than about half a second, looks the same as a start. Use Finish, New solve and scan again.
-- Pushing the cube two cubies or more away from the camera and holding it there can start the clock, since one camera cannot tell it from a lift. Sometimes one cubie, or a cube held tilted with an edge off the desk for over a second, is enough.
+- Pushing the cube about 1.5 cubies or more away from the camera in one go and holding it there can start the clock, since one camera cannot tell it from a lift. Sometimes a cube held tilted with an edge off the desk for over a second is enough.
+- For the same reason a cube raised by less than about 1.5 cubies and held still there can count as resting on the desk. It starts once it is raised further, and the time is then from that second rise.
+- A cube shifted and lifted within about 250 ms of the shift can be timed from the shift, up to half a second early.
+- A cube turned on the desk by the hands that then lift it keeps the pose from before the turn.
 - A solve done on the desk without lifting the cube does not start. It looks the same as handling the cube before a solve. Start manually.
 - A lift toward a camera that looks steeply down may not be seen.
-- After 10 s with the hands on the cube, or 3 s with it just off the desk, rest both hands again.
+- After 10 s with the hands on the cube, rest both hands again.
 
 During descent, the worker may report only one hand. After a confirmed pickup, this hand can provide contact evidence only if it overlaps the raised silhouette and stays on the same side through a measured descent. The lower edge must come down at least 0.20 cube edge and the center at least 0.15. The last elevated overlap may precede desk contact by up to 750 ms. Gaps in the observed hand trajectory may not exceed 100 ms. A stable contact requires repeated overlaps spanning at least 30 ms. Within 250 ms of the last overlap the observed hand must move out at least 0.15 edge with a gap over 0.20, and **both** hands must return and stay clear for 130 ms. The normal stationary placement and sticker lattice checks still apply. A lone hand cannot supply either timing endpoint by itself.
 
