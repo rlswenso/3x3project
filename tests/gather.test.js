@@ -255,3 +255,25 @@ test('the switch lasts for the page session and may change until the solve ends'
   assert.equal(s.phase, 'analysis')
   assert.equal(s.hold, false)
 })
+
+// What Chrome does when the user blocks cookies.
+test('blocked storage leaves the page working, with the switch kept in memory', async (t) => {
+  const usual = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+  t.after(() => Object.defineProperty(globalThis, 'sessionStorage', usual))
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true,
+    get() {
+      throw new DOMException('Access is denied for this document.', 'SecurityError')
+    },
+  })
+  element('gather').checked = true
+  open()
+  assert.equal(element('gather').checked, false)
+  gather(true)
+  const { s } = await solve()
+  await s.finish(2500, 'automatic')
+  await until(() => s.kept)
+  assert.equal(s.phase, 'held')
+  element('newSolve').onclick()
+  assert.equal(element('gather').checked, true)
+})

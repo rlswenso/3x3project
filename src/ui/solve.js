@@ -46,6 +46,23 @@ function devices(camera) {
   return { refresh, select }
 }
 
+// Reading or writing storage throws when the user blocks cookies in Chrome.
+// The switch then lasts as long as the page.
+function gatherStored() {
+  try {
+    return sessionStorage.getItem('gather') === 'on'
+  } catch {
+    return false
+  }
+}
+function storeGather(on) {
+  try {
+    sessionStorage.setItem('gather', on ? 'on' : 'off')
+  } catch {
+    // The checkbox itself still holds the choice.
+  }
+}
+
 const timeStamp = () => new Date().toISOString().replace(/[:.]/g, '-')
 function download(blob, name, extension, stamp = timeStamp()) {
   const link = document.createElement('a')
@@ -205,10 +222,10 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
   }
   // Temporary, for collecting recordings. Kept for this tab only.
   show('gatherSwitch', !legacy)
-  $('gather').checked = sessionStorage.getItem('gather') === 'on'
+  $('gather').checked = gatherStored()
   $('gather').onchange = () => {
     const { checked } = $('gather')
-    sessionStorage.setItem('gather', checked ? 'on' : 'off')
+    storeGather(checked)
     // A solve that already ended keeps the way it ended.
     if (current?.needsFrames) current.hold = checked
   }
