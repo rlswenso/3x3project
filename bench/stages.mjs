@@ -159,23 +159,27 @@ async function run(spec, observe, { Analysis, decodeSolve, decodeSpan }) {
           const log = { initialState, elapsedMs, events: lost }
           return queueMicrotask(() => worker.onmessage({ data: { log, stats: {}, media: {} } }))
         }
+        const name = settings.span ? 'spans' : 'stage ' + (analysis.stage + 1)
+        // A backward search is started after the forward one of its stage has ended
+        // only if it needs the state that one found. The app then waits as well.
+        const waited = !settings.span && timed.some((t) => t.name === name && t.direction === 'forward')
         queue = queue.then(async () => {
           if (worker.ended) return
           // The limit of the app would end a long clip at a point that depends on this
           // machine, and here the two searches of a pair do not run side by side.
           clearTimeout(analysis.timer)
-          const [cpu, reading] = [process.cpuUsage(), readMs]
+          const [cpu, reading, began] = [process.cpuUsage(), readMs, performance.now()]
           const search = settings.span ? decodeSpan : decodeSolve
           const data = await search({ frames }, options, settings).catch((error) => ({
             error: error?.message || String(error) || 'failed',
           }))
-          const name = settings.span ? 'spans' : 'stage ' + (analysis.stage + 1)
+          const spentMs = performance.now() - began - (readMs - reading)
           // A search that failed did not read all it was meant to: say so, do not count it.
           if (data.error) failed.push(name + ': ' + data.error)
           ;(searched[name] ??= []).push(data.error ? null : drawn.size)
           const { user, system } = process.cpuUsage(cpu)
           const run = { name, direction: settings.backward ? 'backward' : 'forward', pictures: drawn.size }
-          run.seconds = data.error ? null : (data.wallMs - (readMs - reading)) / 1000
+          Object.assign(run, { failed: !!data.error, waited, seconds: spentMs / 1000 })
           run.cpuSeconds = (user + system) / 1e6
           timed.push({ ...run, pace: data.pace, profile: data.profile })
           if (spec.detail) console.error(new Date().toTimeString().slice(0, 8), searchLine(timed.at(-1)))
@@ -205,52 +209,69 @@ export const line = ({ events }) =>
     .map((e) => (e.type === 'finish' ? 'verified ' + e.verified : (e.move ?? e.type) + '@' + e.atMs))
     .join(' ')
 
-const searchLine = ({ name, direction, pictures, seconds, cpuSeconds, pace, profile }) => {
-  const total = `${name} ${direction}: ${pictures} pictures, ${seconds?.toFixed(1)} s, ${cpuSeconds.toFixed(1)} s CPU`
+const searchLine = ({ name, direction, pictures, failed, seconds, cpuSeconds, pace, profile }) => {
+  const total = `${name} ${direction}: ${pictures} pictures, ${failed ? 'failed after ' : ''}${seconds.toFixed(1)} s, ${cpuSeconds.toFixed(1)} s CPU`
   if (!pace) return total
   const each = pace.ms.map((ms, i) => Math.round(ms / Math.max(1, pace.frames[i])))
   const { candidates, steps } = profile
   return `${total}, by tenth: ${each.join(' ')} ms per picture, ${pace.kept.join(' ')} states kept, ${pace.held.join(' ')} held, ${Math.round(candidates / Math.max(1, steps))} candidates per picture`
 }
 
-// What a whole solve cost, and what the join held after each stage.
-function details({ clip, timed, drawMs, joins, log, score }) {
+/**
+ * How long each stage would take in the app, which runs its two directions side by
+ * side. A backward search that waited for the forward one comes on top of the slower.
+ */
+export function stageSeconds(timed) {
+  const names = [...new Set(timed.map((t) => t.name))]
+  return names.map((name) => {
+    const [together, after] = [false, true].map((waited) =>
+      timed.filter((t) => t.name === name && t.waited === waited).map((t) => t.seconds),
+    )
+    return Math.max(0, ...together) + after.reduce((a, b) => a + b, 0)
+  })
+}
+
+/** What a whole solve cost, and what the join held after each stage, line by line. */
+export function details({ clip, timed, drawMs, joins, log, score }) {
+  const lines = []
   const { truth, endMs, drop, covers } = clip
   const lengths = truth.filter((t) => !t.move.endsWith('2')).map((t) => t.to - t.from)
-  const quick = lengths.filter((ms) => ms <= 80).length
-  console.log(
-    `   ${(endMs / 1000).toFixed(1)} s, ${truth.length} turns, ${quick} quarter turns of ${Math.round(Math.min(...lengths))} to 80 ms, drawn in ${Math.round(drawMs / 1000)} s`,
+  const quick = lengths.filter((ms) => ms <= 80)
+  const fast = quick.length
+    ? `${quick.length} quarter turns of ${Math.round(Math.min(...quick))} to 80 ms`
+    : 'no quarter turn of 80 ms or less'
+  lines.push(
+    `   ${(endMs / 1000).toFixed(1)} s, ${truth.length} turns, ${fast}, drawn in ${Math.round(drawMs / 1000)} s`,
   )
   for (const { from, to } of drop ? [...covers, drop] : covers) {
     const hidden = truth.filter((t) => t.to > from && t.from < to).map((t) => t.move)
-    console.log(
+    lines.push(
       `   out of sight ${Math.round(from)} to ${Math.round(to)} ms: ${hidden.join(' ') || 'no turn'}`,
     )
   }
-  for (const run of timed) console.log('   ' + searchLine(run))
-  // The app runs the two directions of a stage side by side, here they take turns.
-  const names = [...new Set(timed.map((t) => t.name))]
-  const slowest = (n) => Math.max(...timed.filter((t) => t.name === n).map((t) => t.seconds ?? 0))
-  if (!names.includes('spans'))
-    console.log(
-      `   slower direction of each stage: ${names.map((n) => Math.round(slowest(n)) + ' s').join(', ')}`,
-    )
+  for (const run of timed) lines.push('   ' + searchLine(run))
+  // The searches take turns here. Spans run between the stages, so leave those out.
+  if (!timed.some((t) => t.name === 'spans')) {
+    const each = stageSeconds(timed).map((s) => Math.round(s) + ' s')
+    lines.push(`   each stage with its directions side by side: ${each.join(', ')}`)
+  }
   for (const { stage, after, confirmed, gaps, verified, firstRejected, dropped } of joins) {
     const why = firstRejected
-      ? `, first refused join ${firstRejected.reason} at turn ${firstRejected.index}`
+      ? `, first refused join ${firstRejected.reason} after ${firstRejected.index} groups of turns, ${firstRejected.fromMs} to ${firstRejected.toMs} ms`
       : ''
     const { runs, turns, voided, fromMs, toMs, list } = dropped
     const rivals = list.filter((r) => r.rival).length
     const left = runs ? ` from ${fromMs} to ${toMs} ms, ${rivals} of the runs beside logged turns` : ''
-    console.log(
+    lines.push(
       `   after stage ${stage} ${after}: ${confirmed} turns, ${gaps} gaps, verified ${verified}${why}; left out ${turns} agreed turns in ${runs} runs${left}, ${voided} voided`,
     )
   }
   const { right, visible, missed, silent, wrong, gaps } = score.ordered
   const { verified } = log.events.at(-1)
-  console.log(
+  lines.push(
     `   log: ${right} of ${visible} turns right, ${missed} missing in ${gaps} gaps, ${silent} missing without a gap, ${wrong} wrong, ${score.recoveryErrors} wrong states, verified ${verified}`,
   )
+  return lines
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -267,7 +288,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(name, '|', clip.script, '|', clip.times.length, 'pictures')
     console.log('  ', line(log))
     console.log('  ', JSON.stringify(searched), JSON.stringify({ missing, wrong, wrongStates }))
-    if (spec.detail) details(result)
+    if (spec.detail) for (const text of details(result)) console.log(text)
     for (const error of failed) console.log('   search failed,', error)
     if (failed.length) process.exitCode = 1
   }

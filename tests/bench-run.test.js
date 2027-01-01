@@ -79,7 +79,7 @@ test(
   'a dropped cube leaves the picture and is seen again, solved, on large pictures',
   { skip },
   async () => {
-    const { stages } = await import('../bench/stages.mjs')
+    const { stages, details } = await import('../bench/stages.mjs')
     const spec = {
       width: 1280,
       height: 400,
@@ -90,13 +90,16 @@ test(
       seed: 1204,
       moves: 'R U',
     }
-    const { failed, joins, log, score, clip } = await stages({ ...spec, dropMs: 600 })
+    const result = await stages({ ...spec, dropMs: 600 })
+    const { failed, joins, log, score, clip } = result
     assert.deepEqual(failed, [])
     assert.deepEqual([score.ordered.right, score.ordered.wrong, score.ordered.silent], [2, 0, 0])
     // The loss is after the last turn, and it is what keeps the log unverified.
     assert.equal(log.events.at(-1).verified, false)
     assert.equal(joins[0].firstRejected.reason, 'visibility-loss')
     assert.ok(joins[0].firstRejected.firstLoss.toMs >= clip.drop.to - 100)
+    const text = details({ ...result, timed: [] }).join('\n')
+    assert.match(text, /first refused join visibility-loss after 2 groups of turns, \d+ to \d+ ms;/)
   },
 )
 
@@ -127,10 +130,52 @@ test('the fingerprint run finishes the searches of a short clip', { skip }, asyn
 
 test('the stage count ends with an error when a search failed', { skip }, () => {
   // A cube this small is never located.
-  const { status, stdout } = bench('stages.mjs', JSON.stringify({ ...tiny, scale: 3 }))
+  const { status, stdout } = bench('stages.mjs', JSON.stringify({ ...tiny, scale: 3, detail: true }))
   assert.match(stdout, /search failed, stage 1: /)
   assert.equal(status, 1)
+  // The longer report says how long a failed search took. Neither turn is a quick one.
+  assert.match(stdout, /stage 1 forward: \d+ pictures, failed after \d+\.\d s, /)
+  assert.match(stdout, /2 turns, no quarter turn of 80 ms or less, /)
+  assert.doesNotMatch(stdout, /undefined|NaN|Infinity/)
 })
+
+test(
+  'a backward search that waits for the forward one adds to the time of its stage',
+  { skip },
+  async () => {
+    const { stages, stageSeconds } = await import('../bench/stages.mjs')
+    // The first backward search sees only blank pictures. When the forward one has
+    // ended, the app starts it again from the state that one found.
+    const data = new Uint8ClampedArray(4 * tiny.width * tiny.height).fill(120)
+    let ended = 0
+    let kept
+    const { timed } = await stages(tiny, ({ analysis }) => {
+      const { frames } = analysis.blob
+      ended++
+      if (ended === 1) {
+        kept = frames.splice(0)
+        for (const { pts, displayWidth, displayHeight } of kept)
+          frames.push({ pts, displayWidth, displayHeight, data })
+      }
+      if (ended === 2) frames.splice(0, frames.length, ...kept)
+      if (ended === 3) analysis.settle()
+    })
+    const [forward, missed, again] = timed
+    assert.deepEqual(
+      timed.map((t) => [t.name, t.direction, t.failed, t.waited]),
+      [
+        ['stage 1', 'forward', false, false],
+        ['stage 1', 'backward', true, false],
+        ['stage 1', 'backward', false, true],
+      ],
+    )
+    assert.deepEqual(stageSeconds(timed), [Math.max(forward.seconds, missed.seconds) + again.seconds])
+    // Side by side the slower one counts, also when it failed.
+    const run = (name, waited, seconds) => ({ name, waited, seconds })
+    const list = [run('stage 1', false, 9), run('stage 1', false, 2), run('stage 1', true, 5)]
+    assert.deepEqual(stageSeconds([...list, run('stage 2', false, 3), run('stage 2', false, 4)]), [14, 4])
+  },
+)
 
 test(
   'every search reports a pace for each tenth of its clip, and the statistics keep it',
