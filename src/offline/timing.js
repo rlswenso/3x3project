@@ -389,7 +389,7 @@ export class DeskTimer {
       // that, one that came to the cube from its rest counts until it is seen
       // away again, since the cube or the other hand can hide it from then on.
       const along = up > 0.22 ? hand.gap < 0.05 || motion.palms[i].y - hand.y > 0.4 * up * size : null
-      if (hand.gap > 0.35 || along === false) motion.on[i] = null
+      if (along === false || (!near && hand.gap > 0.35)) motion.on[i] = null
       else if (near && (along || distance(hand, rest.pair[i]) > 0.1 * size)) motion.on[i] = now
     }
     if (pair) {

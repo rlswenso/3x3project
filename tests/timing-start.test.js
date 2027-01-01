@@ -362,6 +362,19 @@ test('hands hidden around the grip do not lose the start', () => {
   }
 })
 
+test('a hand hidden on its way to the cube does not lose the start', () => {
+  // Last seen 0.45 from the cube, after more than half of its way.
+  const far = { dx: 2.3, dy: 0.67 }
+  const { ready, play, starts } = trial(60)
+  ready(far)
+  play(583, 2600, (ms) => {
+    const options = lift({ from: far, hold: 100 })(ms)
+    const hands = landmarks({ ...options, size: 60 })
+    return [options, options.dx < 1.66 ? [hands[0]] : hands]
+  })
+  near(starts, 883, 'hidden on the way')
+})
+
 test('the second hand can come late', () => {
   for (const late of [300, 600, 900]) {
     const { ready, play, starts } = trial()
