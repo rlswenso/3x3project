@@ -161,7 +161,8 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
     decoder.step(picture.large, at)
     blank?.observe(picture.large, at, decoder.search)
     frames++
-    const covered = Math.max(0, Math.min(1, (at - first) / (last - first)))
+    // A solve that ends as it starts has no length: its one picture is 0 / 0, the start.
+    const covered = Math.max(0, Math.min(1, (at - first) / (last - first) || 0))
     pace.add(covered, decoder.search.heldUntil == null ? decoder.search.rows.length : null)
     if (performance.now() - reported < REPORT_MS) return
     reported = performance.now()

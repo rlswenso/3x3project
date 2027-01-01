@@ -58,7 +58,8 @@ export function searchPace(now = () => performance.now()) {
   return {
     add(covered, kept) {
       const at = now()
-      const i = Math.min(PARTS - 1, Math.floor(PARTS * covered))
+      // Statistics must never stop a search: anything but a share above 0 is the start.
+      const i = covered > 0 ? Math.min(PARTS - 1, Math.floor(PARTS * covered)) : 0
       while (parts.length <= i) parts.push({ ms: 0, frames: 0, held: 0, kept: 0 })
       const part = parts[i]
       part.ms += at - last

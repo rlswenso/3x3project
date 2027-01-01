@@ -37,7 +37,7 @@ const pictures = {
 const drawn = new Set()
 
 let loaded
-const modules = () => (loaded ??= load())
+export const modules = () => (loaded ??= load())
 async function load() {
   globalThis.generatedPictures = pictures
   globalThis.OffscreenCanvas = class {

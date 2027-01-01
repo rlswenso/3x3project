@@ -6,6 +6,7 @@ import { execFile, spawnSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import nodeModule from 'node:module'
 import { fileURLToPath } from 'node:url'
+import { solveClip } from './fixtures/solve-clip.js'
 
 const skip = !nodeModule.registerHooks && 'the bench scripts need Node 22.15 or newer'
 // FIT_CACHE and FIT_PROFILE of the caller must not reach the scripts.
@@ -103,7 +104,30 @@ test('the pace counts the pictures under a cover as held, and no others', { skip
   for (const { frames, held, kept } of seen) {
     const shown = JSON.stringify({ frames, held, kept })
     // The cover slides in during the fourth tenth and out during the seventh.
-    for (const i of [4, 5]) assert.ok(held[i] === frames[i] && kept[i] === 0, shown)
+    for (const i of [4, 5]) assert.ok(frames[i] > 0 && held[i] === frames[i] && kept[i] === 0, shown)
     for (const i of [0, 1, 2, 7, 8, 9]) assert.ok(held[i] === 0 && kept[i] > 1, shown)
+  }
+})
+
+test('a search of a solve that ends as it starts still reports its pace', { skip }, async () => {
+  const { modules } = await import('../bench/stages.mjs')
+  const { decodeSolve, STAGES } = await modules()
+  const clip = solveClip(tiny)
+  const frames = clip.times.map((ms, i) => ({
+    ...{ pts: ms - clip.times[0], data: clip.render(i) },
+    ...{ displayWidth: clip.width, displayHeight: clip.height },
+  }))
+  const atRest = clip.times.findIndex((ms) => ms >= clip.endMs)
+  for (const [backward, index] of [
+    [false, 5],
+    [true, atRest],
+  ]) {
+    // One picture lies exactly on both marks.
+    const at = frames[index].pts
+    const options = { initialState: clip.initialState, colors: clip.colors, startMs: at, endMs: at }
+    const result = await decodeSolve({ frames }, options, { ...STAGES[0], backward })
+    // That picture is the start of the span. Those after it are past its end.
+    assert.ok(result.frames > 1)
+    assert.deepEqual(result.pace.frames, [1, 0, 0, 0, 0, 0, 0, 0, 0, result.frames - 1])
   }
 })

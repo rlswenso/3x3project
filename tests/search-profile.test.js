@@ -129,6 +129,14 @@ test('the pace of a search splits its clip into tenths and copies only known num
   assert.deepEqual(readPace(more, whole), more)
 })
 
+test('the pace counts a picture whose place in the clip is not a number from 0 to 1', () => {
+  const pace = searchPace(() => 0)
+  for (const covered of [NaN, -Infinity, -0.5, undefined, 1.5, Infinity]) pace.add(covered, 3)
+  const whole = pace.snapshot()
+  assert.deepEqual(whole.frames, [4, 0, 0, 0, 0, 0, 0, 0, 0, 2])
+  assert.deepEqual(readPace(whole), whole)
+})
+
 test('comparison totals count real evidence calls and a held cover never reuses the previous step', () => {
   const first = detectedFrame(renderFree(SOLVED))
   const camera = restingCamera(first, SOLVED, DEFAULT)
