@@ -8,43 +8,26 @@ import { readAttempt } from '../src/offline/diagnostics.js'
 import { inspect } from '../src/offline/media.js'
 import { draftLog } from '../src/offline/record.js'
 import { DEFAULT } from '../src/vision/colors.js'
+import { Element } from './fixtures/element.js'
 import { recording } from './fixtures/empty-video.js'
 
-const drawing = new Proxy({}, { get: () => () => ({ addColorStop() {} }) })
 let downloads = [],
   workers = [],
   questions = []
-class Element {
-  children = []
-  dataset = {}
-  textContent = ''
-  value = ''
-  getContext() {
-    return drawing
-  }
-  append(...nodes) {
-    this.children.push(...nodes)
-  }
-  replaceChildren(...nodes) {
-    this.children = nodes
-  }
-  querySelector() {
-    return null
-  }
-  getBoundingClientRect() {
-    return { top: 0 }
-  }
-  addEventListener() {}
-  setAttribute() {}
-  removeAttribute() {}
-  load() {}
-  pause() {}
+class Control extends Element {
   click() {
     if (this.download) downloads.push({ name: this.download, blob: urls.get(this.href) })
   }
 }
+const body = new Element()
 const elements = new Map()
-const element = (id) => elements.get(id) ?? elements.set(id, new Element()).get(id)
+function element(id) {
+  if (!elements.has(id)) {
+    elements.set(id, new Control())
+    body.append(elements.get(id))
+  }
+  return elements.get(id)
+}
 const stored = new Map()
 const urls = new Map()
 const pageEvents = new Map()
@@ -52,7 +35,7 @@ const fakes = {
   document: {
     getElementById: element,
     querySelector: (key) => (key === 'main[data-solve]' ? null : element(key.replace('#', ''))),
-    createElement: () => new Element(),
+    createElement: () => new Control(),
   },
   window: {
     matchMedia: () => ({ matches: true }),
@@ -154,6 +137,7 @@ test('with the switch off a finished solve is analyzed as before', async () => {
   assert.equal(analyses()[0].job.blob, video)
   assert.ok(shown('saveVideo') && shown('reviewActions') && shown('cancelAnalysis'))
   assert.ok(!shown('saveRecording') && !shown('analyzeNow'))
+  assert.equal(element('saveVideo').nextElementSibling, element('saveDiagnostics'))
 })
 
 for (const [how, end] of [
@@ -215,6 +199,7 @@ test('data gathering: Analyze now runs the normal analysis, and an unsaved solve
   assert.equal(blob, video)
   assert.deepEqual([options.initialState, options.startMs, options.endMs], [state, 400, 1900])
   assert.ok(shown('cancelAnalysis') && shown('saveVideo') && !shown('saveRecording'))
+  assert.equal(element('saveVideo').nextElementSibling, element('saveDiagnostics'))
   // Correcting the times afterwards analyzes again, as in the normal flow.
   element('cancelAnalysis').onclick()
   assert.equal(s.phase, 'review')
