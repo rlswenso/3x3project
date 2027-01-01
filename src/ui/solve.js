@@ -161,15 +161,38 @@ function metrics(s) {
   text($('mediaMetrics'), rows.join(' · '))
 }
 
+// What New solve would lose. Nothing is asked when this is null.
+function discardQuestion(s, saved) {
+  if (!s.recording && !s.blob && !s.log) return null
+  if (s.phase === 'analysis') return 'Stop the analysis and discard this attempt? Save it first if needed.'
+  if (s.hold) {
+    if (!s.blob)
+      return s.log ? 'Discard this attempt? Save the log first if needed.' : 'Discard this recording?'
+    if (!saved) return 'Discard this recording? Save it first if needed.'
+    return s.savable ? null : 'Discard this recording? The saved files may not open together again.'
+  }
+  return 'Discard this attempt and any temporary video? Save the log first if needed.'
+}
+
 export function solvePanel(camera, getInitial, render, reset, legacy) {
   // The last pair saved by data gathering. The page cannot see whether a download
-  // arrived, so the pair stays until the next recording has started.
+  // arrived, so the pair stays until the next recording has started, or until the
+  // user releases or discards that video.
   let current, warm, last
   let selection = 0
   const main = document.querySelector('main')
   const { refresh, select } = devices(camera)
   const show = (id, visible) => {
     $(id).hidden = !visible
+  }
+  // The only place that shows what is kept, so the page cannot offer a pair that
+  // is gone or hide that one is still there.
+  function showKept() {
+    show('saveAgain', last && (!current || current.needsFrames))
+    text($('privacy'), current?.blob || last ? 'Temporary video · Local only' : 'Local only · No audio')
+  }
+  function forgetSaved() {
+    if (last?.blob === current.blob) last = null
   }
   select.onchange = () => {
     if (current || !select.value) return
@@ -198,7 +221,6 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
       'cancelAnalysis',
       'saveRecording',
       'analyzeNow',
-      'saveAgain',
       'reviewActions',
       'playLog',
       'clip',
@@ -314,13 +336,12 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     const { blob } = current
     last = { report: report(), blob, stamp: timeStamp() }
     savePair()
-    current.saved = true
     const { stamp } = last
     current.update(
       'held',
       `Downloads requested: diagnostics-${stamp}.json and solve-${stamp}${videoType(blob)}. ` +
         'Check that both arrived. If not, allow multiple downloads in Chrome and save again. ' +
-        'This recording stays available until the next one starts.' +
+        'This recording stays available until you discard it or the next one starts.' +
         (current.savable ? '' : ' This pair may not reopen.'),
     )
   }
@@ -335,25 +356,18 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
   $('remove').onclick = () => {
     if (!confirm('Release this video and keep the replay? Original files are untouched.')) return
     releaseVideo()
+    forgetSaved()
     current.blob = null
     current.update('review', 'Video released. The log remains available until New solve.')
   }
   $('newSolve').onclick = () => {
     const analyzing = current.phase === 'analysis'
-    // An analysis can be repeated from the saved pair. Edits and checkpoints cannot.
-    const kept = current.saved && !current.edited && !current.checkpoints?.length
-    if (
-      (current.recording || current.blob || current.log) &&
-      !kept &&
-      !confirm(
-        current.hold
-          ? 'Discard this recording? Save it first if needed.'
-          : analyzing
-            ? 'Stop the analysis and discard this attempt? Save it first if needed.'
-            : 'Discard this attempt and any temporary video? Save the log first if needed.',
-      )
-    )
-      return
+    // Once an analysis was started, its result may be newer than the saved pair.
+    const question = discardQuestion(current, last?.blob === current.blob)
+    if (question) {
+      if (!confirm(question)) return
+      forgetSaved()
+    }
     const reuse = !analyzing && current.start == null && !current.log && current.epoch == null
     dispose()
     if (!reuse) reset()
@@ -370,7 +384,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     if (current) {
       dispose()
       reset()
-    }
+    } else showKept()
   })
 
   function standby() {
@@ -379,8 +393,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     show('importVideo', !legacy && initial)
     show('openLog', !legacy && !initial && camera.status === 'closed')
     if (legacy) return
-    show('saveAgain', last)
-    if (last) text($('privacy'), 'Temporary video · Local only')
+    showKept()
     show('tryTracking', false)
     show('run', false)
     if (initial) {
@@ -403,7 +416,6 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     const recorded = !!s.blob && !s.imported
     main.dataset.solve = s.phase
     if (s.needsFrames && s.epoch != null) last = null
-    show('saveAgain', last && s.needsFrames)
     // While a solve is being finished, its ending is already decided.
     $('gather').disabled = ['stopping', 'opening', 'trim'].includes(s.phase)
     for (const id of [
@@ -482,7 +494,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     if (running) $('clip').pause()
     metrics(s)
     drawTime(s.elapsed ?? (running ? performance.now() - s.start : 0))
-    text($('privacy'), s.blob || last ? 'Temporary video · Local only' : 'Local only · No audio')
+    showKept()
   }
   return {
     get current() {

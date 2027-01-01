@@ -350,8 +350,6 @@ export class Solve {
     }
     this.startMs = startMs
     this.endMs = endMs
-    // A pair saved earlier carries the earlier times.
-    this.saved = false
     this.elapsed = Math.round(endMs - startMs)
     if (this.hold) this.keep()
     else this.analyze()

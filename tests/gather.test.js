@@ -6,6 +6,7 @@ import { afterEach, test } from 'node:test'
 import { FACES, SOLVED, turn } from '../src/cube.js'
 import { readAttempt } from '../src/offline/diagnostics.js'
 import { inspect } from '../src/offline/media.js'
+import { draftLog } from '../src/offline/record.js'
 import { DEFAULT } from '../src/vision/colors.js'
 import { recording } from './fixtures/empty-video.js'
 
@@ -46,13 +47,17 @@ const elements = new Map()
 const element = (id) => elements.get(id) ?? elements.set(id, new Element()).get(id)
 const stored = new Map()
 const urls = new Map()
+const pageEvents = new Map()
 const fakes = {
   document: {
     getElementById: element,
     querySelector: (key) => (key === 'main[data-solve]' ? null : element(key.replace('#', ''))),
     createElement: () => new Element(),
   },
-  window: { matchMedia: () => ({ matches: true }), addEventListener() {} },
+  window: {
+    matchMedia: () => ({ matches: true }),
+    addEventListener: (name, run) => pageEvents.set(name, run),
+  },
   navigator: {},
   sessionStorage: { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v) },
   requestAnimationFrame: () => 1,
@@ -118,10 +123,10 @@ function gather(on) {
   element('gather').onchange()
 }
 // Prepare, lift at 400 ms, and be ready for the end 1.5 s later.
-async function solve() {
+async function solve(frames) {
   element('prepare').onclick()
   const s = panel.current
-  const video = await recording()
+  const video = await recording(frames)
   s.capture = { stop: async () => video, discard() {} }
   Object.assign(s, { phase: 'running', epoch: 600, start: 1000, startMs: 400, method: 'automatic' })
   return { s, video }
@@ -281,8 +286,8 @@ test('blocked storage leaves the page working, with the switch kept in memory', 
   assert.equal(element('gather').checked, true)
 })
 
-async function held() {
-  const made = await solve()
+async function held(frames) {
+  const made = await solve(frames)
   await made.s.finish(2500, 'automatic')
   await until(() => made.s.kept)
   return made
@@ -354,29 +359,135 @@ test('the switch is disabled while it cannot change what happens to the solve', 
   assert.equal(off(), false)
 })
 
-test('a saved pair is not asked about after an analysis, unless there is newer work', async () => {
-  const analyzed = async () => {
+const ASK = {
+  recording: 'Discard this recording? Save it first if needed.',
+  unfit: 'Discard this recording? The saved files may not open together again.',
+  attempt: 'Discard this attempt and any temporary video? Save the log first if needed.',
+  analysis: 'Stop the analysis and discard this attempt? Save it first if needed.',
+}
+const finishAnalysis = (s) =>
+  s.worker.onmessage({
+    data: {
+      media: { ...s.media, frames: 40, fps: 30, maxGapMs: 33, duplicatePts: 0 },
+      stats: { analyzed: 30 },
+      wallMs: 9,
+      log: draftLog(s.initial, s.elapsed, s.source, 'Unclear'),
+    },
+  })
+
+test('once an analysis was started, a saved pair no longer skips the question', async () => {
+  for (const [after, question] of [
+    [() => {}, ASK.analysis],
+    [finishAnalysis, ASK.attempt],
+    [() => element('cancelAnalysis').onclick(), ASK.attempt],
+  ]) {
     open()
     gather(true)
     const { s } = await held()
     element('saveRecording').onclick()
     element('analyzeNow').onclick()
-    element('cancelAnalysis').onclick()
-    assert.equal(s.phase, 'review')
-    return s
-  }
-  await analyzed()
-  element('newSolve').onclick()
-  assert.deepEqual(questions, [])
-
-  for (const change of [
-    (s) => (s.edited = true),
-    (s) => s.trim(300, 1700),
-    (s) => s.analyze([{ ptsMs: 900, state, pose: FACES }]),
-  ]) {
-    change(await analyzed())
+    after(s)
     element('newSolve').onclick()
-    assert.equal(questions.splice(0).length, 1)
+    assert.deepEqual(questions.splice(0), [question])
+    // The user agreed to discard the video, so no copy of it may stay behind.
+    assert.equal(panel.current, null)
+    assert.ok(!shown('saveAgain'))
+    assert.match(element('privacy').textContent, /Local only · No audio/)
+  }
+})
+
+test('a saved pair that may not reopen is not dropped without a question', async () => {
+  open()
+  gather(true)
+  // 1.4 s of pictures for a finish at 1.9 s.
+  const { s } = await held(42)
+  element('saveRecording').onclick()
+  const { data } = await pair()
+  assert.throws(() => readAttempt(data, s.media), /Invalid lift or set-down/)
+  element('newSolve').onclick()
+  assert.deepEqual(questions.splice(0), [ASK.unfit])
+
+  open()
+  const next = await held(42)
+  element('saveRecording').onclick()
+  element('analyzeNow').onclick()
+  finishAnalysis(next.s)
+  assert.equal(next.s.phase, 'review')
+  element('newSolve').onclick()
+  assert.deepEqual(questions, [ASK.attempt])
+})
+
+test('Remove video also releases the saved copy of that video, but not of another solve', async () => {
+  const calls = open()
+  gather(true)
+  const { s } = await held()
+  element('saveRecording').onclick()
+  element('analyzeNow').onclick()
+  finishAnalysis(s)
+  element('remove').onclick()
+  assert.match(element('notice').textContent, /Video released/)
+  assert.match(element('privacy').textContent, /Local only · No audio/)
+  element('newSolve').onclick()
+  assert.ok(!shown('saveAgain'))
+  downloads = []
+  element('saveAgain').onclick()
+  assert.equal(downloads.length, 0)
+
+  calls.scanAgain()
+  const saved = await held()
+  element('saveRecording').onclick()
+  element('newSolve').onclick()
+  calls.scanAgain()
+  element('videoFile').files = [await recording()]
+  element('videoFile').onchange()
+  await until(() => panel.current.phase === 'trim')
+  panel.current.trim(300, 1700)
+  element('cancelAnalysis').onclick()
+  element('remove').onclick()
+  element('newSolve').onclick()
+  assert.ok(shown('saveAgain'))
+  downloads = []
+  element('saveAgain').onclick()
+  assert.equal(downloads[1].blob, saved.video)
+})
+
+test('the question names only what exists', async () => {
+  // Still recording: nothing can be saved yet.
+  open()
+  gather(true)
+  const ready = (await solve()).s
+  Object.assign(ready, { phase: 'ready', start: null, startMs: undefined, method: undefined })
+  element('newSolve').onclick()
+  assert.deepEqual(questions.splice(0), ['Discard this recording?'])
+
+  // The recorder failed at the finish: a time and a log, but no video.
+  open()
+  const { s } = await solve()
+  s.capture = { stop: () => Promise.reject(Error('Recording did not finish.')), discard() {} }
+  await s.finish(2500, 'automatic')
+  assert.equal(s.phase, 'review')
+  assert.ok(!s.blob && s.log)
+  element('newSolve').onclick()
+  assert.deepEqual(questions, ['Discard this attempt? Save the log first if needed.'])
+})
+
+test('leaving the page drops the saved pair and its button together', async () => {
+  for (const nextPrepared of [false, true]) {
+    const calls = open()
+    gather(true)
+    await held()
+    element('saveRecording').onclick()
+    element('newSolve').onclick()
+    if (nextPrepared) {
+      calls.scanAgain()
+      element('prepare').onclick()
+    }
+    assert.ok(shown('saveAgain'))
+    // Chrome may show this same page again from its back/forward cache.
+    pageEvents.get('pagehide')({ persisted: true })
+    pageEvents.get('pageshow')?.({ persisted: true })
+    assert.ok(!shown('saveAgain'))
+    assert.match(element('privacy').textContent, /Local only · No audio/)
   }
 })
 
