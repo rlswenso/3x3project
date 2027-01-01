@@ -63,6 +63,7 @@ function storeGather(on) {
   }
 }
 
+const videoType = (blob) => (blob.type.startsWith('video/mp4') ? '.mp4' : '.webm')
 const timeStamp = () => new Date().toISOString().replace(/[:.]/g, '-')
 function download(blob, name, extension, stamp = timeStamp()) {
   const link = document.createElement('a')
@@ -161,7 +162,9 @@ function metrics(s) {
 }
 
 export function solvePanel(camera, getInitial, render, reset, legacy) {
-  let current, warm
+  // The last pair saved by data gathering. The page cannot see whether a download
+  // arrived, so the pair stays until the next recording has started.
+  let current, warm, last
   let selection = 0
   const main = document.querySelector('main')
   const { refresh, select } = devices(camera)
@@ -185,6 +188,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     delete main.dataset.solve
     $('events').replaceChildren()
     text($('privacy'), 'Local only · No audio')
+    $('gather').disabled = false
     for (const id of [
       'newSolve',
       'record',
@@ -194,6 +198,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
       'cancelAnalysis',
       'saveRecording',
       'analyzeNow',
+      'saveAgain',
       'reviewActions',
       'playLog',
       'clip',
@@ -294,35 +299,36 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
   $('startTimer').onclick = () => current.begin(performance.now(), 'manual')
   $('markTimer').onclick = () => current.markLater()
   $('finishTimer').onclick = () => current.finish(performance.now(), 'manual')
-  function saveReport(stamp) {
-    const report = JSON.stringify(diagnostics(current), null, 2)
-    download(new Blob([report], { type: 'application/json' }), 'diagnostics', '.json', stamp)
-  }
-  $('saveDiagnostics').onclick = () => current && saveReport()
+  const report = () =>
+    new Blob([JSON.stringify(diagnostics(current), null, 2)], { type: 'application/json' })
+  $('saveDiagnostics').onclick = () => current && download(report(), 'diagnostics', '.json')
   // The recording itself, not the review player, so that saving works while
   // the analysis runs and does not load the video a second time.
-  function saveBlob(stamp) {
-    const { blob } = current
-    download(blob, 'solve', blob.type.startsWith('video/mp4') ? '.mp4' : '.webm', stamp)
-  }
+  const saveBlob = (blob, stamp) => download(blob, 'solve', videoType(blob), stamp)
   // Both files of one solve carry the same time, and open together later.
+  function savePair() {
+    download(last.report, 'diagnostics', '.json', last.stamp)
+    saveBlob(last.blob, last.stamp)
+  }
   $('saveRecording').onclick = () => {
-    const stamp = timeStamp()
-    saveReport(stamp)
-    saveBlob(stamp)
+    const { blob } = current
+    last = { report: report(), blob, stamp: timeStamp() }
+    savePair()
     current.saved = true
+    const { stamp } = last
     current.update(
       'held',
-      'Two downloads requested, both named ' +
-        stamp +
-        '. If Chrome asks, allow multiple downloads. Check that both arrived, then choose Next solve.' +
+      `Downloads requested: diagnostics-${stamp}.json and solve-${stamp}${videoType(blob)}. ` +
+        'Check that both arrived. If not, allow multiple downloads in Chrome and save again. ' +
+        'This recording stays available until the next one starts.' +
         (current.savable ? '' : ' This pair may not reopen.'),
     )
   }
+  $('saveAgain').onclick = () => last && savePair()
   $('analyzeNow').onclick = () => current.analyze()
   $('saveVideo').onclick = () => {
     if (!current?.blob || current.imported) return
-    saveBlob()
+    saveBlob(current.blob)
     text($('notice'), 'Video download requested. Remove video leaves downloaded copies intact.')
   }
   $('cancelAnalysis').onclick = () => current.cancelAnalysis()
@@ -334,13 +340,17 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
   }
   $('newSolve').onclick = () => {
     const analyzing = current.phase === 'analysis'
+    // An analysis can be repeated from the saved pair. Edits and checkpoints cannot.
+    const kept = current.saved && !current.edited && !current.checkpoints?.length
     if (
       (current.recording || current.blob || current.log) &&
-      !(current.phase === 'held' && current.saved) &&
+      !kept &&
       !confirm(
-        analyzing
-          ? 'Stop the analysis and discard this attempt? Save it first if needed.'
-          : 'Discard this attempt and any temporary video? Save the log first if needed.',
+        current.hold
+          ? 'Discard this recording? Save it first if needed.'
+          : analyzing
+            ? 'Stop the analysis and discard this attempt? Save it first if needed.'
+            : 'Discard this attempt and any temporary video? Save the log first if needed.',
       )
     )
       return
@@ -355,6 +365,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
   }
   window.addEventListener('pagehide', () => {
     selection++
+    last = null
     warm?.close()
     if (current) {
       dispose()
@@ -368,6 +379,8 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     show('importVideo', !legacy && initial)
     show('openLog', !legacy && !initial && camera.status === 'closed')
     if (legacy) return
+    show('saveAgain', last)
+    if (last) text($('privacy'), 'Temporary video · Local only')
     show('tryTracking', false)
     show('run', false)
     if (initial) {
@@ -389,6 +402,10 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     const preview = (review || trim) && !!s.blob
     const recorded = !!s.blob && !s.imported
     main.dataset.solve = s.phase
+    if (s.needsFrames && s.epoch != null) last = null
+    show('saveAgain', last && s.needsFrames)
+    // While a solve is being finished, its ending is already decided.
+    $('gather').disabled = ['stopping', 'opening', 'trim'].includes(s.phase)
     for (const id of [
       'prepare',
       'importVideo',
@@ -465,7 +482,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     if (running) $('clip').pause()
     metrics(s)
     drawTime(s.elapsed ?? (running ? performance.now() - s.start : 0))
-    text($('privacy'), s.blob ? 'Temporary video · Local only' : 'Local only · No audio')
+    text($('privacy'), s.blob || last ? 'Temporary video · Local only' : 'Local only · No audio')
   }
   return {
     get current() {

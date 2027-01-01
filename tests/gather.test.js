@@ -1,6 +1,7 @@
 // The real solve panel on a simulated page. Real are the attempt, both saved
 // files and the reader that reopens them; the recorder and workers are not.
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { afterEach, test } from 'node:test'
 import { FACES, SOLVED, turn } from '../src/cube.js'
 import { readAttempt } from '../src/offline/diagnostics.js'
@@ -100,12 +101,14 @@ const until = async (done) => {
 
 let panel
 function open() {
-  let initial = { state, pose: FACES, source: 'scan', colors: DEFAULT }
-  const calls = { rescans: 0 }
+  const scan = { state, pose: FACES, source: 'scan', colors: DEFAULT }
+  let initial = scan
+  const calls = { rescans: 0, scanAgain: () => (initial = scan) }
   const render = () => (panel.current ? panel.draw() : panel.standby())
   const reset = () => {
     initial = null
     calls.rescans++
+    render()
   }
   panel = solvePanel(camera, () => initial, render, reset, false)
   return calls
@@ -193,7 +196,7 @@ for (const [how, end] of [
     assert.ok(!shown('saveRecording') && !shown('analyzeNow'))
   })
 
-test('data gathering: Analyse now runs the normal analysis, and an unsaved solve is not dropped silently', async () => {
+test('data gathering: Analyze now runs the normal analysis, and an unsaved solve is not dropped silently', async () => {
   open()
   gather(true)
   const { s, video } = await solve()
@@ -218,7 +221,7 @@ test('data gathering: Analyse now runs the normal analysis, and an unsaved solve
   await next.s.finish(2500, 'automatic')
   await until(() => next.s.kept)
   element('newSolve').onclick()
-  assert.equal(questions.length, 1)
+  assert.deepEqual(questions, ['Discard this recording? Save it first if needed.'])
 })
 
 test('data gathering: a missed lift is marked by hand and then kept, not analyzed', async () => {
@@ -276,4 +279,109 @@ test('blocked storage leaves the page working, with the switch kept in memory', 
   assert.equal(s.phase, 'held')
   element('newSolve').onclick()
   assert.equal(element('gather').checked, true)
+})
+
+async function held() {
+  const made = await solve()
+  await made.s.finish(2500, 'automatic')
+  await until(() => made.s.kept)
+  return made
+}
+
+test('a requested download is not called certain, and can be repeated until the next recording starts', async () => {
+  const calls = open()
+  gather(true)
+  const { s, video } = await held()
+  element('saveRecording').onclick()
+  const first = await pair()
+  const hint = element('notice').textContent
+  for (const name of [first.report.name, first.video.name]) assert.ok(hint.includes(name), hint)
+  assert.match(hint, /Check that both arrived/)
+  // The browser may have dropped the video, which the page cannot see.
+  assert.equal(element('saveRecording').disabled, false)
+  assert.ok(!shown('saveAgain'))
+  element('newSolve').onclick()
+  assert.deepEqual(questions, [])
+  assert.equal(s.blob, null)
+  const again = async () => {
+    assert.ok(shown('saveAgain'))
+    element('saveAgain').onclick()
+    const { report, video: copy, data } = await pair()
+    assert.deepEqual([report.name, copy.name], [first.report.name, first.video.name])
+    assert.equal(copy.blob, video)
+    assert.deepEqual(data, first.data)
+  }
+  await again()
+  assert.match(element('privacy').textContent, /Temporary video/)
+
+  // The next solve is prepared, but nothing is recorded yet.
+  calls.scanAgain()
+  element('prepare').onclick()
+  await again()
+  const next = panel.current
+  next.epoch = 600
+  next.update('ready')
+  assert.ok(!shown('saveAgain'))
+})
+
+test('the switch is disabled while it cannot change what happens to the solve', async () => {
+  open()
+  gather(true)
+  const off = () => !!element('gather').disabled
+  const { s, video } = await solve()
+  s.notify()
+  assert.equal(off(), false)
+  let stopped
+  s.capture = { stop: () => new Promise((resolve) => (stopped = resolve)), discard() {} }
+  const done = s.finish(2500, 'automatic')
+  assert.equal(s.phase, 'stopping')
+  assert.equal(off(), true)
+  stopped(video)
+  await done
+  await until(() => s.kept)
+  assert.equal(off(), false)
+  s.close()
+
+  open()
+  const marked = (await solve()).s
+  Object.assign(marked, { phase: 'ready', start: null, startMs: undefined, method: undefined })
+  const loading = marked.markLater()
+  assert.equal(off(), true)
+  await loading
+  assert.equal(marked.phase, 'trim')
+  assert.equal(off(), true)
+  element('newSolve').onclick()
+  assert.equal(off(), false)
+})
+
+test('a saved pair is not asked about after an analysis, unless there is newer work', async () => {
+  const analyzed = async () => {
+    open()
+    gather(true)
+    const { s } = await held()
+    element('saveRecording').onclick()
+    element('analyzeNow').onclick()
+    element('cancelAnalysis').onclick()
+    assert.equal(s.phase, 'review')
+    return s
+  }
+  await analyzed()
+  element('newSolve').onclick()
+  assert.deepEqual(questions, [])
+
+  for (const change of [
+    (s) => (s.edited = true),
+    (s) => s.trim(300, 1700),
+    (s) => s.analyze([{ ptsMs: 900, state, pose: FACES }]),
+  ]) {
+    change(await analyzed())
+    element('newSolve').onclick()
+    assert.equal(questions.splice(0).length, 1)
+  }
+})
+
+test('the page uses one spelling of analyze', async () => {
+  const page = await readFile(new URL('../index.html', import.meta.url), 'utf8')
+  assert.match(page, />Analyze now</)
+  assert.doesNotMatch(page, /analys(e|ing)\b/i)
 })
