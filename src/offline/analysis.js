@@ -5,7 +5,7 @@
 // directions read may fill the log. The rest stay gaps.
 // This has the small part of the Worker interface that Solve uses.
 import { SOLVED } from '../cube.js'
-import { readProfile } from './decoder/profile.js'
+import { readPace, readProfile } from './decoder/profile.js'
 import { readLog } from './record.js'
 import { endEvidence, Readings } from './decoder/readings.js'
 
@@ -124,6 +124,7 @@ export class Analysis {
       this.stage = -1
       this.searches = 0
       this.runs = []
+      this.joins = []
       this.reverseCandidates = new Set()
       this.bridged = 0
       this.ending = 'solved'
@@ -135,7 +136,14 @@ export class Analysis {
 
   /** End now with everything confirmed so far. False if nothing was searched. */
   settle(stopped = false) {
+    if (this.closed || !this.readings) return false
+    this.noteJoin('interruption')
     return this.#finish(stopped ? 'timeout' : 'cancelled')
+  }
+
+  // Statistics only: what the join holds at this point. Nothing here decides.
+  noteJoin(after) {
+    this.joins.push({ stage: this.stage + 1, after, ...this.readings.standing() })
   }
 
   #finish(interruption = null, stopReason = null) {
@@ -150,6 +158,7 @@ export class Analysis {
       run.wallMs = Math.round(elapsed) - run.startMs
     }
     result.stats.decoder.runs = this.runs
+    result.stats.decoder.joins = this.joins
     result.stats.decoder.interruption = interruption
     if (stopReason) result.stats.decoder.stopReason = stopReason
     this.terminate()
@@ -181,6 +190,7 @@ export class Analysis {
         const snapshot = readProfile(data.profile, run.profile)
         if (snapshot && snapshot.steps + snapshot.held === run.frames) run.profile = snapshot
       }
+      if (data.pace) run.pace = readPace(data.pace, run.pace)
       if (data.error)
         run.status = data.error === 'The resting cube was never located' ? 'no resting view' : 'failed'
       else if (data.covered == null) {
@@ -253,7 +263,10 @@ export class Analysis {
         readings.finish({ ...trace, learned }, backward)
         if (!backward) pair.final = readings.read(trace, false).at(-1)?.after
       }
-      if (news && readings.complete()) return this.#finish()
+      if (news && readings.complete()) {
+        this.noteJoin('searches')
+        return this.#finish()
+      }
       if (covered == null) return end(false)
       pair.covered[side] = covered
       const progress = Math.min(99, Math.floor(50 * (pair.covered[0] + pair.covered[1])))
@@ -285,7 +298,9 @@ export class Analysis {
       pair.covered[1] = 0
       return this.search(pair, true)
     }
-    if (pair.done[0] && (pair.done[1] || !pair.reversed)) this.bridge()
+    if (!pair.done[0] || (!pair.done[1] && pair.reversed)) return
+    this.noteJoin('searches')
+    this.bridge()
   }
 
   // Search the span that two finished readings disagree about from both sides.
@@ -308,6 +323,7 @@ export class Analysis {
         covered[side] = 1
         if (--left) return
         if (readings.bridge(span, traces)) this.bridged++
+        this.noteJoin('span')
         if (readings.complete()) this.#finish()
         else this.bridge()
       }

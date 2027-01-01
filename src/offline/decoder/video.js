@@ -8,7 +8,7 @@ import { restingCamera } from './resting.js'
 import { MAX_INTERVAL_MS, terminalRuns } from './recovery.js'
 import { measure, rest, sampler, symbols } from '../../tracking/evidence.js'
 import { classifier } from '../../vision/colors.js'
-import { searchProfile } from './profile.js'
+import { searchPace, searchProfile } from './profile.js'
 import { trace } from './trace.js'
 
 const SIDE = 1280
@@ -111,6 +111,7 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
   const retry = backward && allowLookback ? new ReverseLookback(options) : null
   const missing = () =>
     Object.assign(new Error('The resting cube was never located'), { lookback: retry?.summary })
+  let pace
   let postRoll
   let visible = 'unknown'
   const reading = () => {
@@ -154,17 +155,22 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
       if (backward && picture.small) visible = endView(picture.small, postRoll, pts, origin, colors)
       decoder.begin(retry?.observedMs != null ? -retry.observedMs : Math.max(first, at - 17))
       if (profile) decoder.search.measurePhase = profile
+      // The clock starts here, so the first picture counts without its preparation.
+      pace = searchPace()
     }
     decoder.step(picture.large, at)
     blank?.observe(picture.large, at, decoder.search)
     frames++
+    // A solve that ends as it starts has no length: its one picture is 0 / 0, the start.
+    const covered = Math.max(0, Math.min(1, (at - first) / (last - first) || 0))
+    pace.add(covered, decoder.search.heldUntil == null ? decoder.search.rows.length : null)
     if (performance.now() - reported < REPORT_MS) return
     reported = performance.now()
-    const covered = Math.max(0, Math.min(1, (at - first) / (last - first)))
     report({
       covered,
       frames,
       profile: profile?.snapshot(frames),
+      pace: pace.snapshot(),
       trace: reading(),
       lookback: retry?.summary,
     })
@@ -192,6 +198,7 @@ export async function decodeSolve(blob, options, settings, crop, report = () => 
     learned,
     frames,
     profile: profile?.snapshot(frames),
+    pace: pace.snapshot(),
     lookback: retry?.summary,
     wallMs: performance.now() - began,
   }
