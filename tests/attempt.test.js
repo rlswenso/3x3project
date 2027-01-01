@@ -4,6 +4,7 @@ import { SOLVED, turn, FACES } from '../src/cube.js'
 import { Solve } from '../src/offline/session.js'
 import { diagnostics } from '../src/offline/diagnostics.js'
 import { HandFrames } from '../src/offline/hands.js'
+import { landmarks, mixed, scene } from './fixtures/desk-scene.js'
 import { renderFree } from './fixtures/free-fixture.js'
 
 const state = "R D L U' R B2 F".split(' ').reduce(turn, SOLVED)
@@ -140,6 +141,56 @@ test('a stopped preview cancels Ready without waiting for a camera callback and 
   assert.equal(s.phase, 'running')
   assert.equal(s.start, 350)
   assert.match(s.hint, /manually/)
+})
+
+// Ready with both hands at rest at 600, then the cube up in the hands.
+function lifted(...views) {
+  const s = new Solve({ state: mixed, pose: FACES, source: 'scan' }, () => {})
+  s.epoch = 0
+  s.timer.arm(0)
+  const see = (t, options) => s.observe(scene(88, t, options).data, 640, 360, t, landmarks(options))
+  for (let t = 50; t <= 600; t += 50) see(t, { tone: [38, 42, 44] })
+  assert.equal(s.phase, 'ready')
+  const up = { dx: 1.14, dy: -0.5, y: -0.9, tone: [38, 42, 44] }
+  for (const t of views) see(t, up)
+  return { s, see, up, down: { ...up, y: 0, dy: 0.4 } }
+}
+
+test('the clock runs from a candidate lift before it is confirmed, and returns to zero without one', () => {
+  const { s, see, up, down } = lifted(650, 700, 750)
+  assert.equal(s.phase, 'ready')
+  assert.equal(s.start, null)
+  const { since } = s
+  assert.ok(since >= 600 && since <= 650, `${since}`)
+  assert.equal(s.clock(1000), 1000 - since)
+  for (let t = 800; t <= 1400; t += 50) see(t, up)
+  assert.equal(s.phase, 'running')
+  assert.equal(s.start, since)
+  assert.equal(s.clock(1500), 1500 - since)
+
+  const back = lifted(650, 700, 750)
+  for (let t = 800; t <= 1400; t += 50) back.see(t, down)
+  assert.equal(back.s.phase, 'ready')
+  assert.equal(back.s.start, null)
+  assert.equal(back.s.clock(1500), 0)
+})
+
+test('a pause in the preview keeps a candidate lift for 600 ms and then cancels Ready', () => {
+  const { s, see, up } = lifted(650, 700, 750)
+  const { since } = s
+  s.expire(1350)
+  assert.equal(s.phase, 'ready')
+  for (let t = 1350; t <= 2000; t += 50) see(t, up)
+  assert.equal(s.start, since)
+
+  const lost = lifted(650, 700, 750).s
+  lost.expire(1351)
+  assert.equal(lost.phase, 'prepare')
+  assert.equal(lost.clock(1400), 0)
+  const stopped = lifted(650, 700, 750).s
+  stopped.expire(760, true)
+  assert.equal(stopped.phase, 'prepare')
+  assert.equal(stopped.clock(800), 0)
 })
 
 test('attempt summary separates preview callback, video, and timing gaps with bounded age counts', () => {

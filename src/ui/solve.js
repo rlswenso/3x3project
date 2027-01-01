@@ -327,6 +327,11 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
       )
     }
   }
+  // A candidate start runs dimmed until the lift is confirmed, or back to zero.
+  function drawClock() {
+    drawTime(current.clock(performance.now()))
+    $('timer').classList.toggle('pending', current.start == null && current.since != null)
+  }
   function draw() {
     const s = current
     const live = camera.status === 'live',
@@ -407,7 +412,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     if (review) showReview(s)
     if (running) $('clip').pause()
     metrics(s)
-    drawTime(s.elapsed ?? (running ? performance.now() - s.start : 0))
+    drawClock()
     text($('privacy'), s.blob ? 'Temporary video · Local only' : 'Local only · No audio')
   }
   return {
@@ -415,6 +420,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
       return current
     },
     draw,
+    drawClock,
     standby,
     refreshMetrics() {
       if (current?.needsFrames && $('details').open) timingMetrics(current)

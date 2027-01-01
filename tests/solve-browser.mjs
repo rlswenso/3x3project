@@ -188,9 +188,24 @@ try {
   await shot('ready')
   await show({ hands: true, dx: 1.87, dy: 0.56 }, 85)
   await show({ hands: true, dx: 1.6, dy: 0.38 })
+  // The clock runs dimmed while the cube is up, and returns to zero with it.
+  const pending = () =>
+    page.evaluate(() => ({
+      dim: document.querySelector('#timer').classList.contains('pending'),
+      text: document.querySelector('#timer').textContent,
+      phase: document.querySelector('main').dataset.solve,
+    }))
+  await show({ hands: true, dx: 1.14, y: -0.55, dy: -0.55 }, 250)
+  const raised = await pending()
+  await show({ hands: true, dx: 1.14, dy: 0.12 }, 300)
+  assert.equal(raised.phase, 'ready')
+  assert.equal(raised.dim, true)
+  assert.notEqual(raised.text, '00:00.000')
+  assert.deepEqual(await pending(), { dim: false, text: '00:00.000', phase: 'ready' })
   // The clock starts once the cube has stayed up.
   await show({ hands: true, dx: 1.14, y: -0.55, dy: -0.55 })
   await phase('running')
+  assert.equal((await pending()).dim, false)
   await page.waitForTimeout(260)
   await page.evaluate(() => (window.skip = 4))
   await page.waitForTimeout(360)

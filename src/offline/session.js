@@ -29,6 +29,8 @@ export class Solve {
     this.phase = 'prepare'
     this.hint = 'Set the cube down with two adjacent faces visible.'
     this.start = null
+    // When the cube left the desk, while the lift is not yet confirmed.
+    this.since = null
     this.elapsed = null
     this.epoch = null
     this.warning = ''
@@ -49,6 +51,11 @@ export class Solve {
   }
   get needsFrames() {
     return ['prepare', 'record', 'ready', 'running'].includes(this.phase)
+  }
+  // The clock to show, from a candidate start until the lift is confirmed.
+  clock(now) {
+    const from = this.start ?? this.since
+    return this.elapsed ?? (this.needsFrames && from != null ? Math.max(0, now - from) : 0)
   }
   get matched() {
     return performance.now() - this.matchedAt <= 200
@@ -88,6 +95,7 @@ export class Solve {
     this.handFrames = null
     // Never infer motion across two different ways of locating the hands.
     this.beforeFallback = this.timer.stats
+    this.since = null
     this.timer = new DeskTimer()
     if (this.start != null) {
       this.handStats.interruptedDuringSolve = true
@@ -120,7 +128,9 @@ export class Solve {
   // displayed indefinitely or accept results from before an interruption.
   expire(now, interrupted = false) {
     if (!this.needsFrames || this.closed) return
-    if (!interrupted && (this.phase !== 'ready' || now - this.metrics.lastObservation <= MAX_AGE_MS)) return
+    const limit = this.timer.patience
+    if (!interrupted && (this.phase !== 'ready' || now - this.metrics.lastObservation <= limit)) return
+    this.since = null
     this.ignoreThrough = now
     this.metrics.interruptions++
     this.matchedAt = -Infinity
@@ -188,7 +198,8 @@ export class Solve {
       if (anchor) this.matchedAt = -Infinity
       return
     }
-    const { phase, hint, atMs } = this.timer.read(data, width, height, now, anchor, hands)
+    const { phase, hint, atMs, sinceMs } = this.timer.read(data, width, height, now, anchor, hands)
+    this.since = sinceMs ?? null
     this.metrics.observation(now, performance.now())
     if (phase === 'record' && !this.capture) return this.record()
     if (phase === 'start' && this.epoch != null) return this.begin(atMs, 'automatic')
