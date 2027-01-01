@@ -162,6 +162,7 @@ test('the clock runs from a candidate lift before it is confirmed, and returns t
   assert.equal(s.start, null)
   const { since } = s
   assert.ok(since >= 600 && since <= 650, `${since}`)
+  assert.match(s.hint, /^Keep the cube up/)
   assert.equal(s.clock(1000), 1000 - since)
   for (let t = 800; t <= 1400; t += 50) see(t, up)
   assert.equal(s.phase, 'running')
@@ -173,6 +174,56 @@ test('the clock runs from a candidate lift before it is confirmed, and returns t
   assert.equal(back.s.phase, 'ready')
   assert.equal(back.s.start, null)
   assert.equal(back.s.clock(1500), 0)
+  assert.match(back.s.hint, /^Pick the cube up/)
+})
+
+test('the opening pose is that of the cube at rest, not as it is turned in the hands', async (t) => {
+  const original = globalThis.Worker
+  t.after(() => {
+    if (original) globalThis.Worker = original
+    else delete globalThis.Worker
+  })
+  const jobs = []
+  globalThis.Worker = class {
+    postMessage(job) {
+      jobs.push(job)
+    }
+    terminate() {}
+  }
+  const { s, see, up } = lifted()
+  const { pose } = s.initial
+  const turned = { ...up, yaw: 31 + 90 }
+  see(650, up)
+  for (let t = 700; t <= 1500; t += 50) see(t, turned)
+  assert.equal(s.phase, 'running')
+  // The turned cube was matched in the hands.
+  assert.notEqual(s.pose, pose)
+  assert.equal(s.initial.pose, pose)
+  s.blob = new Blob(['video'])
+  s.media = { durationMs: 9000 }
+  s.startMs = s.start
+  s.endMs = 5000
+  s.elapsed = s.endMs - s.startMs
+  s.analyze()
+  assert.equal(jobs.at(-1).options.initialPose, pose)
+  s.unresolved('stopped')
+  assert.equal(s.log.events[0].pose, pose)
+
+  // Put back turned, with the hands away again: the new pose is the opening one.
+  const back = lifted()
+  for (let t = 650; t <= 800; t += 50) back.see(t, turned)
+  assert.equal(back.s.initial.pose, pose)
+  for (let t = 850; t <= 1700; t += 50) back.see(t, { tone: [38, 42, 44], yaw: 31 + 90 })
+  assert.equal(back.s.start, null)
+  assert.notEqual(back.s.initial.pose, pose)
+
+  // A manual start is the cube as it is seen now.
+  const manual = lifted()
+  for (let t = 650; t <= 800; t += 50) manual.see(t, turned)
+  manual.s.matchedAt = performance.now()
+  manual.s.begin(850, 'manual')
+  assert.equal(manual.s.initial.pose, manual.s.pose)
+  assert.notEqual(manual.s.initial.pose, pose)
 })
 
 test('a pause in the preview keeps a candidate lift for 600 ms and then cancels Ready', () => {
