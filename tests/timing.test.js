@@ -26,7 +26,7 @@ function attempt(size = 88, defaults = {}) {
     frame(-60, { dy: 0.56, dx: 1.87 })
     frame(-30, { dy: 0.38, dx: 1.6 })
     for (let t = 0; t < 760; t += 40) frame(t, { dx: 1.14, dy: -0.55, y: -0.55 }, false)
-    assert.equal(timer.started, -60)
+    assert.equal(timer.started, -15)
     assert.ok(timer.picked)
   }
   return { frame, timer, ready, pickup }
@@ -84,7 +84,7 @@ test('a single hand, a disappearance, horizontal motion, brief jitter or a long 
   const { ready, frame } = attempt()
   ready()
   frame(540, { dy: 0.42 })
-  assert.equal(frame(800, { dy: 0.31 }).phase, 'prepare')
+  assert.equal(frame(1160, { dy: 0.31 }).phase, 'prepare')
 })
 
 test('brief match dropouts allow a visible lift while stale poses return to preparation', () => {
@@ -93,8 +93,8 @@ test('brief match dropouts allow a visible lift while stale poses return to prep
   assert.equal(frame(580, {}, false).phase, 'ready')
   assert.equal(frame(620, { dy: 0.55 }, false).phase, 'ready')
   assert.equal(frame(700, { dy: 0.39, dx: 1.14 }, false).phase, 'ready')
-  for (let t = 740; t <= 1280; t += 40) frame(t, { dx: 1.14, dy: -0.55, y: -0.55 }, false)
-  assert.equal(timer.started, 620)
+  for (let t = 740; t <= 1380; t += 40) frame(t, { dx: 1.14, dy: -0.55, y: -0.55 }, false)
+  assert.equal(timer.started, 720)
   const stale = attempt()
   stale.ready()
   for (let t = 540; t < 800; t += 40) stale.frame(t, {}, false)
@@ -138,7 +138,7 @@ test('a callback pause preserves time but cannot confirm a hidden endpoint', () 
   frame(760, down, false)
   frame(800, {}, false)
   for (let t = 1400; t < 1800; t += 40) assert.equal(frame(t, {}, false).phase, 'running')
-  assert.equal(timer.started, -60)
+  assert.equal(timer.started, -15)
 })
 
 test('manual start retains its timestamp even when a desk reference is unavailable', () => {
@@ -221,7 +221,7 @@ function trackedTrial() {
     frame(-60, { dy: 0.56 })
     frame(-20, { dy: 0.4, dx: 1.14 })
     raise(20, 740)
-    assert.equal(timer.started, -60)
+    assert.equal(timer.started, 0)
     assert.ok(timer.picked)
   }
   return { timer, frame, ready, raise, pickup }
@@ -307,8 +307,8 @@ test('cropped wrists allow preparation and a real approach without creating a sp
   frame(740, {}, clippedWrists({ dy: 0.55 }))
   frame(780, {}, clippedWrists({ dy: 0.4, dx: 1.14 }))
   const up = { dx: 1.14, dy: -0.55, y: -0.55 }
-  for (let t = 820; t <= 1340; t += 40) frame(t, up, clippedWrists(up))
-  assert.equal(timer.started, 740)
+  for (let t = 820; t <= 1460; t += 40) frame(t, up, clippedWrists(up))
+  assert.equal(timer.started, 800)
 })
 
 test('clipped knuckles, insufficient visible fingers and a collapsed knuckle span prevent readiness', () => {
@@ -372,8 +372,8 @@ test('a stable hand adjustment retains Ready without backdating the next lift', 
   for (let t = 540; t <= 900; t += 40) assert.equal(frame(t, { dy: 0.48, dx: 1.88 }).phase, 'ready')
   assert.equal(frame(940, { dy: 0.36, dx: 1.72 }).phase, 'ready')
   frame(980, { dy: 0.26, dx: 1.14 })
-  raise(1020, 1540)
-  assert.equal(timer.started, 940)
+  raise(1020, 1660)
+  assert.equal(timer.started, 1000)
 })
 
 test('the top of a raised cube can leave the picture only after a measured two-handed pickup', () => {
@@ -434,7 +434,7 @@ test('explicit interruption clears ready and landing evidence while preserving e
   frame(780, down)
   assert.equal(timer.interrupt('Camera paused.').phase, 'running')
   assert.equal(timer.stats.landingResets, 1)
-  assert.equal(timer.started, -60)
+  assert.equal(timer.started, 0)
   assert.match(frame(820).hint, /Finish/)
 })
 

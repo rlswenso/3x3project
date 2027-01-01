@@ -14,10 +14,11 @@ const between = (a, b, k) => ({ dx: mix(a.dx, b.dx, k), dy: mix(a.dy, b.dy, k) }
 function trial(size = 88) {
   const timer = new DeskTimer()
   const starts = []
+  // `grow` is how much larger a nearer cube looks.
   const frame = (t, options = {}, hands = landmarks({ ...options, size })) => {
-    const { data, anchor } = scene(size, t, { tone: [38, 42, 44], ...options })
+    const { data, anchor } = scene(size * (options.grow ?? 1), t, { tone: [38, 42, 44], ...options })
     // The session finds the cube only where it rests, not in the hands.
-    const held = Math.abs(options.y ?? 0) > 0.05 || (options.dx ?? 1.95) < 1.3
+    const held = Math.abs(options.y ?? 0) > 0.05 || (options.dx ?? 1.95) < 1.3 || options.grow
     const at = { ...anchor, x: anchor.x + (options.x ?? 0) * size }
     const event = timer.read(data, width, height, t, held ? null : at, hands)
     if (event.phase === 'record') timer.arm(t + 10)
@@ -37,6 +38,7 @@ function trial(size = 88) {
 }
 
 // Reach for 200 ms, hold the cube for a while, then raise it within 200 ms.
+// The start is due when the cube leaves the desk, `hold` after the reach.
 function lift({ from = rest, hold = 0, up = 0.9, x = 0, back = Infinity } = {}) {
   return (ms) => {
     const y = ms < back ? -mix(0, up, (ms - 200 - hold) / 200) : -mix(up, 0, (ms - back) / 150)
@@ -52,7 +54,7 @@ const near = (starts, at, note) => {
   )
 }
 
-test('a lift starts once, at the first movement, and only after the cube is up', () => {
+test('a lift starts once, when the cube leaves the desk, and only after it has stayed up', () => {
   for (const size of [60, 88])
     for (const hold of [0, 300, 600]) {
       const { ready, play, starts, frame } = trial(size)
@@ -61,7 +63,7 @@ test('a lift starts once, at the first movement, and only after the cube is up',
       play(583, 583 + 200 + hold, lift({ hold }))
       assert.deepEqual(starts, [], `hold ${hold}`)
       for (let t = 583 + 200 + hold; t < 2300 && !starts.length; t += 33) frame(t, lift({ hold })(t - 583))
-      near(starts, 583, `size ${size} hold ${hold}`)
+      near(starts, 783 + hold, `size ${size} hold ${hold}`)
     }
 })
 
@@ -132,7 +134,7 @@ test('a slide along the desk and later a lift give one start, at the lift', () =
   play(583, 1400, handle(handled.slide))
   play(1420, 2200, () => ({ x: 0.5, ...rest }))
   play(2220, 3600, (ms) => (starts.length ? { x: 0.5, ...rest } : lift({ x: 0.5 })(ms)))
-  near(starts, 2220, 'after the slide')
+  near(starts, 2420, 'after the slide')
 })
 
 test('a cube raised for a moment and put back does not start', () => {
@@ -158,7 +160,7 @@ test('the start does not depend on the picture that began the rest or on a small
           (ms) => (starts.length ? rest : ms < 120 ? between(rest, top, ms / 120) : reach(ms - 120)),
           step,
         )
-        near(starts, 583, `drift ${drift} swing ${swing} every ${step}`)
+        near(starts, 903, `drift ${drift} swing ${swing} every ${step}`)
       }
 })
 
@@ -169,7 +171,7 @@ test('hands that wait raised beside the cube are timed from the lift that follow
   play(583, 783, (ms) => between(rest, raised, ms / 200))
   play(783, 2000, () => raised)
   play(2000, 3300, (ms) => (starts.length ? rest : lift({ from: raised, hold: 50 })(ms)))
-  near(starts, 2000, 'after the wait')
+  near(starts, 2250, 'after the wait')
 })
 
 test('a hand lost from view after the cube is up does not lose the start', () => {
@@ -179,7 +181,7 @@ test('a hand lost from view after the cube is up does not lose the start', () =>
     const options = starts.length ? rest : lift()(ms)
     return ms < 420 ? options : [options, [landmarks(options)[0]]]
   })
-  near(starts, 583, 'one hand')
+  near(starts, 783, 'one hand')
 })
 
 test('a finger left on the cube ends ready, and nothing starts from it', () => {
@@ -208,7 +210,7 @@ test('one hand alone picks the cube up without a start, as before', () => {
   }
 })
 
-test('the later hand sets the time when one leads, also when its palm turns edge-on', () => {
+test('the cube sets the time when one hand leads, also when its palm turns edge-on', () => {
   for (const late of [0, 100, 200])
     for (const span of [1, 0.45]) {
       const { ready, play, starts } = trial()
@@ -222,7 +224,7 @@ test('the later hand sets the time when one leads, also when its palm turns edge
         if (ms > 120) for (const i of [5, 9, 13, 17]) hands[0][i].x = mix(middle, hands[0][i].x, span)
         return [options, hands]
       })
-      near(starts, 583 + late, `late ${late} span ${span}`)
+      near(starts, 783 + 2 * late, `late ${late} span ${span}`)
     }
 })
 
@@ -234,4 +236,166 @@ test('a cube that rises without both hands on it does not start', () => {
     return { y, ...between(rest, { dx: 1.75, dy: 0.3 }, ms / 200) }
   })
   assert.deepEqual(starts, [])
+})
+
+// Everything below goes from Ready to the end through the pictures alone.
+// Pictures keep coming until `until`. `skip` drops those of a pause.
+function follow({ size, until = 3000, step = 33, path, skip = () => false, hide = () => [] }) {
+  const { ready, frame, starts, timer } = trial(size)
+  ready()
+  const events = []
+  for (let ms = 0; ms < until && timer.phase !== 'finish'; ms += step) {
+    if (skip(ms)) continue
+    const options = path(ms)
+    const hands = landmarks({ ...options, size: size ?? 88 }).filter((_, i) => !hide(ms).includes(i))
+    events.push({ ms, ...frame(583 + ms, options, hands) })
+  }
+  return { starts, timer, events }
+}
+// Up at `from` and down at `to`, with the hands leaving the cube after that.
+const raised =
+  (from, to, up = 0.9) =>
+  (ms) => {
+    const y = -up * (mix(0, 1, (ms - from) / 150) - mix(0, 1, (ms - to) / 150))
+    const away = (ms - to - 250) / 200
+    return { y, ...(ms < to + 250 ? between(rest, on, ms / 200) : between(on, rest, away)), dy: 0 }
+  }
+const onCube = (path) => (ms) => {
+  const options = path(ms)
+  const away = ms < 200 ? 1 - ms / 200 : 0
+  return { ...options, dx: mix(on.dx, rest.dx, away), dy: mix(on.dy, rest.dy, away) + (options.y ?? 0) }
+}
+
+test('every start of a cube that is set down again also stops', () => {
+  let started = 0
+  for (const unseen of [[], [1]])
+    for (let up = 100; up <= 1500; up += 50) {
+      const path = (ms) => {
+        const options = raised(200, 200 + up)(ms)
+        return { ...options, dy: options.dx < 1.3 ? on.dy + options.y : rest.dy }
+      }
+      // One hand is hidden for as long as the cube is well up.
+      const hide = (ms) => (ms > 330 && ms < 260 + up ? unseen : [])
+      const { starts, timer } = follow({ path, hide, until: up + 1600 })
+      if (up <= 300) assert.deepEqual(starts, [], `up for ${up}`)
+      if (up >= 800) assert.equal(starts.length, 1, `up for ${up}`)
+      started += starts.length
+      if (starts.length) assert.equal(timer.phase, 'finish', `up for ${up}, hidden ${unseen}`)
+    }
+  assert.ok(started > 30)
+})
+
+test('a pause in the pictures does not lose the start of a lift', () => {
+  const late = []
+  for (const length of [200, 300, 400])
+    for (let at = 50; at <= 950; at += 100) {
+      const skip = (ms) => ms > at && ms < at + length
+      const { starts } = follow({ path: lift(), skip })
+      assert.equal(starts.length, 1, `${length} ms from ${at}`)
+      late.push(Math.abs(starts[0] - 783))
+    }
+  // Only a pause over the rise itself can hide when it was.
+  assert.ok(Math.max(...late) <= 220, late.join(' '))
+  assert.ok(late.filter((ms) => ms > 75).length <= 9, late.join(' '))
+})
+
+test('a pause in the pictures does not confirm a lift', () => {
+  for (const length of [200, 400, 560]) {
+    // Up for a moment before the pause, and down after it or soon after it.
+    for (const more of [-100, 0, 150]) {
+      const path = onCube(raised(200, 380 + length + more))
+      const { starts } = follow({ path, skip: (ms) => ms > 400 && ms < 400 + length })
+      assert.deepEqual(starts, [], `${length} ms, then ${more}`)
+    }
+  }
+})
+
+test('a low lift that stays up starts, and a cube that barely moves does not', () => {
+  for (const [up, count] of [
+    [0.33, 1],
+    [0.25, 1],
+    [0.06, 0],
+  ]) {
+    const { starts } = follow({ path: lift({ up }) })
+    assert.equal(starts.length, count, `up ${up}`)
+  }
+})
+
+test('a lift toward the camera starts, and a cube pulled nearer or turned on the desk does not', () => {
+  const k = (ms) => mix(0, 1, (ms - 200) / 300)
+  const nearer = (grow, y) => onCube((ms) => ({ yaw: 40, grow: 1 + (grow - 1) * k(ms), y: y * k(ms) }))
+  for (const [note, path, count] of [
+    ['toward the camera', nearer(1.25, -0.17), 1],
+    ['pulled nearer', nearer(1.12, 0.3), 0],
+    ['pulled near', nearer(1.25, 0.6), 0],
+    ['turned', onCube((ms) => ({ yaw: 45 * k(ms) })), 0],
+    ['turned back', onCube((ms) => ({ yaw: 90 - 45 * k(ms) })), 0],
+  ]) {
+    const { starts } = follow({ size: 60, path })
+    assert.equal(starts.length, count, note)
+  }
+})
+
+test('a lift can carry the cube well to one side', () => {
+  const path = (ms) => ({ ...lift()(ms), x: mix(0, 1.35, (ms - 200) / 400) })
+  const { starts } = follow({ size: 60, path })
+  near(starts, 783, 'to the side')
+})
+
+test('hands can wait on the cube before the lift', () => {
+  for (const hold of [1300, 2000, 5000]) {
+    const { starts } = follow({ path: lift({ hold }), until: hold + 1500 })
+    near(starts, 783 + hold, `hold ${hold}`)
+  }
+})
+
+test('hands hidden around the grip do not lose the start', () => {
+  for (const [note, hidden, from, to] of [
+    ['both for 300 ms before the lift', [0, 1], 220, 520],
+    ['both for 300 ms in the lift', [0, 1], 400, 700],
+    ['one for 500 ms', [1], 250, 750],
+    ['one from the grip on', [0], 250, Infinity],
+  ]) {
+    const hide = (ms) => (ms > from && ms < to ? hidden : [])
+    const { starts } = follow({ path: lift({ hold: 300 }), hide })
+    near(starts, 1083, note)
+  }
+})
+
+test('the second hand can come late', () => {
+  for (const late of [300, 600, 900]) {
+    const { ready, play, starts } = trial()
+    ready()
+    play(583, 3000, (ms) => {
+      if (starts.length) return rest
+      const first = lift({ hold: late + 50 })(ms)
+      const second = first.y ? first : between(rest, on, (ms - late) / 200)
+      return [first, [landmarks(first)[0], landmarks(second)[1]]]
+    })
+    near(starts, 833 + late, `late ${late}`)
+  }
+})
+
+test('a cube raised and put back in the hands is timed from the lift that follows', () => {
+  const again = (ms) => ({ y: raised(200, 450)(ms).y + lift({ hold: 1000 })(ms).y })
+  const { starts } = follow({ path: onCube(again) })
+  near(starts, 1783, 'second lift')
+})
+
+test('a candidate start is told before it is confirmed, and taken back with the cube', () => {
+  const told = (path) => follow({ path }).events.filter((e) => e.phase === 'ready' && e.sinceMs != null)
+  const { starts, events } = follow({ path: lift() })
+  const first = events.find((e) => e.sinceMs != null)
+  assert.ok(first.ms < 400, `told at ${first.ms}`)
+  for (const e of events.filter((e) => e.phase === 'ready' && e.ms >= first.ms))
+    assert.equal(e.sinceMs, starts[0])
+  const back = follow({ path: onCube(raised(200, 500)) })
+  assert.deepEqual(back.starts, [])
+  assert.ok(back.events.some((e) => e.sinceMs != null))
+  assert.equal(back.events.at(-1).sinceMs, undefined)
+  assert.deepEqual(
+    told((ms) => between(rest, on, ms / 200)),
+    [],
+  )
+  for (const change of Object.values(handled)) assert.deepEqual(told(handle(change)), [])
 })
