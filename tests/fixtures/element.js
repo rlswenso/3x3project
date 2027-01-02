@@ -9,6 +9,15 @@ export class Element {
   textContent = ''
   value = ''
   hidden = false
+  attributes = new Map()
+  classes = new Set()
+  classList = {
+    contains: (name) => this.classes.has(name),
+    toggle: (name, on = !this.classes.has(name)) => {
+      this.classes[on ? 'add' : 'delete'](name)
+      return on
+    },
+  }
   getContext() {
     return drawing
   }
@@ -50,8 +59,15 @@ export class Element {
     return { top: 0 }
   }
   addEventListener() {}
-  setAttribute() {}
-  removeAttribute() {}
+  setAttribute(name, value) {
+    this.attributes.set(name, String(value))
+  }
+  getAttribute(name) {
+    return this.attributes.get(name) ?? null
+  }
+  removeAttribute(name) {
+    this.attributes.delete(name)
+  }
   load() {}
   pause() {}
 }

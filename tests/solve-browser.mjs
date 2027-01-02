@@ -186,8 +186,39 @@ try {
   await shot('ready')
   await show({ hands: true, dx: 1.87, dy: 0.56 }, 85)
   await show({ hands: true, dx: 1.6, dy: 0.38 })
+  // The clock runs dimmed while the cube is up, and returns to zero with it.
+  const pending = () =>
+    page.evaluate(() => ({
+      dim: document.querySelector('#timer').classList.contains('pending'),
+      text: document.querySelector('#timer').textContent,
+      name: document.querySelector('#timer').getAttribute('aria-label'),
+      status: document.querySelector('#trackStatus').textContent,
+      notice: document.querySelector('#notice').textContent,
+      phase: document.querySelector('main').dataset.solve,
+    }))
+  await show({ hands: true, dx: 1.14, y: -0.55, dy: -0.55 }, 250)
+  const raised = await pending()
+  await show({ hands: true, dx: 1.14, dy: 0.12 }, 300)
+  assert.equal(raised.phase, 'ready')
+  assert.equal(raised.dim, true)
+  assert.notEqual(raised.text, '00:00.000')
+  assert.equal(raised.status, 'Starting…')
+  assert.match(raised.name, /^\d\d:\d\d\.\d{3}, start not confirmed yet$/)
+  assert.match(raised.notice, /Keep the cube up in both hands\.$/)
+  const { notice, ...back } = await pending()
+  assert.match(notice, /Pick the cube up with both hands\.$/)
+  assert.deepEqual(back, {
+    dim: false,
+    text: '00:00.000',
+    name: '00:00.000',
+    status: 'Ready',
+    phase: 'ready',
+  })
+  // The clock starts once the cube has stayed up.
+  await show({ hands: true, dx: 1.14, y: -0.55, dy: -0.55 })
   await phase('running')
-  await show({ hands: true, dx: 1.14, y: -0.55, dy: -0.55 }, 260)
+  assert.equal((await pending()).dim, false)
+  await page.waitForTimeout(260)
   await page.evaluate(() => (window.skip = 4))
   await page.waitForTimeout(360)
   await shot('running')
@@ -480,6 +511,42 @@ try {
   await click('newSolve')
   await click('closeCam')
   assert.equal(await live(), 'ended')
+  // Mark the time by hand while the clock runs dimmed for a candidate lift.
+  syntheticHands = true
+  await click('edit')
+  await page.fill('#state', state)
+  await page.check('#verified')
+  await click('applyState')
+  await show({ hands: true })
+  await click('openCam')
+  await click('prepare')
+  await phase('ready')
+  await show({ hands: true, dx: 1.87, dy: 0.56 }, 85)
+  await show({ hands: true, dx: 1.6, dy: 0.38 })
+  await show({ hands: true, dx: 1.14, y: -0.55, dy: -0.55 })
+  // Press in the same step as the check, before the lift can be confirmed.
+  await page.waitForFunction(() => {
+    if (document.querySelector('#trackStatus').textContent !== 'Starting…') return false
+    document.querySelector('#markTimer').click()
+    return true
+  })
+  await phase('trim')
+  const form = await pending()
+  assert.equal(form.status, 'Select interval')
+  assert.equal(form.dim, false)
+  assert.equal(form.name, form.text)
+  await page.fill('#from', '0.05')
+  await page.fill('#to', '0.30')
+  await click('analyze')
+  await phase('review')
+  const finished = await pending()
+  assert.equal(finished.status, 'Review')
+  assert.equal(finished.dim, false)
+  assert.equal(finished.name, '00:00.250')
+  await click('newSolve')
+  await click('closeCam')
+  syntheticHands = false
+  await show({ size: 135 })
   // A turn hidden behind a transparent picture, then one in view. The cube
   // rests in view on both sides of the second turn, so the log recovers and
   // confirms that turn. The hidden one is only suggested.

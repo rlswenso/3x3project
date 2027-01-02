@@ -1,10 +1,12 @@
 import { deskRegions } from './desk-regions.js'
 import { detect } from '../vision/detect.js'
 
+const DIAGONAL = 1.42
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y)
 const hold = 'Rest both hands beside the cube on a contrasting mat.'
 const waiting = 'Keep the cube still and both hands in view.'
-const ready = 'Lift both hands toward the cube.'
+const ready = 'Pick the cube up with both hands.'
+const starting = 'Keep the cube up in both hands.'
 const solving = 'Set the cube down near its starting spot and move both hands clear.'
 const manual = 'Use Finish. The desk position is unavailable.'
 
@@ -15,9 +17,9 @@ const gapTo = (points, cube) =>
     ...points.map(([u, v]) => Math.max(cube.left - u, u - cube.right, cube.top - v, v - cube.bottom)),
   )
 
-function handPair(hands, cube, size) {
-  const pair = []
-  for (const sign of [-1, 1]) {
+// The hand on each side of the cube. A side with no hand or several has none.
+function handSides(hands, cube, size) {
+  return [-1, 1].map((sign) => {
     const choices = hands.filter((h) => {
       const dx = sign * (h.x - cube.x)
       return dx > 0.32 * size && dx < 4.5 * size && Math.abs(h.y - cube.y) < 2.3 * size
@@ -25,32 +27,14 @@ function handPair(hands, cube, size) {
     if (choices.length !== 1) return null
     const { x, y, area, points, bottom, left, right } = choices[0]
     const gap = points ? gapTo(points, cube) : sign < 0 ? cube.left - right : left - cube.right
-    pair.push({ x, y, area, gap: gap / size, low: points ? bottom : y, tracked: !!points })
-  }
-  return pair
+    return { x, y, area, gap: gap / size, low: points ? bottom : y, tracked: !!points }
+  })
 }
+const both = (sides) => (sides.every(Boolean) ? sides : null)
+const handPair = (hands, cube, size) => both(handSides(hands, cube, size))
 
 function clear(pair, cube, size) {
   return pair.every((h) => (h.tracked ? h.gap > 0.1 && Math.abs(h.x - cube.x) > size : h.gap > 0.24))
-}
-
-function approaching(pair) {
-  // A small lift while moving both hands to a new resting position can
-  // look like a start. Confirm that both hands reached toward the cube.
-  return pair.every((h) => !h.tracked || h.gap <= 0.2)
-}
-
-// A palm can rotate down as the thumb reaches the cube. Once both
-// hands have visibly risen twice, allow contact on the next part of
-// that reach only if both hands have also closed in substantially.
-function grasp(motion, from, pair, size) {
-  return (
-    motion?.count >= 2 &&
-    motion.peak > 0.15 &&
-    pair.every(
-      (h, i) => h.tracked && from[i].gap - h.gap > 0.12 && (h.x - from[i].x) * (i ? -1 : 1) > 0.2 * size,
-    )
-  )
 }
 
 // A fast withdrawal can leave only two clear frames before a hand
@@ -72,31 +56,41 @@ function released(landing, pair, cube, size, now) {
   })
 }
 
-// Measure upward motion on *each* side. A hand that shrinks out of view,
-// an inward slide on the desk or a single raised hand is insufficient.
-function lift(from, to, size) {
-  let rise = Infinity
-  for (let i = 0; i < 2; i++) {
-    const a = from[i],
-      b = to[i]
-    const inward = (b.x - a.x) * (i ? -1 : 1)
-    // Turning the palm edge-on while grasping can halve the projected
-    // knuckle span (quarter the squared span). Accept this only with
-    // independent evidence of the fingers closing on the cube.
-    const closing = b.tracked && a.gap - b.gap > 0.12
-    // The palm center can move out slightly while the fingers move in.
-    // Bound that allowance by half the measured loss in knuckle span.
-    const rotation =
-      closing && b.gap <= 0.2 ? Math.min(0.1, Math.max(0, (Math.sqrt(a.area) - Math.sqrt(b.area)) / 2)) : 0
-    if (
-      inward < -size * (0.1 + rotation) ||
-      b.area < a.area * (closing ? 0.25 : 0.55) ||
-      b.area > a.area * 1.6
-    )
-      return 0
-    rise = Math.min(rise, (a.y - b.y) / size)
-  }
-  return rise
+// The cube near its resting place or above it, around `x` where it was last
+// seen. Fingers can split the silhouette, so its pieces count together.
+function whole(cubes, from, size, x) {
+  const pieces = cubes.filter((c) => Math.abs(c.x - x) < size && c.bottom < from.bottom + 0.35 * size)
+  if (pieces.length < 2) return pieces[0]
+  const [left, top] = ['left', 'top'].map((side) => Math.min(...pieces.map((c) => c[side])))
+  const [right, bottom] = ['right', 'bottom'].map((side) => Math.max(...pieces.map((c) => c[side])))
+  const clippedTop = pieces.some((c) => c.clippedTop)
+  return { x: (left + right) / 2, y: (top + bottom) / 2, left, right, top, bottom, clippedTop }
+}
+
+// How far the lower or the upper edge moved, whichever moved more. A cube
+// that slides or turns in place does not count as moving.
+const shifted = (a, b) => Math.max(Math.abs(a.top - b.top), Math.abs(a.bottom - b.bottom))
+
+// The highest a push along the desk, by one cubie, brings a cube up the
+// picture. That depends on how steeply the camera looks down. Beyond 45 degrees
+// the pose has another face on top, and the slope is negative.
+const deskHeight = (slope = 1) => (slope < 0 ? 0.3 : Math.min(0.3, Math.max(0.22, slope / 3 + 0.07)))
+
+// How far the cube is above its rest. Hands can cover its lower edge and a
+// tilt can raise its upper edge, so both must rise.
+function risen(cube, from) {
+  return Math.min(cube.clippedTop ? Infinity : from.top - cube.top, from.bottom - cube.bottom)
+}
+
+// A lift toward the camera barely rises in the picture, but the cube grows.
+// Coming nearer on the desk lowers its outline by about half the distance it
+// came or more, so what is missing from that drop is height. Only width beyond
+// the diagonal counts, since a turn on the desk cannot give more. 0.9 is a
+// usual focal length for a webcam, in picture widths.
+function raisedNearer(cube, from, size, width) {
+  const grown = (cube.right - cube.left) / Math.max(DIAGONAL * size, from.right - from.left)
+  if (grown <= 1) return 0
+  return (risen(cube, from) + 0.5 * 0.9 * width * (1 - 1 / grown)) / size
 }
 
 // The far hand is sometimes hidden behind a foreshortened grip. After
@@ -194,12 +188,19 @@ export class DeskTimer {
     if (Number.isFinite(nowMs) && this.armedAt == null) this.armedAt = nowMs
   }
 
-  start(nowMs) {
+  // A confirmed lift is also the pickup that a finish needs.
+  start(nowMs, picked = false) {
     this.phase = 'running'
     this.started = nowMs
     this.rest = this.lifting = null
     this.descent = this.landing = this.raised = this.heldAt = null
-    this.picked = false
+    this.picked = picked
+  }
+
+  // The longest pause in the pictures that keeps what was seen before it.
+  // A cube on its way up is still up or down after it, so a lift can wait.
+  get patience() {
+    return this.started == null && this.lifting ? 600 : 180
   }
 
   result(phase, hint, atMs) {
@@ -220,8 +221,6 @@ export class DeskTimer {
   missing(hint, now) {
     if (this.phase === 'ready' && this.rest && !this.lifting && now - this.rest.last <= 140) {
       this.stats.heldReady++
-      this.rest.interrupted = true
-      this.rest.lead = null
       return this.result('ready', ready)
     }
     return this.reset(hint)
@@ -245,7 +244,7 @@ export class DeskTimer {
     if (!Number.isFinite(now) || (this.last != null && now <= this.last))
       return this.started == null ? this.reset(waiting) : this.result('running', solving)
     const tracked = landmarks !== undefined
-    const gap = this.last != null && (now - this.last > 180 || this.tracked !== tracked)
+    const gap = this.last != null && (now - this.last > this.patience || this.tracked !== tracked)
     if (gap) this.stats.gaps++
     this.tracked = tracked
     this.last = now
@@ -265,6 +264,10 @@ export class DeskTimer {
     if (gap || width !== this.desk?.width || height !== this.desk?.height) {
       this.rest = this.lifting = this.desk = null
     }
+    if (this.phase === 'ready' && this.rest) {
+      const event = this.reach(data, now, landmarks)
+      if (event) return event
+    }
     if (
       anchor &&
       Number.isFinite(anchor.x) &&
@@ -278,7 +281,8 @@ export class DeskTimer {
         Math.abs(anchor.size / this.desk.size - 1) > 0.12
       ) {
         this.rest = this.lifting = null
-        this.desk = { x: anchor.x, y: anchor.y, size: anchor.size, width, height }
+        const low = deskHeight(anchor.slope)
+        this.desk = { x: anchor.x, y: anchor.y, size: anchor.size, width, height, low }
       }
       this.verifiedAt = now
     } else this.stats.matchMisses++
@@ -320,29 +324,14 @@ export class DeskTimer {
       }
       return this.missing('Place one hand on each side of the cube.', now)
     }
-    if (this.rest && distance(cube, this.rest.cube) > 0.1 * size) {
-      // With wider frame spacing the first simultaneous grip can already
-      // be moving up. Require the bilateral rise *before* that displacement
-      // and both hands on the current object. Sliding is insufficient.
-      const liftingCube =
-        cube.y < this.rest.cube.y &&
-        cube.bottom < this.rest.cube.bottom &&
-        pair.every((h) => h.gap <= 0.1) &&
-        grasp(this.lifting, this.rest.pair, pair, size)
-      if (!liftingCube) return this.missing(waiting, now)
-    }
+    if (this.rest && distance(cube, this.rest.cube) > 0.1 * size) return this.missing(waiting, now)
     if (this.phase === 'ready' && this.rest) {
-      if (this.rest.interrupted) {
-        if (
-          now - this.rest.last > 180 ||
-          !clear(pair, cube, size) ||
-          pair.some((h, i) => distance(h, this.rest.pair[i]) > size * 0.1)
-        )
-          return this.reset(waiting)
-        this.rest.interrupted = false
-      }
       this.rest.last = now
-      return this.checkLift(pair, cube, now)
+      // A finger can reach the cube while the knuckles stay at rest.
+      if (pair.every((h) => h.gap > 0)) this.rest.touched = null
+      else if (now - (this.rest.touched ??= now) > 300)
+        return this.reset('Leave a gap between each hand and the cube.')
+      return this.result('ready', ready)
     }
     if (!clear(pair, cube, size)) return this.reset('Leave a gap between each hand and the cube.')
     if (pair.some((h) => h.low < cube.y - size * 0.2)) return this.reset('Lower both hands to the mat.')
@@ -360,67 +349,153 @@ export class DeskTimer {
     return this.result('ready', ready)
   }
 
-  checkLift(pair, cube, now) {
-    const { size } = this.desk
-    const rise = lift(this.rest.pair, pair, size)
-    // One hand can lead slightly. Credit that observation only on the
-    // very next sample, when both hands have risen further and arrived.
-    const lead = this.rest.lead
-    this.rest.lead = null
-    if (
-      lead &&
-      now - lead.at <= 100 &&
-      rise > 0.2 &&
-      approaching(pair) &&
-      pair.every((h, i) => lead.pair[i].y - h.y > size * 0.07)
-    ) {
-      this.lifting = { at: lead.at, peak: rise, count: 1 }
-    } else if (
-      !this.lifting &&
-      this.tracked &&
-      rise > 0.04 &&
-      rise <= 0.07 &&
-      pair.some((h, i) => this.rest.pair[i].y - h.y > size * 0.12)
-    ) {
-      this.rest.lead = { at: now, pair }
+  // From Ready, follow the hands from their rest until the cube has left the
+  // desk in them. Nothing but the cube can confirm a start, and the time is
+  // when it left its place. Returns nothing with both hands at rest.
+  reach(data, now, landmarks) {
+    const { rest } = this
+    const { size, width, height } = this.desk
+    const { hands, cubes } = deskRegions(data, width, height, size, landmarks)
+    const place = this.lifting?.place ?? rest.cube
+    const seen = whole(cubes, place, size, this.lifting?.x ?? place.x)
+    const cube = seen ?? place
+    const sides = handSides(hands, cube, size)
+    const pair = both(sides)
+    if (!pair && !this.lifting) return
+    const motion = (this.lifting ??= {
+      at: now,
+      seen: now,
+      pair,
+      stillSince: now,
+      on: [null, null],
+      palms: [...rest.pair],
+      rested: rest.last,
+      // Where the cube rests. Hands can move it on the desk before the lift.
+      place,
+      x: cube.x,
+      cubeAt: now,
+      // How long it has been up, and how long of that in both hands.
+      proof: 0,
+      carried: 0,
+    })
+    // Pictures without the cube, behind the hands, neither count against the
+    // lift nor confirm it. But hands seen back at the height where they held
+    // it on the desk have put it down.
+    if (seen) this.weigh(motion, seen, now)
+    else {
+      motion.hidden = true
+      if (motion.shown && pair?.every((hand, i) => Math.abs(hand.y - motion.palms[i].y) < 0.08 * size))
+        motion.lowered = now
     }
-    const reaching = grasp(this.lifting, this.rest.pair, pair, size)
-    if (rise > 0.07 || reaching) {
-      const motion = (this.lifting ??= { at: now, peak: 0, count: 0 })
-      if (rise > 0.07) {
-        motion.peak = Math.max(motion.peak, rise)
-        motion.count++
+    const up = seen && risen(seen, motion.place) / size
+    for (const [i, hand] of sides.entries()) {
+      if (!hand) continue
+      if (motion.off == null) motion.palms[i] = hand
+      const near = hand.gap <= Math.max(0.2, rest.pair[i].gap * 0.5)
+      if (near) motion.seen = now
+      // Once the cube is up, only a hand that went up with it is on it. Before
+      // that, one that came to the cube from its rest counts until it is seen
+      // away again, since the cube or the other hand can hide it from then on.
+      const along = up > 0.22 ? hand.gap < 0.05 || motion.palms[i].y - hand.y > 0.4 * up * size : null
+      if (along === false || (!near && hand.gap > 0.35)) motion.on[i] = null
+      else if (near && (along || distance(hand, rest.pair[i]) > 0.1 * size)) motion.on[i] = now
+    }
+    if (pair) {
+      motion.seen = now
+      if (pair.every((hand, i) => distance(hand, rest.pair[i]) < size * 0.05)) {
+        this.lifting = null
+        return
       }
-      if (!motion.pair || pair.some((h, i) => distance(h, motion.pair[i]) > size * 0.1)) {
+      if (pair.some((hand, i) => distance(hand, motion.pair?.[i] ?? rest.pair[i]) > size * 0.1)) {
         motion.pair = pair
         motion.stillSince = now
       }
-      if (now - motion.at > 250) {
-        // Both palms can settle a little higher without ever approaching
-        // the cube. Rebase only a still, low pair, never a moving reach.
-        if (
-          now - motion.stillSince < 150 ||
-          !clear(pair, cube, size) ||
-          pair.some((h, i) => h.low < cube.y - size * 0.2 || distance(h, this.rest.pair[i]) > size * 0.45)
-        )
-          return this.reset(waiting)
-        this.rest.pair = pair
-        this.lifting = null
-        return this.result('ready', ready)
+      if (clear(pair, cube, size) && !(up > 0.3)) {
+        // The cube was moved on the desk and let go.
+        if (distance(cube, rest.cube) > size * 0.1) return this.reset(waiting)
+        // Hands that settle again beside the cube have a new resting place.
+        if (now - motion.at > 250 && now - motion.stillSince >= 150) {
+          rest.pair = pair
+          this.lifting = null
+          return
+        }
       }
-      // The thumbs can arrive a frame apart. Allow a slightly larger
-      // second gap when the first is on the cube and both palms moved in.
-      const contact = reaching && pair.some((h) => h.gap <= 0) && pair.every((h) => h.gap <= 0.25)
-      if (motion.peak > 0.15 && motion.count >= 2 && (approaching(pair) || contact)) {
-        const at = motion.at
-        this.start(at)
-        return this.result('start', solving, at)
-      }
-      return this.result('ready', ready)
     }
-    this.lifting = null
-    if (pair.some((h, i) => distance(h, this.rest.pair[i]) > size * 0.45)) return this.reset(waiting)
-    return this.result('ready', ready)
+    const held = motion.on.every((at) => at != null && at >= (motion.off ?? now) - 1000)
+    motion.held = held
+    motion.shown = motion.off != null && held && (motion.shown || up > 0.3)
+    if (motion.carried >= 1 && held) {
+      this.start(motion.off, true)
+      return this.result('start', solving, motion.off)
+    }
+    // Hands can wait on the cube. After ten seconds it may have been turned.
+    // A lift before that has three more to be confirmed.
+    const lost = !held && now - motion.seen > 600
+    // A cube held up without both hands on it is no start either.
+    const idle = !held && motion.proof >= 1 && now - motion.off > 3000
+    if (lost || idle || now - motion.at > (motion.off == null ? 10000 : 13000)) return this.reset(waiting)
+    // A lift that ended while the cube was hidden is dropped once it shows.
+    return motion.shown && !motion.lowered
+      ? { ...this.result('ready', starting), sinceMs: motion.off }
+      : this.result('ready', ready)
+  }
+
+  // Add up how long the cube has been seen off its place. A pause in the
+  // pictures counts for little, so it can delay a start but not confirm one.
+  weigh(motion, seen, now) {
+    const { size, width } = this.desk
+    if (motion.lowered) this.lower(motion, motion.lowered)
+    this.settle(motion, seen, now)
+    const up = risen(seen, motion.place) / size
+    const nearer = raisedNearer(seen, motion.place, size, width)
+    const passed = Math.min(now - motion.cubeAt, 100)
+    const before = motion.up
+    motion.cubeAt = now
+    motion.x = seen.x
+    motion.up = up > 0.22 || nearer > 0.15
+    if (Math.max(up, nearer) > 0.08) {
+      motion.off ??= (motion.rested + now) / 2
+      motion.back = motion.hidden = false
+      // The time since the last picture counts only if the cube was up in both.
+      const gain = !motion.up ? -1 / 600 : !before ? 0 : up > 0.3 ? 1 / 600 : 1 / 1200
+      motion.proof = Math.max(0, motion.proof + passed * gain)
+      // A second hand can come late, but what one hand did alone is no start.
+      if (gain < 0 || motion.held) motion.carried = Math.max(0, motion.carried + passed * gain)
+      // A cube moved about low for longer was not being lifted yet.
+      if (motion.proof === 0) motion.off = Math.max(motion.off, now - 1000)
+      return
+    }
+    // One odd outline does not put the cube down, unless it is the first one
+    // after the cube was hidden and all of it is back.
+    const found = motion.hidden && shifted(seen, motion.place) <= 0.08 * size
+    if (motion.off == null || motion.back || found) this.lower(motion, now)
+    motion.back = true
+    motion.hidden = false
+  }
+
+  // The cube was on the desk at this time. Nothing before it counts.
+  lower(motion, at) {
+    motion.off = motion.lowered = null
+    motion.proof = motion.carried = 0
+    motion.up = false
+    motion.rested = at
+  }
+
+  // A cube that stays at one height for 250 ms, no higher than a push along the
+  // desk can bring it, rests there. A lift is measured and timed from there.
+  settle(motion, seen, now) {
+    const { size, width, low } = this.desk
+    const { place, still } = motion
+    if (!still || shifted(seen, still.cube) > 0.08 * size) {
+      motion.still = { cube: seen, at: now }
+      return
+    }
+    if (now - still.at < 250) return
+    motion.still = { cube: seen, at: now }
+    const { cube } = still
+    if (risen(cube, place) > low * size || raisedNearer(cube, place, size, width) > 0.15) return
+    motion.place = cube
+    motion.off = null
   }
 
   solve(data, now, landmarks) {

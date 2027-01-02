@@ -466,7 +466,7 @@ $('save').onclick = () => {
 }
 function clock(now) {
   panel.current?.expire(now)
-  if (panel.current?.phase === 'running') drawTime(Math.max(0, performance.now() - panel.current.start))
+  if (panel.current?.needsFrames) panel.drawClock()
   if (trial?.running) drawTime(trial.elapsed())
   if (camera.status === 'live' && (!lastStatus || now - lastStatus > 500)) {
     updateMetrics(camera, initial, finalStats, scanner)
