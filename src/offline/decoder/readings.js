@@ -7,11 +7,12 @@
 import { FACES, SOLVED, turn } from '../../cube.js'
 import { rotationBetween } from '../../tracking/pose.js'
 import { disputed, rejoin } from './bridge.js'
+import { lost } from './lost.js'
 import { CLEAR_MS, MAX_INTERVAL_MS, conflictingRest, recoveryTime, terminalRecovery } from './recovery.js'
 import { layers, moves, runs } from './turns.js'
 
 // Successive turns may overlap a little because their boundaries are blurred.
-const SLACK_MS = 150
+export const SLACK_MS = 150
 // The same turn can look earlier or later while a hand hides its layer.
 const MATCH_MS = 600
 // Who read a step. A span search reads only a short stretch, once more.
@@ -31,7 +32,7 @@ const readBy = (trace, source) => ({
   })),
 })
 
-const sourcesOf = (steps) => [...new Set(steps.map((s) => s.source))]
+export const sourcesOf = (steps) => [...new Set(steps.map((s) => s.source))]
 
 const follow = (state, face, prime) =>
   layers(face, prime).reduce((s, l) => turn(s, FACES[l.face] + (l.q === 3 ? "'" : '')), state)
@@ -56,6 +57,7 @@ const quarters = (list) =>
 /**
  * The turns of a trace, folded per axis, with the state on either side. Every
  * quarter turn it read is in the steps of one turn, or in one loop of `canceled`.
+ * Each loop also says where the cube could have rested between its quarter turns.
  */
 export function turnsOf({ steps, poses, blind = [], checks = [] }, start, backward = false, canceled = []) {
   let state = start
@@ -68,6 +70,7 @@ export function turnsOf({ steps, poses, blind = [], checks = [] }, start, backwa
   let group, previous
   let before = state
   const loops = []
+  const states = []
   for (const [i, step] of steps.entries()) {
     const { face, prime, from, to, source } = step
     const region = blind.reduce((n, b) => n + Number(from > b.to) + Number(to > b.from), 0)
@@ -78,9 +81,16 @@ export function turnsOf({ steps, poses, blind = [], checks = [] }, start, backwa
       loops,
     )
     previous = region
+    states.push(before)
     before = follow(before, face, prime)
   }
-  canceled.push(...loops.map(quarters))
+  const between = (loop) =>
+    steps.slice(loop[0].step + 1, loop.at(-1).step + 1).map(({ from }, i) => ({
+      state: states[loop[0].step + 1 + i],
+      from: steps[loop[0].step + i].to,
+      to: from,
+    }))
+  canceled.push(...loops.map((loop) => ({ steps: quarters(loop), between: between(loop) })))
   return groups.flat().map((run) => {
     const before = state
     const list = moves([run])
@@ -99,9 +109,9 @@ function dropsTurns(trace, start, backward) {
 }
 
 export const together = (a, b) => Math.max(a.from, b.from) <= Math.min(a.to, b.to) + MATCH_MS
-const alike = (a, b) => a.before === b.before && a.after === b.after && together(a, b)
+export const alike = (a, b) => a.before === b.before && a.after === b.after && together(a, b)
 const overlaps = (b, from, to) => b.from < to && b.to > from
-const hidden = (blind, from, to) => blind.some((b) => overlaps(b, from, to))
+export const hidden = (blind, from, to) => blind.some((b) => overlaps(b, from, to))
 const turnCount = (list) => list.reduce((n, t) => n + t.moves.length, 0)
 const poseAt = (poses, ms) => (poses.findLast((p) => p.atMs <= ms) ?? poses[0]).pose
 
@@ -132,6 +142,10 @@ export class Readings {
     this.confirmed = []
     this.checks = [new Map(), new Map()]
     this.losses = []
+    // For statistics only: the stage of the running searches, and which of them
+    // reported each loss first.
+    this.stage = 1
+    this.lossReports = []
     this.latest = [[], []]
     this.traces = [[], []]
     this.tried = new Set()
@@ -161,8 +175,10 @@ export class Readings {
 
   // A later progress message can reveal a cover after two partial readings
   // already agreed. Keep physical losses across retries and bridge edits.
-  observe({ blind = [], checks = [] }, backward) {
+  observe({ blind = [], checks = [] }, backward, span = false) {
     for (const { from, to } of blind) {
+      if (!this.lossReports.some((b) => b.from <= from && b.to >= to))
+        this.lossReports.push({ from, to, stage: this.stage, by: SOURCES[+backward + 2 * span] })
       const overlap = this.losses.filter((b) => b.from <= to && b.to >= from)
       this.losses = this.losses.filter((b) => !overlap.includes(b))
       this.losses.push({
@@ -209,6 +225,7 @@ export class Readings {
         const forward = backward ? match : one
         const pair = {
           ...forward,
+          stage: this.stage,
           blind,
           reverseFrom: reverse.from,
           reverseTo: reverse.to,
@@ -244,7 +261,7 @@ export class Readings {
       if (kept) Object.assign(kept.read[+backward], one.read[+backward])
     }
     this.latest[+backward].push(list)
-    this.traces[+backward].push({ trace, list, canceled })
+    this.traces[+backward].push({ trace, list, canceled, stage: this.stage })
   }
 
   // The loops that canceled in the last finished reading of one direction, with
@@ -256,7 +273,7 @@ export class Readings {
     const blind = [...(last?.trace.blind ?? []), ...this.losses]
     return !last
       ? null
-      : last.canceled.map((steps) => {
+      : last.canceled.map(({ steps }) => {
           const from = Math.min(...steps.map((s) => s.from))
           const to = Math.max(...steps.map((s) => s.to))
           return { from, to, sources: sourcesOf(steps), steps, guessed: hidden(blind, from, to) }
@@ -337,7 +354,7 @@ export class Readings {
   /** Insert what was read inside a disputed span, if it joins both sides. */
   bridge(span, traces) {
     traces.forEach((trace, side) => {
-      if (trace) this.observe(trace, !!side)
+      if (trace) this.observe(trace, !!side, true)
     })
     const joins = traces.map((trace, side) => {
       if (!trace) return false
@@ -507,7 +524,11 @@ export class Readings {
     // Until both directions have reported to the end, the log ends in a gap.
     if (!gaps && this.awaitingFinal) gaps = 1
     const confirmed = turnCount(chain)
-    return { confirmed, gaps, verified: !gaps, firstRejected, dropped: this.dropped(chain) }
+    const totals = Object.entries(lost(this, chain)).map(([kind, { total }]) => [kind, total])
+    return {
+      ...{ confirmed, gaps, verified: !gaps, firstRejected, dropped: this.dropped(chain) },
+      lost: Object.fromEntries(totals),
+    }
   }
 
   // The chain needs a join to the start, or a rest that both directions saw. This
@@ -642,7 +663,7 @@ export class Readings {
         showPoses(final?.trace.poses ?? one.poses, this.endMs)
       }
     }
-    const join = { ...this.explain(chain), turns: this.spans(chain) }
+    const join = { ...this.explain(chain), turns: this.spans(chain), lost: lost(this, chain) }
     const verified = join.firstRejected === null
     if (join.final.reason !== 'joined') {
       open(chain.at(-1))

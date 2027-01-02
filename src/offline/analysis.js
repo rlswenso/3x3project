@@ -231,6 +231,7 @@ export class Analysis {
   deepen() {
     const settings = STAGES[++this.stage]
     if (!settings) return this.#finish()
+    this.readings.stage = this.stage + 1
     const pair = { settings, covered: [0, 0], done: [false, false] }
     pair.reported = [false, false]
     this.readings.awaitingFinal = true

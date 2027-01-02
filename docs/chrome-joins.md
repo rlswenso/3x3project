@@ -23,6 +23,23 @@ The local diagnostic export stores the explanation under `analysis.decoder.join`
 - `analysis.decoder.interruption` records `timeout`, `cancelled` or null. The existing `stopped` flag continues to indicate a timeout. Individual worker failures remain in the run statuses. Cancellation before any search produces no search summary.
 - If the first reader succeeds alone, there is no decoder summary. Earlier version-one reports with missing fields remain readable. Treat missing information as unknown. When the merge keeps the first reader's log, the join summary still describes the bidirectional candidate.
 
+### What was left out
+
+`analysis.decoder.join.lost` lists what the join leaves out without a gap of its own or another sign. It decides nothing.
+
+| List | What it holds |
+| --- | --- |
+| `voided` | Turns that both directions confirmed, until a later report showed a loss of the cube that rules them out. |
+| `unpaired` | Turns that a finished search of each direction read alike, but with the loss already known, so they were never confirmed. Under a cover both searches guess the same shortest route, so many of these are guesses. |
+| `pairs` | A turn and its undoing, or a longer loop that leads nowhere, which a finished search read and folding dropped as possible wobble. A pair that the log holds after all is not listed. |
+
+- `total` counts turns in the first two lists and pairs in the third. Each list names at most 100 items, with solve-relative times.
+- `stage` is the search stage that read the turn. `lostBy` names the stage and the search: for a turn the first one that reported the loss, for a pair every one that dropped it. `forward span` and `backward span` are searches of one disputed span.
+- `reason` is `covered` when the loss lies over the turn. It is `times apart` when the turn comes after a loss and the two directions time it more than 80 ms apart.
+- `rest` says for each direction whether any of its reports saw the cube at rest between the turns of the pair, by the rule that would have kept them apart. If one is true, the turns were probably made.
+- `guessed` marks a pair read where the cube was covered or in a span left open.
+- `analysis.decoder.joins[].lost` has the three totals after each stage and each span. Searches that did not finish add nothing to `unpaired` and `pairs`.
+
 ## Check the change
 
 Run sequentially on Node 22+ and local Chrome. Only generated inputs enter the Chrome harness.

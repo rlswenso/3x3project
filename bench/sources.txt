@@ -14,6 +14,7 @@ src/offline/decoder/appearance.js
 src/offline/decoder/bridge.js
 src/offline/decoder/camera.js
 src/offline/decoder/decoder.js
+src/offline/decoder/lost.js
 src/offline/decoder/profile.js
 src/offline/decoder/project.js
 src/offline/decoder/readings.js
