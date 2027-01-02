@@ -160,6 +160,12 @@ function metrics(s) {
       ...(decoder.solved ? [] : ['Final state not solved']),
       ...(decoder.stopped ? ['Stopped at the time limit'] : []),
     )
+  const { voided, unpaired, pairs } = decoder?.join?.lost ?? {}
+  const count = (n, noun) => n + ' ' + noun + (n === 1 ? '' : 's')
+  if (voided?.total) rows.push(count(voided.total, 'turn') + ' voided by a later loss of the cube')
+  if (unpaired?.total)
+    rows.push(count(unpaired.total, 'turn') + ' not counted for a known loss of the cube')
+  if (pairs?.total) rows.push(count(pairs.total, 'canceling pair') + ' of turns dropped')
   for (const run of decoder?.runs ?? []) {
     if (run.status !== 'timeout' && run.status !== 'no resting view') continue
     const label = (run.span ? 'Span' : 'Pass ' + run.stage) + ' ' + run.direction

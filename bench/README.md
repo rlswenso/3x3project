@@ -182,11 +182,13 @@ node bench/stages.mjs '{"width":480,"height":270,"samples":2,"fps":30,"seed":120
 
 Each named case covers one turn, at the start, in the middle or at the end. Forward and backward counts, with every stage searching the whole clip. They include the pictures in which a search first locates the resting cube. The backward search stops 0.3 s before the solve starts, so it reads fewer:
 
-| Case   | Stage 1  | Stage 2  | Stage 3  | Log                         |
-| ------ | -------- | -------- | -------- | --------------------------- |
-| start  | 165, 155 | 165, 155 | 165, 155 | gap, L D2 R' U B' R F2      |
-| middle | 178, 169 | 178, 169 | 178, 169 | R U F' L, gap, R' U B' R F2 |
-| end    | 182, 172 | 182, 172 | 182, 172 | R U F' L D2 R' U B', gap    |
+| Case   | Stage 1  | Stage 2  | Stage 3  | Log                         | Voided | Unpaired | Pairs |
+| ------ | -------- | -------- | -------- | --------------------------- | ------ | -------- | ----- |
+| start  | 165, 155 | 165, 155 | 165, 155 | gap, L D2 R' U B' R F2      | 0      | 1        | 0     |
+| middle | 178, 169 | 178, 169 | 178, 169 | R U F' L, gap, R' U B' R F2 | 0      | 0        | 0     |
+| end    | 182, 172 | 182, 172 | 182, 172 | R U F' L D2 R' U B', gap    | 0      | 1        | 0     |
+
+The last three columns count [what the join left out](../docs/chrome-joins.md#what-was-left-out): turns voided by a later loss of the cube, turns both directions read under a loss already known, and pairs of turns that cancel out and are missing from the log. The script prints them after every stage, then each item.
 
 ### Whole solves
 

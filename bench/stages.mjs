@@ -211,6 +211,17 @@ async function run(spec, observe, { Analysis, decodeSolve, decodeSpan }) {
   return { clip, log, searched, failed, timed, drawMs, join, joins, score: score(log, clip) }
 }
 
+// What each join point left out without a word, and then every item at the end.
+export const lostLines = ({ joins, join }) => [
+  ...joins.map(
+    ({ stage, after, lost: { voided, unpaired, pairs } }) =>
+      `after stage ${stage} ${after}: ${voided} voided, ${unpaired} not paired, ${pairs} pairs dropped`,
+  ),
+  ...['voided', 'unpaired', 'pairs'].flatMap((kind) =>
+    join.lost[kind].list.map((item) => `${kind} ${JSON.stringify(item)}`),
+  ),
+]
+
 export const line = ({ events }) =>
   events
     .filter((e) => e.type !== 'pose')
@@ -296,6 +307,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(name, '|', clip.script, '|', clip.times.length, 'pictures')
     console.log('  ', line(log))
     console.log('  ', JSON.stringify(searched), JSON.stringify({ missing, wrong, wrongStates }))
+    for (const text of lostLines(result)) console.log('  ', text)
     if (spec.detail) for (const text of details(result)) console.log(text)
     for (const error of failed) console.log('   search failed,', error)
     if (failed.length) process.exitCode = 1
