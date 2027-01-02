@@ -115,7 +115,17 @@ test('a fixed turn time changes the turns and nothing between them', () => {
     assert.ok(Math.abs(to - from - (move.endsWith('2') ? 77.5 : 50)) < 1e-6, `${move} ${to - from}`)
   const waits = ({ truth }) => truth.slice(1).map((t, i) => t.from - truth[i].to)
   for (const [i, ms] of waits(quick).entries()) assert.ok(Math.abs(ms - waits(usual)[i]) < 1e-6)
-  for (const turnMs of [0, -50]) assert.throws(() => solveClip({ ...spec, turnMs }), /takes some time/)
+  for (const turnMs of [0, -50, NaN, Infinity])
+    assert.throws(() => solveClip({ ...spec, turnMs }), /takes some time/)
+})
+
+test('blur needs some time between two instants and a countable number of them', () => {
+  const spec = { width: 64, height: 36, seed: 88, moves: 'R U', exposureMs: 8 }
+  for (const sampleMs of [0, -1, NaN])
+    assert.throws(() => solveClip({ ...spec, sampleMs }), /Two instants/, `${sampleMs}`)
+  for (const bad of [{ sampleMs: 5e-324 }, { exposureMs: NaN }, { samples: 0 }, { samples: Infinity }])
+    assert.throws(() => solveClip({ ...spec, ...bad }), /one or more instants/, JSON.stringify(bad))
+  for (const sampleMs of [2, Infinity]) assert.ok(solveClip({ ...spec, sampleMs }).times.length)
 })
 
 test('a clip has 120 pictures a second when asked for', () => {

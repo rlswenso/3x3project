@@ -162,7 +162,7 @@ export function solveClip(options = {}) {
   const speed = options.speed ?? range(0.8, 1.25)
   // One time for every quarter turn, whatever the speed. Pauses and regrips keep theirs.
   const { turnMs } = options
-  if (turnMs != null && !(turnMs > 0)) throw Error('A turn takes some time')
+  if (turnMs != null && !(turnMs > 0 && turnMs < Infinity)) throw Error('A turn takes some time')
   // Parentheses in the moves mark a deliberate full cover, also around nothing.
   const covers = []
   const plain = []
@@ -388,7 +388,11 @@ export function solveClip(options = {}) {
   const noise = options.noise ?? range(2, 5)
   const exposure = options.exposureMs ?? range(4, 13)
   // Blur is the mean of a few instants. sampleMs is the most time between two of them.
-  const samples = options.samples ?? Math.max(4, Math.ceil(exposure / (options.sampleMs ?? Infinity)))
+  const sampleMs = options.sampleMs ?? Infinity
+  if (!(sampleMs > 0)) throw Error('Two instants of a picture are some time apart')
+  const samples = options.samples ?? Math.max(4, Math.ceil(exposure / sampleMs))
+  if (!(samples >= 1 && samples < Infinity))
+    throw Error('A picture is the mean of one or more instants, not of endlessly many')
   // A rolling shutter exposes the rows one after the other, from the top down, and
   // takes readoutMs for all of them. The middle row keeps the time of the picture.
   const { readoutMs = 0 } = options
