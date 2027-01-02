@@ -75,6 +75,26 @@ test('the whole solves have the length, the pace and the hard spot they are name
   )
 })
 
+test('a clip that could not show what its options ask for is refused', () => {
+  const small = { width: 64, height: 36, seed: 1204, moves: 'R U F D' }
+  const { covers, truth } = solveClip({ ...small, coverAt: 0.25, coverSteps: 2 })
+  const hidden = truth.filter((m) => m.from > covers[0].from && m.to < covers[0].to)
+  assert.deepEqual(
+    hidden.map((m) => m.move),
+    ['U', 'F'],
+  )
+  // The cover ends before a later turn, so the last one cannot be hidden.
+  for (const [coverAt, coverSteps] of [
+    [0.9, 1],
+    [0.5, 3],
+    [1, 1],
+  ])
+    assert.throws(() => solveClip({ ...small, coverAt, coverSteps }), /no turn left after the cover/)
+  // A final hold freezes the motion that a drop needs.
+  for (const finalHold of ['visible', 'covered'])
+    assert.throws(() => solveClip({ ...small, dropMs: 600, finalHold }), /drop and a final hold/)
+})
+
 test(
   'a dropped cube leaves the picture and is seen again, solved, on large pictures',
   { skip },

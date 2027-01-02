@@ -173,7 +173,10 @@ export function solveClip(options = {}) {
   // Cover some steps at this fraction of the script. The random draws stay the same.
   if (options.coverAt != null) {
     const first = Math.floor(options.coverAt * steps.length)
-    covers.push({ first, next: Math.min(first + (options.coverSteps ?? 1), steps.length - 1) })
+    const next = first + (options.coverSteps ?? 1)
+    // The cover is gone before the next turn starts, so there must be one.
+    if (next >= steps.length) throw Error('There is no turn left after the cover')
+    covers.push({ first, next })
   }
 
   // Time to slide the cover in and out, or to hold it over a resting cube.
@@ -226,6 +229,8 @@ export function solveClip(options = {}) {
   // extra random draws in the covered member of the pair.
   const { finalHold } = options
   if (finalHold != null && !['visible', 'covered'].includes(finalHold)) throw Error('Invalid final hold')
+  // The hold stops all motion after the last turn, and the cube would not fall.
+  if (finalHold && options.dropMs) throw Error('A drop and a final hold cannot be combined')
   // A desk control moves the same pause after set-down. The clock,
   // motion prefix and random draws stay matched across the two endings.
   const deskHold = options.deskHold && finalHold === 'visible' ? 1660 : 0
