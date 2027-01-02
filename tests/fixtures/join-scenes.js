@@ -10,7 +10,8 @@ export const END_MS = 3000
 const NEAR_MS = 600
 // A log may resume where a search read the start of a turn, which can be late but never early.
 // report() has two delays of up to 119 ms each. Turns that push each other on can be later
-// still, at most 369 ms seen, but so few that no right resume was found beyond this.
+// still, at most 369 ms seen. So a right resume a little later than this can be flagged. There
+// was none on main.
 const LATE_MS = 240
 // Nearly every scene is done after 40 reports. A few keep finding new spans to search. Most
 // of those are not done after 600 either, and only the time limit would end them.
