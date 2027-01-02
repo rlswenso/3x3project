@@ -8,11 +8,12 @@ export function timeText(ms) {
 }
 
 const timer = $('timer')
-export function drawTime(ms) {
+export function drawTime(ms, pending = false) {
   const value = timeText(ms)
-  if (value === timer.textContent) return
+  const name = pending ? value + ', start not confirmed yet' : value
+  if (name === timer.getAttribute('aria-label')) return
   timer.textContent = value
-  timer.setAttribute('aria-label', value)
+  timer.setAttribute('aria-label', name)
 }
 
 // The entire sensor frame and overlay share the same contain transform.

@@ -122,6 +122,9 @@ nav,
   font-size: 1.35rem;
   font-variant-numeric: tabular-nums;
 }
+#timer.pending {
+  color: var(--muted);
+}
 #scanCount {
   color: var(--muted);
 }

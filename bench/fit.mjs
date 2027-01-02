@@ -14,6 +14,7 @@ import nodeModule from 'node:module'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { solveClip } from '../tests/fixtures/solve-clip.js'
+import { shrink } from './pictures.mjs'
 
 // A named import would fail on an older Node before this line could explain why.
 const { registerHooks } = nodeModule
@@ -87,19 +88,6 @@ globalThis.generatedPictures = {
     const inside = frames.filter((f) => f.pts >= fromMs && f.pts < toMs)
     for (const f of backward ? inside.reverse() : inside) await use(prepare(f, f.pts), f.pts)
   },
-}
-// Average whole blocks when the search asks for a smaller picture.
-function shrink({ data, displayWidth }, w, h) {
-  const n = displayWidth / w
-  if (n === 1) return data.slice()
-  const out = new Uint8ClampedArray(w * h * 4)
-  for (let i = 0; i < out.length; i++) {
-    const at = 4 * n * (Math.floor(i / 4 / w) * displayWidth + (Math.floor(i / 4) % w)) + (i % 4)
-    let sum = 0
-    for (let k = 0; k < n * n; k++) sum += data[at + 4 * (Math.floor(k / n) * displayWidth + (k % n))]
-    out[i] = sum / (n * n)
-  }
-  return out
 }
 globalThis.OffscreenCanvas = class {
   getContext() {

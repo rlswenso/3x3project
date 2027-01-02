@@ -1,7 +1,9 @@
 import { acquire } from '../tracking/acquire.js'
-import { closestPose, locate } from '../tracking/pose.js'
+import { closestPose, dot, locate } from '../tracking/pose.js'
 import { clear, measure, rest, sampler, symbols } from '../tracking/evidence.js'
 import { surfaces } from '../tracking/surfaces.js'
+import { FACES } from '../cube.js'
+import { normals } from '../geometry.js'
 import { classifier, DEFAULT } from '../vision/colors.js'
 import { detect } from '../vision/detect.js'
 import { Capture, inspect } from './media.js'
@@ -29,12 +31,17 @@ export class Solve {
     this.phase = 'prepare'
     this.hint = 'Set the cube down with two adjacent faces visible.'
     this.start = null
+    // When the cube left the desk, while the lift is not yet confirmed.
+    this.since = null
     this.elapsed = null
     this.epoch = null
     this.warning = ''
     this.matchedAt = -Infinity
     this.classify = classifier(initial.colors ?? DEFAULT)
     this.labels = symbols(initial.state)
+    // The pose last matched, also with the cube already in the hands. The
+    // initial pose keeps the one from before the hands went to the cube.
+    this.pose = initial.pose
     this.rechecks = 0
     this.exposureChecks = 0
     this.searches = 0
@@ -51,6 +58,11 @@ export class Solve {
   }
   get needsFrames() {
     return ['prepare', 'record', 'ready', 'running'].includes(this.phase)
+  }
+  // The clock to show, from a candidate start until the lift is confirmed.
+  clock(now) {
+    const from = this.start ?? this.since
+    return this.elapsed ?? (this.needsFrames && from != null ? Math.max(0, now - from) : 0)
   }
   get matched() {
     return performance.now() - this.matchedAt <= 200
@@ -73,6 +85,8 @@ export class Solve {
   }
   update(phase, hint = '') {
     if (this.closed) return
+    // A candidate start belongs to Ready, however the attempt leaves it.
+    if (phase !== 'ready') this.since = null
     this.phase = phase
     this.hint = hint
     this.notify()
@@ -122,7 +136,8 @@ export class Solve {
   // displayed indefinitely or accept results from before an interruption.
   expire(now, interrupted = false) {
     if (!this.needsFrames || this.closed) return
-    if (!interrupted && (this.phase !== 'ready' || now - this.metrics.lastObservation <= MAX_AGE_MS)) return
+    const limit = this.timer.patience
+    if (!interrupted && (this.phase !== 'ready' || now - this.metrics.lastObservation <= limit)) return
     this.ignoreThrough = now
     this.metrics.interruptions++
     this.matchedAt = -Infinity
@@ -168,11 +183,12 @@ export class Solve {
       const measured = fit?.camera ?? locate(frame.faces, this.classify, width, height, camera)
       if (!fit && !brightMatch(measured)) return
       this.camera = measured
-      this.initial.pose = fit?.pose ?? closestPose(measured)
+      this.pose = fit?.pose ?? closestPose(measured)
     }
     this.matchedAt = now
-    const { x, y, s } = this.camera
-    return { x, y, size: 3 * s }
+    const { x, y, s, z } = this.camera
+    // How steeply the camera looks down on the cube, as a sine.
+    return { x, y, size: 3 * s, slope: dot(z, normals[FACES.indexOf(this.pose[0])]) }
   }
   // Only establish a desk anchor before lift. Once started, never ask the
   // pose recognizer to follow a solve on the preview thread.
@@ -190,15 +206,25 @@ export class Solve {
       if (anchor) this.matchedAt = -Infinity
       return
     }
-    const { phase, hint, atMs } = this.timer.read(data, width, height, now, anchor, hands)
+    const { phase, hint, atMs, sinceMs } = this.timer.read(data, width, height, now, anchor, hands)
+    if (anchor && phase !== 'start' && !this.timer.lifting) this.initial.pose = this.pose
+    const pending = this.since != null
+    this.since = sinceMs ?? null
     this.metrics.observation(now, performance.now())
     if (phase === 'record' && !this.capture) return this.record()
     if (phase === 'start' && this.epoch != null) return this.begin(atMs, 'automatic')
     if (phase === 'finish') return this.finish(atMs, 'automatic')
     const matched = this.matched
     // Short disagreements about the best setup advice should not move
-    // the controls. Never delay a phase change or the manual controls.
-    if (this.phase !== phase || this.hint === hint || this.metrics.decisionAge.n === 1) this.advice = null
+    // the controls. Never delay a phase change, a clock that starts or stops
+    // running ahead of the start, or the manual controls.
+    if (
+      this.phase !== phase ||
+      this.hint === hint ||
+      pending !== (this.since != null) ||
+      this.metrics.decisionAge.n === 1
+    )
+      this.advice = null
     else if (this.advice?.hint !== hint) this.advice = { hint, since: now }
     const nextHint = this.advice && now - this.advice.since < 160 ? this.hint : hint
     if (this.hint !== nextHint || this.phase !== phase || matched !== this.wasMatched) {
@@ -232,7 +258,10 @@ export class Solve {
     this.start = Math.max(this.epoch, at)
     this.startMs = this.start - this.epoch
     this.method = method
-    if (method === 'manual') this.timer.start(at)
+    if (method === 'manual') {
+      this.timer.start(at)
+      this.initial.pose = this.pose
+    }
     this.update('running', 'Set the cube down near its starting spot and move both hands clear.')
   }
 
@@ -434,6 +463,7 @@ export class Solve {
   close() {
     this.handFrames?.close()
     this.closed = true
+    this.since = null
     this.stopWorker()
     this.capture?.discard()
     this.capture = this.stream = this.blob = null

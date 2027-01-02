@@ -1,71 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { SOLVED, turn } from '../src/cube.js'
+import { SOLVED } from '../src/cube.js'
 import { DeskTimer } from '../src/offline/timing.js'
 import { DEFAULT } from '../src/vision/colors.js'
 import { acquire } from '../src/tracking/acquire.js'
 import { detectedFrame } from './fixtures/frame.js'
-import { renderFree } from './fixtures/free-fixture.js'
-
-const mixed = "R U D' F2 B L".split(' ').reduce(turn, SOLVED)
-const width = 640,
-  height = 360
-
-// Synthetic controls only. The warm ellipses represent visible patches on
-// opposite hands. Positions are relative to the desk in cube-edge lengths.
-function scene(
-  size,
-  now,
-  {
-    state = mixed,
-    x = 0,
-    y = 0,
-    dx = 1.95,
-    dy = 0.67,
-    left = dy,
-    right = dy,
-    tone = [177, 110, 81],
-    noise = 0,
-    background,
-    yaw = 31,
-    pitch = 22,
-    visible = true,
-    prop = false,
-  } = {},
-) {
-  const anchor = { x: 320, y: 215, size }
-  const data = renderFree(state, {
-    size,
-    x: anchor.x + x * size,
-    y: anchor.y + y * size,
-    yaw,
-    pitch,
-    noise,
-    background,
-    seed: now + 1,
-  })
-  if (!visible) data.fill(0)
-  if (prop) {
-    data.fill(0)
-    for (let row = anchor.y - 52; row <= anchor.y + 58; row++)
-      for (let col = anchor.x - 58; col <= anchor.x + 58; col++)
-        data.set([28, 170, 85, 255], 4 * (row * width + col))
-  }
-  for (const [sign, v] of [
-    [-1, left],
-    [1, right],
-  ]) {
-    if (v == null) continue
-    const cx = anchor.x + size * (x + sign * dx)
-    const cy = anchor.y + size * v
-    const rx = size * 0.52,
-      ry = size * 0.41
-    for (let j = Math.max(0, Math.floor(cy - ry)); j < Math.min(height, cy + ry); j++)
-      for (let i = Math.max(0, Math.floor(cx - rx)); i < Math.min(width, cx + rx); i++)
-        if (((i - cx) / rx) ** 2 + ((j - cy) / ry) ** 2 <= 1) data.set(tone, 4 * (j * width + i))
-  }
-  return { data, anchor }
-}
+import { height, landmarks, mixed, scene, width } from './fixtures/desk-scene.js'
 
 function attempt(size = 88, defaults = {}) {
   const timer = new DeskTimer()
@@ -73,26 +13,23 @@ function attempt(size = 88, defaults = {}) {
     const { data, anchor } = scene(size, now, { ...defaults, ...options })
     return timer.read(data, width, height, now, matched ? anchor : null)
   }
-  function ready() {
-    for (let t = 0; t <= 150; t += 50) frame(t)
+  function ready(from = 0) {
+    for (let t = 0; t <= 150; t += 50) frame(from + t)
     assert.equal(timer.phase, 'record')
-    timer.arm(170)
-    for (let t = 200; t <= 500; t += 50) frame(t)
+    timer.arm(from + 170)
+    for (let t = 200; t <= 500; t += 50) frame(from + t)
     assert.equal(timer.phase, 'ready')
   }
-  function start() {
-    ready()
-    assert.equal(frame(540, { dy: 0.56, dx: 1.87 }).phase, 'ready')
-    const lift = frame(570, { dy: 0.38, dx: 1.6 })
-    assert.equal(lift.phase, 'start')
-    assert.equal(lift.atMs, 540)
-  }
+  // The cube stays up for a while before 760, where the finish cases go on.
   function pickup() {
-    start()
-    for (let t = 600; t < 760; t += 40) frame(t, { dx: 1.14, dy: -0.55, y: -0.55 }, false)
+    ready(-600)
+    frame(-60, { dy: 0.56, dx: 1.87 })
+    frame(-30, { dy: 0.38, dx: 1.6 })
+    for (let t = 0; t < 760; t += 40) frame(t, { dx: 1.14, dy: -0.55, y: -0.55 }, false)
+    assert.equal(timer.started, -15)
     assert.ok(timer.picked)
   }
-  return { frame, timer, ready, start, pickup }
+  return { frame, timer, ready, pickup }
 }
 
 const down = { dx: 1.14, dy: 0.12 }
@@ -147,15 +84,17 @@ test('a single hand, a disappearance, horizontal motion, brief jitter or a long 
   const { ready, frame } = attempt()
   ready()
   frame(540, { dy: 0.42 })
-  assert.equal(frame(800, { dy: 0.31 }).phase, 'prepare')
+  assert.equal(frame(1160, { dy: 0.31 }).phase, 'prepare')
 })
 
 test('brief match dropouts allow a visible lift while stale poses return to preparation', () => {
-  const { ready, frame } = attempt()
+  const { ready, frame, timer } = attempt()
   ready()
   assert.equal(frame(580, {}, false).phase, 'ready')
   assert.equal(frame(620, { dy: 0.55 }, false).phase, 'ready')
-  assert.equal(frame(700, { dy: 0.39 }, false).phase, 'start')
+  assert.equal(frame(700, { dy: 0.39, dx: 1.14 }, false).phase, 'ready')
+  for (let t = 740; t <= 1380; t += 40) frame(t, { dx: 1.14, dy: -0.55, y: -0.55 }, false)
+  assert.equal(timer.started, 720)
   const stale = attempt()
   stale.ready()
   for (let t = 540; t < 800; t += 40) stale.frame(t, {}, false)
@@ -163,8 +102,9 @@ test('brief match dropouts allow a visible lift while stale poses return to prep
 })
 
 test('no pickup, a hover, hidden release or a sustained grip cannot finish a solve', () => {
-  const { frame, start } = attempt()
-  start()
+  const { frame, ready, timer } = attempt()
+  ready()
+  timer.start(540)
   for (let t = 600; t < 1200; t += 40) assert.equal(frame(t, t < 800 ? down : {}, false).phase, 'running')
   for (const options of [{ dy: 0, y: -0.42 }, { left: null }, { right: null }, { visible: false }, down]) {
     const trial = attempt()
@@ -198,7 +138,7 @@ test('a callback pause preserves time but cannot confirm a hidden endpoint', () 
   frame(760, down, false)
   frame(800, {}, false)
   for (let t = 1400; t < 1800; t += 40) assert.equal(frame(t, {}, false).phase, 'running')
-  assert.equal(timer.started, 540)
+  assert.equal(timer.started, -15)
 })
 
 test('manual start retains its timestamp even when a desk reference is unavailable', () => {
@@ -260,43 +200,31 @@ test('placement can finish on a solved or mixed cube, with changing views and ha
   }
 })
 
-// Synthetic MediaPipe-style ordering, independent of the warm ellipses.
-// Only normalized geometry enters the timer. Real palm tracking needs a
-// separate camera test and can fail even with two reported skeletons.
-function landmarks({ dx = 1.95, dy = 0.67, left = dy, right = dy, x = 0 } = {}) {
-  return [-1, 1].map((sign, i) => {
-    const at = (u, v) => ({
-      x: (320 + 88 * (x + sign * (dx + u))) / width,
-      y: (215 + 88 * ((i ? right : left) + v)) / height,
-      z: 0,
-    })
-    const points = [at(0, -0.45), at(-0.14, -0.2), at(-0.27, -0.14), at(-0.39, -0.08), at(-0.53, 0)]
-    for (const u of [-0.26, -0.09, 0.09, 0.26]) for (const v of [0, 0.16, 0.34, 0.53]) points.push(at(u, v))
-    return points
-  })
-}
-
 function trackedTrial() {
   const timer = new DeskTimer()
   const frame = (t, options = {}, hands = landmarks(options)) => {
     const { data, anchor } = scene(88, t, { ...options, tone: [38, 42, 44] })
     return timer.read(data, width, height, t, anchor, hands)
   }
-  function ready(options = {}) {
-    for (let t = 0; t <= 500; t += 50) {
+  function ready(options = {}, from = 0) {
+    for (let t = from; t <= from + 500; t += 50) {
       const event = frame(t, options)
       if (event.phase === 'record') timer.arm(t + 20)
     }
     assert.equal(timer.phase, 'ready')
   }
+  function raise(from, to) {
+    for (let t = from; t <= to; t += 40) frame(t, { dx: 1.14, dy: -0.55, y: -0.55 })
+  }
   function pickup() {
-    ready()
-    frame(540, { dy: 0.56 })
-    assert.equal(frame(580, { dy: 0.4, dx: 1.14 }).atMs, 540)
-    for (let t = 620; t <= 740; t += 40) frame(t, { dx: 1.14, dy: -0.55, y: -0.55 })
+    ready({}, -600)
+    frame(-60, { dy: 0.56 })
+    frame(-20, { dy: 0.4, dx: 1.14 })
+    raise(20, 740)
+    assert.equal(timer.started, 0)
     assert.ok(timer.picked)
   }
-  return { timer, frame, ready, pickup }
+  return { timer, frame, ready, raise, pickup }
 }
 
 test('palms and fingertips work independently of warm pixel detection and hand order', () => {
@@ -339,8 +267,8 @@ test('a missing hand cannot establish landmark lift or release, even with visibl
   const trial = trackedTrial()
   trial.ready()
   trial.frame(540, { dy: 0.54 })
-  assert.equal(trial.frame(580, {}, []).phase, 'prepare')
-  assert.notEqual(trial.frame(620, { dy: 0.38 }).phase, 'start')
+  for (let t = 580; t <= 1300; t += 40) trial.frame(t, { visible: t > 900, y: -0.55 }, [])
+  assert.equal(trial.timer.phase, 'prepare')
   const { frame, pickup } = trackedTrial()
   pickup()
   frame(780, down)
@@ -377,9 +305,10 @@ test('cropped wrists allow preparation and a real approach without creating a sp
   assert.equal(frame(660, {}, clippedWrists({ dy: 0.44, dx: 1.8 })).phase, 'ready')
   assert.equal(frame(700, {}, clippedWrists()).phase, 'ready')
   frame(740, {}, clippedWrists({ dy: 0.55 }))
-  const lift = frame(780, {}, clippedWrists({ dy: 0.4, dx: 1.14 }))
-  assert.equal(lift.phase, 'start')
-  assert.equal(lift.atMs, 740)
+  frame(780, {}, clippedWrists({ dy: 0.4, dx: 1.14 }))
+  const up = { dx: 1.14, dy: -0.55, y: -0.55 }
+  for (let t = 820; t <= 1460; t += 40) frame(t, up, clippedWrists(up))
+  assert.equal(timer.started, 800)
 })
 
 test('clipped knuckles, insufficient visible fingers and a collapsed knuckle span prevent readiness', () => {
@@ -419,7 +348,7 @@ test('a slightly deeper set-down needs a stable grid and a visible release befor
   }
 })
 
-test('a brief stationary dropout holds Ready but cannot create or bridge a lift', () => {
+test('a brief stationary dropout holds Ready but a longer one ends it', () => {
   const { ready, frame, timer } = trackedTrial()
   ready()
   assert.equal(frame(540, {}, []).phase, 'ready')
@@ -428,9 +357,6 @@ test('a brief stationary dropout holds Ready but cannot create or bridge a lift'
   assert.equal(timer.stats.heldReady, 2)
   assert.equal(timer.stats.readyEntries, 1)
   assert.equal(timer.stats.readyLosses, 0)
-  assert.equal(frame(660, {}, []).phase, 'ready')
-  assert.equal(frame(700, { dy: 0.38, dx: 1.14 }).phase, 'prepare')
-  assert.equal(timer.stats.readyLosses, 1)
   assert.equal(timer.started, undefined)
 
   const lost = trackedTrial()
@@ -441,46 +367,21 @@ test('a brief stationary dropout holds Ready but cannot create or bridge a lift'
 })
 
 test('a stable hand adjustment retains Ready without backdating the next lift', () => {
-  const { ready, frame } = trackedTrial()
+  const { ready, frame, raise, timer } = trackedTrial()
   ready()
   for (let t = 540; t <= 900; t += 40) assert.equal(frame(t, { dy: 0.48, dx: 1.88 }).phase, 'ready')
   assert.equal(frame(940, { dy: 0.36, dx: 1.72 }).phase, 'ready')
-  const lift = frame(980, { dy: 0.26, dx: 1.14 })
-  assert.equal(lift.phase, 'start')
-  assert.equal(lift.atMs, 940)
-})
-
-// Approximate projected foreshortening as the palm turns edge-on. Keep
-// visible thumb and finger positions independent of the knuckle span.
-function folded(options, factor) {
-  const pair = landmarks(options)
-  const p = pair[0]
-  const center = (p[5].x + p[17].x) / 2
-  for (const i of [5, 9, 13, 17]) p[i].x = center + (p[i].x - center) * factor
-  return pair
-}
-
-test('a palm rotating down at contact preserves a measured rise only during a two-handed reach', () => {
-  for (const scenario of ['grasp', 'horizontal', 'one rise', 'collapsed', 'away']) {
-    const { ready, frame } = trackedTrial()
-    ready()
-    if (scenario !== 'one rise') frame(540, { dy: scenario === 'horizontal' ? 0.67 : 0.55, dx: 1.9 })
-    const move = { dy: scenario === 'horizontal' ? 0.67 : 0.4, dx: scenario === 'away' ? 1.95 : 1.6 }
-    assert.equal(frame(580, {}, folded(move, scenario === 'collapsed' ? 0.42 : 0.58)).phase, 'ready')
-    const result = frame(620, {}, folded({ dx: 1.14, dy: 0.68 }, 0.56))
-    if (scenario === 'grasp') {
-      assert.equal(result.phase, 'start')
-      assert.equal(result.atMs, 540)
-    } else assert.notEqual(result.phase, 'start', scenario)
-  }
+  frame(980, { dy: 0.26, dx: 1.14 })
+  raise(1020, 1660)
+  assert.equal(timer.started, 1000)
 })
 
 test('the top of a raised cube can leave the picture only after a measured two-handed pickup', () => {
   for (const mode of ['partial', 'no grip', 'missing', 'no contact', 'stale', 'not clipped']) {
     const { timer, frame, ready } = trackedTrial()
     ready()
-    frame(540, { dy: 0.56 })
-    assert.equal(frame(580, { dy: 0.4, dx: 1.14 }).phase, 'start')
+    timer.start(540)
+    frame(580, { dy: 0.4, dx: 1.14 })
     const first = { dx: 1.14, dy: -1.35, y: -1.35 }
     frame(620, first, mode === 'no grip' ? [] : landmarks(first))
     assert.ok(!timer.picked)
@@ -490,23 +391,6 @@ test('the top of a raised cube can leave the picture only after a measured two-h
     hands[0][9].y = -0.05
     frame(mode === 'stale' ? 765 : 680, next, mode === 'missing' ? [] : hands)
     assert.equal(timer.picked, mode === 'partial', mode)
-  }
-})
-
-test('a first grip already in motion needs two prior rises and current contact with a rising cube', () => {
-  for (const mode of ['raised', 'slide', 'lowered', 'one rise', 'clear', 'one hand']) {
-    const { ready, frame } = trackedTrial()
-    ready()
-    if (mode !== 'one rise') frame(550, { dy: 0.55 })
-    frame(625, { dy: 0.41, dx: 1.6 })
-    const x = mode === 'slide' ? 0.18 : 0
-    const y = mode === 'slide' ? 0 : mode === 'lowered' ? 0.18 : -0.18
-    const options = { x, y, dx: mode === 'clear' ? 1.6 : 1.14, dy: 0.05 }
-    const hands = landmarks(options)
-    if (mode === 'one hand') hands.pop()
-    const event = frame(725, options, hands)
-    if (mode === 'raised') assert.equal(event.atMs, 550)
-    else assert.notEqual(event.phase, 'start', mode)
   }
 })
 
@@ -550,7 +434,7 @@ test('explicit interruption clears ready and landing evidence while preserving e
   frame(780, down)
   assert.equal(timer.interrupt('Camera paused.').phase, 'running')
   assert.equal(timer.stats.landingResets, 1)
-  assert.equal(timer.started, 540)
+  assert.equal(timer.started, 0)
   assert.match(frame(820).hint, /Finish/)
 })
 
@@ -578,53 +462,6 @@ test('a slightly clipped pinky can qualify a stationary pair only with the other
     const hands = landmarks(options)
     edit(hands[0])
     for (let t = 0; t <= 600; t += 60) assert.equal(trial.frame(t, {}, hands).phase, 'prepare')
-  }
-})
-
-test('slight outward palm motion needs a shorter span and fingers reaching in before lift', () => {
-  for (const mode of ['rotate', 'no shrink', 'far', 'no approach', 'one rise']) {
-    const { ready, frame } = trackedTrial()
-    ready({ dx: 1.7 })
-    if (mode !== 'one rise') frame(540, { dy: 0.53, dx: 1.72 })
-    const hands = folded({ dy: 0.4, dx: mode === 'far' ? 1.95 : 1.84 }, mode === 'no shrink' ? 1 : 0.7)
-    const close = landmarks({ dy: 0.4, dx: 1.13 })
-    if (mode !== 'no approach') hands[0][4] = close[0][4]
-    hands[1] = close[1]
-    const event = frame(580, {}, hands)
-    if (mode === 'rotate') assert.equal(event.atMs, 540)
-    else assert.notEqual(event.phase, 'start', mode)
-  }
-})
-
-test('one leading hand requires further bilateral rise and an immediate measured approach', () => {
-  for (const mode of [
-    'left',
-    'right',
-    'one hand',
-    'tiny',
-    'no leader',
-    'distant',
-    'stale',
-    'missing',
-    'stall',
-    'small',
-  ]) {
-    const { ready, frame } = trackedTrial()
-    ready()
-    const lagging = mode === 'one hand' ? 0.67 : mode === 'tiny' ? 0.65 : 0.62
-    const leading = mode === 'no leader' ? 0.58 : mode === 'stall' ? 0.45 : 0.53
-    assert.equal(
-      frame(540, mode === 'left' ? { left: leading, right: lagging } : { left: lagging, right: leading })
-        .phase,
-      'ready',
-    )
-    if (mode === 'missing') frame(570, {}, [])
-    const event = frame(mode === 'stale' ? 670 : 600, {
-      dy: mode === 'small' ? 0.49 : 0.41,
-      dx: mode === 'distant' ? 1.75 : 1.14,
-    })
-    if (mode === 'left' || mode === 'right') assert.equal(event.atMs, 540, mode)
-    else assert.notEqual(event.phase, 'start', mode)
   }
 })
 

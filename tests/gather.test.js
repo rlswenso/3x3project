@@ -8,6 +8,7 @@ import { readAttempt } from '../src/offline/diagnostics.js'
 import { inspect } from '../src/offline/media.js'
 import { draftLog } from '../src/offline/record.js'
 import { DEFAULT } from '../src/vision/colors.js'
+import { landmarks, mixed, scene } from './fixtures/desk-scene.js'
 import { Element } from './fixtures/element.js'
 import { recording } from './fixtures/empty-video.js'
 
@@ -88,8 +89,8 @@ const until = async (done) => {
 }
 
 let panel
-function open() {
-  const scan = { state, pose: FACES, source: 'scan', colors: DEFAULT }
+function open({ state: scanned = state } = {}) {
+  const scan = { state: scanned, pose: FACES, source: 'scan', colors: DEFAULT }
   let initial = scan
   const calls = { rescans: 0, scanAgain: () => (initial = scan) }
   const render = () => (panel.current ? panel.draw() : panel.standby())
@@ -550,4 +551,130 @@ test('the page uses one spelling of analyze', async () => {
   const page = await readFile(new URL('../index.html', import.meta.url), 'utf8')
   assert.match(page, />Analyze now</)
   assert.doesNotMatch(page, /analys(e|ing)\b/i)
+})
+
+// The start rule and the recorder together, on drawn pictures of the cube and
+// both hands. The pictures run ahead of the page clock, so none is too old.
+async function filmed(t, on) {
+  const clips = []
+  const video = await recording(150)
+  const fake = {
+    MediaStream: class {},
+    MediaRecorder: class {
+      static isTypeSupported = () => true
+      state = 'inactive'
+      constructor() {
+        clips.push(this)
+      }
+      start() {
+        this.state = 'recording'
+        this.onstart({ timeStamp: performance.now() })
+      }
+      stop() {
+        this.state = 'inactive'
+        this.ondataavailable({ data: video })
+        this.onstop()
+      }
+    },
+  }
+  for (const [name, value] of Object.entries(fake)) {
+    globalThis[name] = value
+    t.after(() => delete globalThis[name])
+  }
+  Object.assign(track, { readyState: 'live', enabled: true })
+  open({ state: mixed })
+  gather(on)
+  element('prepare').onclick()
+  const s = panel.current
+  const from = performance.now()
+  const see = (first, last, options) => {
+    const view = { tone: [38, 42, 44], ...options }
+    for (let at = first; at <= last; at += 50)
+      s.observe(scene(88, at, view).data, 640, 360, from + at, landmarks(view))
+  }
+  see(50, 300)
+  await until(() => s.epoch != null)
+  see(350, 1000)
+  assert.equal(s.phase, 'ready')
+  return { s, see, clips, sinceEpoch: (at) => from + at - s.epoch }
+}
+const up = { dx: 1.14, dy: -0.5, y: -0.9 }
+const down = { dx: 1.14, dy: 0.12 }
+
+for (const on of [false, true])
+  test(`data gathering ${on ? 'on' : 'off'}: only a confirmed lift starts a solve, timed and saved from when the cube left the desk`, async (t) => {
+    const { s, see, clips, sinceEpoch } = await filmed(t, on)
+    assert.equal(s.hold, on)
+    assert.equal(clips.length, 1)
+    const idle = () => {
+      assert.equal(s.phase, 'ready')
+      assert.deepEqual([s.start, s.startMs, s.elapsed, s.blob], [null, undefined, null, undefined])
+      assert.deepEqual([clips.length, clips[0].state, analyses().length], [1, 'recording', 0])
+      for (const id of ['saveRecording', 'analyzeNow', 'finishTimer', 'saveVideo'])
+        assert.ok(!shown(id), id)
+      assert.ok(shown('markTimer') && !element('gather').disabled)
+    }
+    // Up for a moment, and put back.
+    see(1050, 1200, up)
+    idle()
+    assert.equal(element('trackStatus').textContent, 'Starting…')
+    assert.ok(element('timer').classList.contains('pending'))
+    see(1250, 1500, down)
+    idle()
+    assert.equal(element('trackStatus').textContent, 'Ready')
+    assert.ok(!element('timer').classList.contains('pending'))
+    assert.equal(element('timer').textContent, '00:00.000')
+
+    // Up to stay: the cube leaves the desk between the pictures at 1500 and 1550.
+    see(1550, 2300, up)
+    assert.equal(s.phase, 'running')
+    assert.ok(s.startMs >= sinceEpoch(1500) && s.startMs <= sinceEpoch(1550), `${s.startMs}`)
+    assert.equal(element('trackStatus').textContent, 'Timing')
+    see(2350, 2600, down)
+    see(2650, 3100)
+    await until(() => (on ? s.kept : s.phase === 'analysis' && s.media))
+    assert.equal(s.source, 'automatic')
+    assert.ok(s.endMs >= sinceEpoch(2300) && s.endMs <= sinceEpoch(2450), `${s.endMs}`)
+    assert.deepEqual([clips.length, clips[0].state, analyses().length], [1, 'inactive', on ? 0 : 1])
+
+    // The pair saved before any analysis has answered carries that start.
+    downloads = []
+    if (on) element('saveRecording').onclick()
+    else {
+      element('saveDiagnostics').onclick()
+      element('saveVideo').onclick()
+    }
+    const { data, video } = await pair()
+    assert.deepEqual([data.fromMs, data.toMs], [s.startMs, s.endMs])
+    assert.deepEqual([data.startMethod, data.finishMethod], ['automatic', 'automatic'])
+    assert.equal(data.timer.readyEntries, 1)
+    const reopened = readAttempt(data, await inspect(video.blob))
+    assert.deepEqual([reopened.startMs, reopened.endMs], [s.startMs, s.endMs])
+    // And so does the analysis, whose statistics count from it.
+    if (on) element('analyzeNow').onclick()
+    assert.equal(analyses().length, 1)
+    assert.equal(analyses()[0].job.options.startMs, s.startMs)
+  })
+
+test('data gathering: leaving during an unconfirmed lift keeps no solve that was not marked', async (t) => {
+  const marked = await filmed(t, true)
+  marked.see(1050, 1200, up)
+  assert.notEqual(marked.s.since, null)
+  element('markTimer').onclick()
+  await until(() => marked.s.phase === 'trim')
+  assert.deepEqual([marked.s.start, marked.s.since, marked.s.elapsed], [null, null, null])
+  assert.ok(!shown('saveRecording'))
+  assert.equal(element('timer').textContent, '00:00.000')
+  marked.s.trim(300, 1700)
+  await until(() => marked.s.kept)
+  assert.equal(element('timer').textContent, '00:01.400')
+  assert.equal(analyses().length, 0)
+  marked.s.close()
+
+  const left = await filmed(t, true)
+  left.see(1050, 1200, up)
+  element('newSolve').onclick()
+  assert.deepEqual(questions, ['Discard this recording?'])
+  assert.equal(panel.current, null)
+  assert.ok(!shown('saveAgain') && !shown('saveRecording'))
 })

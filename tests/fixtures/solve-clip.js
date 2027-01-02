@@ -170,6 +170,17 @@ export function solveClip(options = {}) {
   const steps = options.moves
     ? plain.map((move) => ({ move, pause: 40 + 100 * random() }))
     : script(random, turns, wide)
+  // Cover some steps at this fraction of the script. The random draws stay the same.
+  if (options.coverAt != null) {
+    const { coverAt, coverSteps = 1 } = options
+    const first = Math.floor(coverAt * steps.length)
+    if (!(coverAt >= 0 && Number.isInteger(coverSteps) && coverSteps >= 0))
+      throw Error('A cover starts at a fraction from 0 and hides a whole number of steps')
+    const next = first + coverSteps
+    // The cover is gone before the next turn starts, so there must be one.
+    if (next >= steps.length) throw Error('There is no turn left after the cover')
+    covers.push({ first, next })
+  }
 
   // Time to slide the cover in and out, or to hold it over a resting cube.
   const holds = steps.map((_, i) =>
@@ -193,7 +204,8 @@ export function solveClip(options = {}) {
     const half = move.endsWith('2') ? 1.55 : 1
     const duration = ((ROTATE[m.letter] ? range(220, 380) : range(95, 185)) * half) / speed
     const extra = i === steps.length - 1 ? (options.beforeLastMs ?? 0) : 0
-    const rest = options.restMs ?? 0
+    // A look at the cube before the next group of turns, not inside one.
+    const rest = (options.restMs ?? 0) + (pause ? (options.thinkMs ?? 0) : 0)
     const from = t + pause / speed + range(0, 28) + holds[i] + extra + rest
     const segment = { ...m, from, to: from + duration, core }
     centerTurns(m, core).forEach((turn) => truth.push({ move: turn, from, to: from + duration }))
@@ -208,6 +220,9 @@ export function solveClip(options = {}) {
     c.from = (segments[c.first - 1]?.to ?? lift) + 40
     c.to = segments[c.next].from - 40
   }
+  // Only one arm is drawn. It would slide away while the next should hide the cube.
+  if (covers.some((a, i) => covers.some((b, j) => j > i && a.from < b.to && b.from < a.to)))
+    throw Error('Two covers touch: leave a turn in view between them')
   // A finger that lies over a few stickers of one side for a moment. The cube
   // stays in view, so these are listed apart from the covers and need no gap.
   const patches = (options.patches ?? []).map(({ step, during, ms, side }) => {
@@ -220,10 +235,20 @@ export function solveClip(options = {}) {
   // extra random draws in the covered member of the pair.
   const { finalHold } = options
   if (finalHold != null && !['visible', 'covered'].includes(finalHold)) throw Error('Invalid final hold')
+  // The hold stops all motion after the last turn, and the cube would not fall.
+  if (finalHold && options.dropMs) throw Error('A drop and a final hold cannot be combined')
   // A desk control moves the same pause after set-down. The clock,
   // motion prefix and random draws stay matched across the two endings.
   const deskHold = options.deskHold && finalHold === 'visible' ? 1660 : 0
-  const down = t + (finalHold ? 1800 : 140) - deskHold
+  // A dropped cube falls out of the picture and is back, at rest, when dropMs have
+  // passed. The hands stay behind. It rests on the desk, or a part of the way
+  // there from where it was held: dropShift is that part.
+  const { dropMs, dropShift = 1 } = options
+  // It takes 120 ms to fall and as long to come back. In less it would turn back on the way.
+  if (dropMs && !(Number.isFinite(dropMs) && dropMs >= 240)) throw Error('A drop takes at least 240 ms')
+  if (dropMs && !(dropShift >= 0 && dropShift <= 1)) throw Error('dropShift is a part of the way, 0 to 1')
+  const drop = dropMs ? { from: t + 60, to: t + 60 + dropMs } : null
+  const down = drop ? drop.to : t + (finalHold ? 1800 : 140) - deskHold
   if (finalHold === 'covered') {
     // 300 ms clear on each side, two 260 ms slides and 680 ms fully hidden.
     covers.push({ first: steps.length, next: steps.length, from: t + 300, to: down - 300 })
@@ -274,16 +299,18 @@ export function solveClip(options = {}) {
   const deskPitch = range(24, 38)
 
   function view(ms) {
-    const up = ms < down ? ease(ms / lift) : 1 - ease((ms - down) / 330)
+    const fell = drop && ms > drop.from + 120
+    const up = fell ? 1 - dropShift : ms < down ? ease(ms / lift) : 1 - ease((ms - down) / 330)
     // Pause grip motion and camera shake, then resume continuously at set-down.
     if (finalHold && ms > t) ms = t + Math.max(0, ms - down)
-    const amount = up * wobble
+    const amount = fell ? 0 : up * wobble
     const y = deskYaw + (yaw - deskYaw) * up + 7 * amount * wander(0, ms)
     const p = deskPitch + (pitch - deskPitch) * up + 6 * amount * wander(1, ms)
     const r = roll * up + 5 * amount * wander(2, ms)
     const s = scale * (0.94 + 0.06 * up + 0.05 * amount * wander(3, ms))
     const px = desk[0] + (home[0] - desk[0]) * up + 16 * amount * wander(4, ms)
-    const py = desk[1] + (home[1] - desk[1]) * up + 12 * amount * wander(5, ms)
+    const fall = drop ? Math.min(ease((ms - drop.from) / 120), ease((drop.to - ms) / 120)) : 0
+    const py = desk[1] + (home[1] - desk[1]) * up + 12 * amount * wander(5, ms) + 1.5 * height * fall
     const z = focal / s
     const jx = shake * Math.sin(ms / 71) + 0.6 * shake * Math.sin(ms / 23)
     const jy = shake * Math.cos(ms / 59)
@@ -300,7 +327,8 @@ export function solveClip(options = {}) {
   function grip(ms, segment, amount) {
     if (!hands) return []
     const parts = []
-    const free = ms < 0 ? 1 : ms > down + 330 ? 1 : ms < lift ? 1 - ease(ms / 160) : 0
+    const free =
+      ms < 0 || ms > (drop ? drop.from + 120 : down + 330) ? 1 : ms < lift ? 1 - ease(ms / 160) : 0
     for (const side of [1, -1]) {
       const carry =
         segment && !ROTATE[segment.letter] && segment.axis === 0 && segment.layers.includes(side)
@@ -674,6 +702,7 @@ export function solveClip(options = {}) {
     colors,
     truth,
     covers,
+    drop,
     patches,
     cameras,
     rotations: segments.filter((s) => ROTATE[s.letter]).length,
