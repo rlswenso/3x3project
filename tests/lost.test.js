@@ -460,6 +460,16 @@ test('with the log of the first reader kept, only what that log lacks is listed'
     assert.equal(keep(half, ['R', 200], ['U2', 400]).pairs.total, 0)
   }
   assert.deepEqual(kept(['R', 200], ['U', 400], ["U'", 600], ['F', 640]).unpaired, NONE)
+  // A turn the other way is that turn. With U' in the log, U alone is no pair.
+  const back = "R 5100-5200, U' 5300-5400, U 6800-6900, F 7000-7100"
+  const late = { blind: [{ from: 6990, to: 60000 }] }
+  const turned = hear(
+    back,
+    [0, 1].map((side) => [side, back, late]),
+    5000,
+  )
+  assert.equal(turned.lost.pairs.total, 1)
+  assert.equal(keep(turned, ['R', 200], ["U'", 400]).pairs.total, 0)
 })
 
 test('a rest inside a pair is one seen between its two turns', () => {
@@ -584,6 +594,34 @@ test('a turn read by several searches under a known loss is listed once, and lon
   assert.deepEqual([lost.unpaired.total, lost.unpaired.list.length], [120, 100])
 })
 
+test('an unpaired turn has the stage in which the second direction read it', () => {
+  const made = 'R 100-200, U 300-400, F 700-800'
+  const blind = [{ from: 350, to: 380 }]
+  const { unpaired } = hear(made, [
+    [0, made, { blind }],
+    [1, made.replace('U', 'D'), { blind }],
+    [1, made, { stage: 2, blind }],
+  ]).lost
+  assert.deepEqual([names(unpaired), unpaired.list[0].stage], [[['U', 300, 400]], 2])
+})
+
+test('a loss over only one of the two readings of a turn covers it', () => {
+  const made = 'R 100-200, U 400-500, F 900-1000'
+  const early = made.replace('400-500', '300-400')
+  for (const texts of [
+    [made, early],
+    [early, made],
+  ]) {
+    const { unpaired } = hear(
+      made,
+      texts.map((text, side) => [side, text, { blind: [{ from: 310, to: 330 }] }]),
+    ).lost
+    assert.deepEqual([unpaired.total, unpaired.list[0].moves], [1, 'U'])
+    assert.equal(unpaired.list[0].reason, 'covered')
+    assert.deepEqual(unpaired.list[0].lostBy, { stage: 1, by: 'forward' })
+  }
+})
+
 test('voided turns are listed in the order of the solve, whichever was confirmed first', () => {
   const made = 'R 100-200, U 300-400, F 500-600'
   const { voided } = hear(made, [
@@ -676,6 +714,17 @@ test('turns that no search dropped are listed too, if the log lacks them without
   const quick = spaced("R U U' U U' F", [all, all])
   assert.deepEqual([quick.log, quick.verified], [['R', 'U', "U'", 'F'], true])
   assert.deepEqual([quick.pairs, quick.by], [[["U U'", 1, 1]], [[]]])
+})
+
+test('a pair that every search kept is not taken for an equal one that they dropped', () => {
+  const all = [1, 2, 3]
+  const { pairs, by, log } = spaced("R U U' U U' F U U' L", [all, all])
+  assert.deepEqual(log, ['R', 'U', "U'", 'F', 'L'])
+  assert.deepEqual(pairs, [
+    ["U U'", 1, 1],
+    ["U U'", 0, 0],
+  ])
+  assert.deepEqual(by, [[], ['forward', 'backward']])
 })
 
 test('searches that each read only some of the pairs of a layer still mean the same ones', () => {

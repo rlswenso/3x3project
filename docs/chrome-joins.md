@@ -33,7 +33,7 @@ The local diagnostic export stores the explanation under `analysis.decoder.join`
 | `unpaired` | Turns that a finished search of each direction read alike, but with the loss already known, so they were never confirmed. No turn is in both lists. Under a cover both searches guess the same shortest route, so many of these are guesses. |
 | `pairs` | A turn and its undoing, or a longer loop that leads nowhere, which a finished search read and the log lacks. Mostly folding dropped it as possible wobble. Leaving one out makes no gap. |
 
-- A quarter turn is in at most one item, and never in one if the log holds it. To find the pairs, the turns of the log and of the other two lists are taken out of what each search read. What is left of a layer is folded again. So the log's `U` can be either `U` of `U U' U`, and only one pair is missing.
+- A quarter turn is in at most one item, and in none if the log holds it, apart from rare mix-ups of equal turns, see below. To find the pairs, the turns of the log and of the other two lists are taken out of what each search read. What is left of a layer is folded again. So the log's `U` can be either `U` of `U U' U`, and only one pair is missing.
 - Where searches find different pairs in the same turns, the list follows the one that found the most quarter turns there.
 - `total` counts turns in the first two lists and pairs in the third. Each list names at most 100 items, with solve-relative times.
 - `stage` is the search stage that read the turn. `lostBy` names the stage and the search: for a turn the first one that reported the loss, for a pair every one that dropped one of its turns. It is empty if every search kept them and only the join lost them. Such a pair is listed only where the log runs on without a gap. `forward span` and `backward span` are searches of one disputed span.
@@ -47,8 +47,21 @@ What the lists do not show:
 
 - Turns that no finished search read. Nothing in the report can name them.
 - Turns beside a gap that only one direction read, or that the directions read differently. An example is a half turn with a loss of the cube between its two quarter turns. The gap stands for these. `analysis.decoder.join.turns.unlogged` counts, for each direction, the turns of its last finished reading that the log lacks.
-- Which of two equal turns was lost. Searches are matched by time, order and state. If two searches each read another one of two equal pairs less than 600 ms apart, the list can hold one pair with the rests of both. In 450,000 made-up solves, 11 had a wrong rest or a pair too few, and none had a turn in two items.
-- Misread turns are not marked. A listed pair can be one that the cube never made. `lostBy`, `rest` and `guessed` help to judge that.
+- Some pairs that no single search read together. The list follows the search that found the most. If every search missed a pair, and not the same one, the list can be a pair short. Or it names the wrong one of two equal pairs, or gives one pair the rests of both.
+- Which of several equal turns was lost. Searches are matched by time, order and state, so two searches that each read another one of them can be taken to mean the same turn. The turns need not be close together. In `F U U' U U' U U' B` with a turn every 790 ms, two searches missed pairs 1,580 ms apart. Three pairs were lost and two are listed.
+- Which turn of the log took which quarter turns, if one direction read it the long way. In `F D U U U U U' U U' B` forward read the log's first `U'` as the first three `U`, and backward read it as the last `U'`. The list takes those three for the turn of the log. So it names one pair, although four more quarter turns were made than the log has. This needs no search that missed anything.
+- Misread turns under the names of the turns that were made. On the generated clip `added-1112` the cube made `U' U`, but no search read both turns whole, so the list names `D' D`. On `pair-0-305-60` the cube made `U U'`, but backward read `U` and `D'` as one step, so the list names `D' U D U'`.
+
+How often this happens in made-up solves, where every turn is known. Pairs too few are counted for verified logs only.
+
+| Made-up solves | Result |
+| --- | --- |
+| 450,000 of 4 to 10 turns, checked by `tests/fixtures/conserve.js` | 11 had a wrong rest or a pair too few, and none had a turn in two items. This leaves out the pairs too few where every search missed one. Two of the 11 are the long way round, seeds 45711 and 8814. |
+| 120,000 of the same kind, with that case counted | 12 were at least one pair short. In each of them every search had missed a pair. |
+| 20,000 to 40,000 per setting, where each search misses 20 or 30% of the pairs | At least one pair short were 1 to 6 in 1,000 with 10 turns, and 2 to 12 in 1,000 with 20 turns. With twice as many turns undone at once it was up to 42 in 1,000. |
+| 320,000 of 10 or 20 turns, with the same misses | 11 listed a pair too many, which holds a turn that the log has. Three of these logs were verified. Five were looked at. In four, searches that read different equal turns had been taken to mean the same one. In one, a direction had read a turn of the log the long way. |
+
+Misread turns are not marked. A listed pair can be one that the cube never made. `lostBy`, `rest` and `guessed` help to judge that.
 
 ## Check the change
 
