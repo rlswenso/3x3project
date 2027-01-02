@@ -36,7 +36,7 @@ The local diagnostic export stores the explanation under `analysis.decoder.join`
 - A quarter turn is in at most one item, and in none if the log holds it, apart from rare mix-ups of equal turns, see below. To find the pairs, the turns of the log and of the other two lists are taken out of what each search read. What is left of a layer is folded again. So the log's `U` can be either `U` of `U U' U`, and only one pair is missing.
 - Where searches find different pairs in the same turns, the list follows the one that found the most quarter turns there.
 - `total` counts turns in the first two lists and pairs in the third. Each list names at most 100 items, with solve-relative times.
-- `stage` is the search stage that read the turn. `lostBy` names the stage and the search: for a turn the first one that reported the loss, for a pair every one that dropped one of its turns. It is empty if every search kept them and only the join lost them. Such a pair is listed only where the log runs on without a gap. `forward span` and `backward span` are searches of one disputed span.
+- `stage` is the search stage that read the turn. `lostBy` names the stage and the search: for a turn the first one that reported the loss, for a pair every one that dropped one of its turns. It is empty if every search kept them and only the join lost them. Such a pair is listed only where the log runs on without a gap. If the first reader's log is kept, the gaps of the join's candidate decide that, not those of the kept log. The log can even be verified without these turns. For `R U U U U F` with long rests it can come out as a verified `R F`: both directions kept all four `U`, but split them at different rests, so they confirmed none of them. The log did this before these lists existed, and they do not change it (CUBE-80). `forward span` and `backward span` are searches of one disputed span.
 - `reason` is `covered` when the loss lies over the turn. It is `times apart` when the turn comes after a loss and the two directions time it more than 80 ms apart.
 - `rest` says for each direction whether any of its reports saw the cube at rest between the turns of the pair, for at least 30 ms. The times are those of every search that read the whole pair. The opposite layer may have turned in between too. In a loop of four equal quarter turns, a rest after the first does not count, because two of them make a half turn with or without a rest. If one is true, the turns were probably made.
 - A slice and its undoing are one pair with the quarter turns of both layers, such as `R L' R' L`. A half turn and its undoing are two pairs, as each quarter turn has its own.
@@ -52,14 +52,21 @@ What the lists do not show:
 - Which turn of the log took which quarter turns, if one direction read it the long way. In `F D U U U U U' U U' B` forward read the log's first `U'` as the first three `U`, and backward read it as the last `U'`. The list takes those three for the turn of the log. So it names one pair, although four more quarter turns were made than the log has. This needs no search that missed anything.
 - Misread turns under the names of the turns that were made. On the generated clip `added-1112` the cube made `U' U`, but no search read both turns whole, so the list names `D' D`. On `pair-0-305-60` the cube made `U U'`, but backward read `U` and `D'` as one step, so the list names `D' U D U'`.
 
+Three faults of the lists are known and open (CUBE-93). They change no log, gap or time.
+
+- If only a part of a run is missing, `reason`, `lostBy` and the order of the list still go by the times of the whole run. Take the run `U D` with `U` at 300–400 ms and `D` at 500–600 ms, and a loss at 410–450 ms. If the log has `U` but lacks `D`, `D` is listed as `covered`, although the loss does not lie over it. `D` also comes before an `L` at 420 ms, because the run started at 300 ms.
+- When the first reader's log is kept, a turn that this log lacks is in no list if the join had confirmed it. With `R D D'` kept and `R U` from the join, `U` is not listed.
+- A later cover can change `times apart` to `covered`. The turn was already ruled out, but the item then names the cover and the search that reported it, not what ruled the turn out first.
+
 How often this happens in made-up solves, where every turn is known. Pairs too few are counted for verified logs only.
 
 | Made-up solves | Result |
 | --- | --- |
-| 450,000 of 4 to 10 turns, checked by `tests/fixtures/conserve.js` | 11 had a wrong rest or a pair too few, and none had a turn in two items. This leaves out the pairs too few where every search missed one. Two of the 11 are the long way round, seeds 45711 and 8814. |
+| 450,000 of 4 to 10 turns, checked by `tests/fixtures/conserve.js` | 11 had a wrong rest or a pair too few, and none had a turn in two items. This check did not yet compare the items with the turns of the log. It leaves out the pairs too few where every search missed one. Two of the 11 are the long way round, seeds 45711 and 8814. |
+| 120,000 of these again (seeds 1 to 20,000 per setting), now also checked for listed turns that the log has | 1 listed a pair with turns of the log (seed 12914, log not verified, CUBE-91). The other two faults were among the 11 above: a wrong rest (16605) and a pair too few (8814). |
 | 120,000 of the same kind, with that case counted | 12 were at least one pair short. In each of them every search had missed a pair. |
 | 20,000 to 40,000 per setting, where each search misses 20 or 30% of the pairs | At least one pair short were 1 to 6 in 1,000 with 10 turns, and 2 to 12 in 1,000 with 20 turns. With twice as many turns undone at once it was up to 42 in 1,000. |
-| 320,000 of 10 or 20 turns, with the same misses | 11 listed a pair too many, which holds a turn that the log has. Three of these logs were verified. Five were looked at. In four, searches that read different equal turns had been taken to mean the same one. In one, a direction had read a turn of the log the long way. |
+| 320,000 of 10 or 20 turns, with the same misses | 11 listed a pair too many, which holds a turn that the log has (CUBE-91). Three of these logs were verified. Five were looked at. In four, searches that read different equal turns had been taken to mean the same one. In one, a direction had read a turn of the log the long way. |
 
 Misread turns are not marked. A listed pair can be one that the cube never made. `lostBy`, `rest` and `guessed` help to judge that.
 

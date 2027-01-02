@@ -33,8 +33,11 @@ function loopsOf(members) {
   return loops
 }
 
-/** One made-up solve for this seed, and what is wrong with its lists. */
-export function conserve(seed, { losses = true, missing = true, drift = 25 } = {}) {
+/**
+ * One made-up solve for this seed, and what is wrong with its lists. `spoil` can change
+ * the lists before the check, to see whether it notices.
+ */
+export function conserve(seed, { losses = true, missing = true, drift = 25, spoil } = {}) {
   let n = (seed * 7919 + 1) >>> 0
   const random = () => (n = (n * 1664525 + 1013904223) >>> 0) / 2 ** 32
   const int = (k) => Math.floor(random() * k)
@@ -90,6 +93,7 @@ export function conserve(seed, { losses = true, missing = true, drift = 25 } = {
   const chain = readings.chain()
   const { events, join } = readings.replay({ source: 'manual' })
   const verified = events.at(-1).verified
+  spoil?.(join.lost, chain)
 
   const truth = made.flatMap(({ face, prime }, step) => layers(face, prime).map((l) => ({ ...l, step })))
   const problems = []
@@ -154,9 +158,15 @@ export function conserve(seed, { losses = true, missing = true, drift = 25 } = {
   const apart = (lists, i = 0, used = []) =>
     i === lists.length ||
     lists[i].some((own) => !own.some((t) => used.includes(t)) && apart(lists, i + 1, [...used, ...own]))
+  // The turns of the log were made too. None of them may be in an item.
+  const held = chain.flatMap((t) => {
+    const times = { fromMs: Math.min(t.from, t.reverseFrom), toMs: Math.max(t.to, t.reverseTo) }
+    return t.moves.map(({ move }) => ways({ kind: 'log', moves: move, ...times }))
+  })
   if (!apart(all)) problems.push('a turn is in two items, or an item names a turn that was not made')
   else if (!apart(options))
     problems.push('a pair says it has a rest that it has not, or the other way round')
+  else if (!apart([...held, ...options])) problems.push('an item names a turn that the log has')
 
   const count = (list) => list.reduce((sum, k) => sum + k, 0)
   const logged = count(chain.map((t) => Math.min(...t.read.map((r) => r.steps.length))))
