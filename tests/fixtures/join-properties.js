@@ -65,8 +65,6 @@ export function failures(scene, { plays = playsFor(scene.seed), bare, run } = {}
       log = play(scene, one, { run }).outcome.log
     } catch (error) {
       note('crash: ' + error.message, one)
-      // The other orders would take as long and say the same.
-      if (error.message === ENDLESS) break
       continue
     }
     for (const name of judge(log, scene)) note(name, one)
@@ -186,13 +184,14 @@ export function caseFiles({ scene, plays }, name) {
       // The messages up to the crash are the case.
     }
     const words = name.toLowerCase().replace(/[^a-z]+/g, '-')
+    const source = `Made up, npm run join:sweep -- --seed ${scene.seed}: ${name}, order ${one.order}`
     const id = `property-${scene.seed}-${words}${plays.length > 1 ? '-' + 'ab'[i] : ''}`
     return `// ${id}.mjs
 import { turns } from '../lib/notation.mjs'
 import { coordinator } from '../lib/coordinator.mjs'
 
 export const id = '${id}'
-export const source = 'Made up, npm run join:sweep -- --seed ${scene.seed}: ${name}, order ${one.order}'
+export const source = ${JSON.stringify(source)}
 export const level = 'analysis'
 export const truth = turns(${turnsText(scene.truth)})
 

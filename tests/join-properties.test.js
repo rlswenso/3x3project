@@ -16,7 +16,7 @@ import {
   withoutRecord,
 } from './fixtures/join-properties.js'
 import { SOLVED } from '../src/cube.js'
-import { judge, makeScene } from './fixtures/join-scenes.js'
+import { ENDLESS, judge, makeScene } from './fixtures/join-scenes.js'
 import { drive, startOf } from './fixtures/stages.js'
 
 const { test: known } = JSON.parse(readFileSync(new URL('fixtures/join-known.json', import.meta.url)))
@@ -71,6 +71,17 @@ test('the judge knows a right log from each kind of wrong one', () => {
   assert.deepEqual(judge(logOf([['R2', 190]], false), scene), ['invented: a move never made'])
 })
 
+test('the judge wants the time of a turn that was made, not one between two of them', () => {
+  const far = { truth: [100, 500, 2100].map((from, i) => ({ move: i ? 'U' : "U'", from, to: from + 90 })) }
+  for (const [atMs, right] of [
+    [1190, true],
+    [1191, false],
+    [1499, false],
+    [1500, true],
+  ])
+    assert.deepEqual(judge(logOf([['U', atMs]], false), far), right ? [] : ['invented: a move never made'])
+})
+
 test('the judge wants the state that the cube held when the log resumes', () => {
   const start = startOf("R U U' F")
   const wrong = ['invented: a wrong state after a gap']
@@ -121,8 +132,8 @@ test('planted faults are found, made small and printed as a join case', () => {
     'order: another verdict': ({ events }, { heard }) => {
       events.at(-1).verified = heard.find(({ next }) => next >= 0).name === '1F'
     },
-    'crash: planted': () => {
-      throw Error('planted')
+    "crash: can't join": () => {
+      throw Error("can't join")
     },
   }
   for (const [name, change] of Object.entries(faults)) {
@@ -131,9 +142,16 @@ test('planted faults are found, made small and printed as a join case', () => {
     assert.ok(seed, name)
     const { scene: small } = shrink(makeScene(seed), name, { run })
     assert.equal(small.truth.length, 1, name)
-    assert.match(
-      explain(seed, name, { run }),
-      /export const build = \(api\) => coordinator\(api, truth, scene\)/,
-    )
+    const text = explain(seed, name, { run })
+    assert.match(text, /export const build = \(api\) => coordinator\(api, truth, scene\)/)
+    assert.ok(JSON.parse(text.match(/^export const source = (.*)$/m)[1]).includes(name))
   }
+})
+
+test('an analysis without an end does not hide what the other orders show', () => {
+  let plays = 0
+  const run = () => {
+    throw Error(plays++ ? 'planted' : ENDLESS)
+  }
+  assert.deepEqual([...failures(makeScene(1), { run }).keys()], ['crash: ' + ENDLESS, 'crash: planted'])
 })

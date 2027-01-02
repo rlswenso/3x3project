@@ -239,7 +239,7 @@ function route(scene) {
 
 /**
  * What a log says that is not true, as a list of failure classes. A logged move is right if it takes
- * the cube from a state it held to one it held later, while that layer was turned. So
+ * the cube from a state it held to one it held later, at the time of a turn between them. So
  * U U' left out is no wrong move. But a verified log says that nothing is missing. After a
  * gap the log must resume in the state that the cube held at that time. Moves after a mistake
  * are not judged until the log resumes.
@@ -268,7 +268,7 @@ export function judge({ events }, scene) {
       const same = ({ move }) => move[0] === e.move[0]
       const fits = (a, b) => {
         const turns = truth.filter((t, k) => b.made.has(k) && !a.made.has(k) && same(t))
-        return turns.length && near(turns[0].from, turns.at(-1).to)
+        return turns.some((t) => near(t.from, t.to))
       }
       at = places.filter((b) => b.state === goal && here.some((a) => later(a, b) && fits(a, b)))
       // The right turn in the wrong place: others before it are missing without a gap.

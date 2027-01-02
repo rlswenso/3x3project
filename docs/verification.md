@@ -165,8 +165,10 @@ The join breaks some of this today. `tests/fixtures/join-known.json` lists the s
 npm run join:sweep                   # 20,000 seeds against their stored lists
 npm run join:sweep -- 50001 100000   # 100,000 seeds from 50001 on
 npm run join:sweep -- --seed 4       # the failures of one seed
-npm run join:sweep -- --store        # new lists after a fix
+npm run join:sweep -- --store        # new lists, only after the two checks below
 ```
+
+`--store` replaces both lists with whatever fails at that moment, so a new failure stored with a fix counts as known from then on. After a fix, first run `npm test` and `npm run join:sweep` against the old lists. Store new lists only when every new seed they name is fixed, or accepted with its reason in the pull request.
 
 ## Scanner replay with the cabled iPhone
 
