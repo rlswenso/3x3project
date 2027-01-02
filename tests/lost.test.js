@@ -205,14 +205,15 @@ const before = (text) =>
     .toReversed()
     .flatMap(({ face, prime }) => layers(face, 1 - prime))
     .reduce((s, { face, q }) => turn(s, FACES[face] + ['', '2', "'"][q - 1]), SOLVED)
+// A search with `cut` was stopped before its end, so its trace is not kept.
 const hear = (made, reports, startMs = 0) => {
   const options = { initialState: before(made), startMs, endMs: 60000, source: 'manual' }
   const readings = new Readings(options)
-  for (const [side, text, { stage = 1, ...rest } = {}] of reports) {
+  for (const [side, text, { stage = 1, cut = false, ...rest } = {}] of reports) {
     const trace = { steps: steps(text), poses: [{ atMs: 0, pose: FACES }], ...rest }
     readings.stage = stage
     readings.add(trace, !!side)
-    readings.finish(trace, !!side)
+    if (!cut) readings.finish(trace, !!side)
   }
   const { events, join } = readings.replay(options)
   const log = events.filter((e) => e.type === 'move').map((e) => e.move)
@@ -314,9 +315,10 @@ test('a pair is not listed once the log holds all of it, at other times or not',
   ])
   assert.deepEqual([log, lost.pairs.total], [['R', 'U', "U'", 'U', "U'", 'F'], 0])
   // Nor do other turns in the log stand for it, at the same time or not.
-  for (const [a, b] of [
-    ['D', "D'"],
-    ["U'", 'U'],
+  // Of U' U in the log and U U' as misread, one turn can be the same. That leaves no pair.
+  for (const [a, b, left] of [
+    ['D', "D'", [["U U'", 300, 600]]],
+    ["U'", 'U', []],
   ]) {
     const kept = `R 100-200, ${a} 300-400, ${b} 500-600, F 700-800`
     const seen = { checks: [rest(kept, `R 100-200, ${a} 300-400`, 400, 500)] }
@@ -325,17 +327,18 @@ test('a pair is not listed once the log holds all of it, at other times or not',
       [1, kept, seen],
       [0, "R 100-200, U 300-400, U' 500-600, F 700-800", { stage: 2 }],
     ])
-    assert.deepEqual([log, names(lost.pairs)], [['R', a, b, 'F'], [["U U'", 300, 600]]])
+    assert.deepEqual([log, names(lost.pairs)], [['R', a, b, 'F'], left])
   }
-  // A misread U' F' D' of the turns F' U' drops a pair. The U' of the log is another turn.
-  const real = "R 100-200, U 300-400, F' 660-690, U' 700-800, B 900-1000"
-  const misread = "R 100-200, U 300-400, U' 420-500, F' 660-690, D' 700-800, B 900-1000"
+  // Only one search read U U', and it misread the next U' as D'. The U' of the log
+  // starts from another state, so it is not the one of the pair.
+  const real = "R 100-200, U 300-400, U' 420-500, F' 660-690, U' 700-800, B 900-1000"
+  const short = "R 100-200, F' 660-690, U' 700-800, B 900-1000"
   const other = hear(real, [
-    [0, real],
-    [1, real],
-    [0, misread, { stage: 2 }],
+    [0, short],
+    [1, short],
+    [0, real.replace("U' 700", "D' 700"), { stage: 2 }],
   ])
-  assert.deepEqual([other.log.length, names(other.lost.pairs)], [5, [["U U'", 300, 500]]])
+  assert.deepEqual([other.log.length, names(other.lost.pairs)], [4, [["U U'", 300, 500]]])
   // An equal pair at quite another time is another one.
   const second = "R 100-200, U 1500-1600, U' 1700-1800, F 1900-2000"
   const checks = [rest(second, 'R 100-200, U 1500-1600', 1600, 1700)]
@@ -423,9 +426,9 @@ test('with the log of the first reader kept, only what that log lacks is listed'
   const made = "R 5100-5200, U 5300-5400, U' 5500-5600, F 5700-5800"
   const blind = [{ from: 5690, to: 60000 }]
   const reports = [0, 1].map((side) => [side, made, { blind }])
-  const { options, readings, lost } = hear(made, reports, 5000)
-  assert.equal(lost.pairs.total, 1)
-  const kept = (...moves) => {
+  const found = hear(made, reports, 5000)
+  assert.equal(found.lost.pairs.total, 1)
+  const keep = ({ options, readings }, ...moves) => {
     const events = [
       { type: 'pose', pose: FACES, rotation: null, atMs: 0 },
       ...moves.map(([move, atMs]) => ({ type: 'move', move, atMs })),
@@ -437,10 +440,25 @@ test('with the log of the first reader kept, only what that log lacks is listed'
     assert.equal(join.firstReader.kept, true)
     return join.lost
   }
+  const kept = (...moves) => keep(found, ...moves)
   const all = kept(['R', 200], ['U', 400], ["U'", 600])
   assert.deepEqual([all.pairs.total, names(all.unpaired)], [0, [['F', 700, 800]]])
   assert.equal(kept(['R', 200]).pairs.total, 1)
-  assert.equal(kept(['R', 200], ['U', 400]).pairs.total, 1)
+  // With U in that log only U' is missing, and that is not a pair.
+  assert.equal(kept(['R', 200], ['U', 400]).pairs.total, 0)
+  // That reader can also time a turn a little differently.
+  assert.deepEqual(kept(['R', 100], ['U', 200], ["U'", 300], ['F', 400]).unpaired, NONE)
+  // Its half turn can be either way round, so the other two quarter turns are no pair.
+  for (const q of ['', "'"]) {
+    const four = `R 5100-5200, U${q} 5300-5350, U${q} 5350-5400, U${q} 5500-5550, U${q} 5550-5600, F 5700-5800`
+    const half = hear(
+      four,
+      [0, 1].map((side) => [side, four, { blind }]),
+      5000,
+    )
+    assert.equal(half.lost.pairs.total, 1)
+    assert.equal(keep(half, ['R', 200], ['U2', 400]).pairs.total, 0)
+  }
   assert.deepEqual(kept(['R', 200], ['U', 400], ["U'", 600], ['F', 640]).unpaired, NONE)
 })
 
@@ -597,6 +615,243 @@ test('each loss is noted once, by the search that first saw all of it', () => {
       [310, 390, 1, 'forward'],
       [310, 395, 2, 'backward'],
       [305, 395, 2, 'forward'],
+    ],
+  )
+})
+
+// Evenly spaced quarter turns that both directions read alike. Each direction sees a
+// rest after the turns whose numbers it is given, counted from 0.
+const spaced = (text, rests, every = 150) => {
+  const made = text
+    .split(' ')
+    .map((m, i) => `${m} ${100 + i * every}-${190 + i * every}`)
+    .join(', ')
+  const turns = made.split(', ')
+  const checks = (i) => rest(made, turns.slice(0, i + 1).join(', '), 190 + i * every, 100 + (i + 1) * every)
+  const found = hear(
+    made,
+    rests.map((list, side) => [side, made, { checks: list.map(checks) }]),
+  )
+  const pairs = found.lost.pairs.list.map((p) => [p.moves, +p.rest.forward, +p.rest.backward])
+  return { ...found, pairs, by: found.lost.pairs.list.map((p) => p.lostBy.map((l) => l.by)) }
+}
+
+test('a rest between the turns of a pair counts, however many equal turns came before it', () => {
+  for (const every of [150, 790])
+    for (const [text, log, pair] of [
+      ["R U U U U' F", ['R', 'U2', 'F'], "U U'"],
+      ["R U' U' U' U F", ['R', 'U2', 'F'], "U' U"],
+    ])
+      for (const rests of [
+        [[3], [3]],
+        [[], [3]],
+        [[3], []],
+      ]) {
+        const one = spaced(text, rests, every)
+        assert.deepEqual([one.log, one.verified], [log, true])
+        assert.deepEqual(one.pairs, [[pair, rests[0].length, rests[1].length]])
+      }
+})
+
+test('a pair that the two directions see in other turns of one layer is one pair', () => {
+  // One direction keeps the first U and the other the last. Two of the three are missing.
+  // The log has the U that forward kept.
+  for (const [rests, pair, seen] of [
+    [[[1], []], "U' U", [0, 0]],
+    [[[4], [1]], "U U'", [0, 1]],
+  ]) {
+    const one = spaced("R U U' U F", rests)
+    assert.deepEqual([one.log, one.verified], [['R', 'U', 'F'], true])
+    assert.deepEqual([one.pairs, one.by], [[[pair, ...seen]], [['forward', 'backward']]])
+  }
+  const two = spaced("R U U' U U' F", [[], [1]])
+  assert.deepEqual([two.log, two.pairs.length], [['R', 'F'], 2])
+})
+
+test('turns that no search dropped are listed too, if the log lacks them without a gap', () => {
+  const four = spaced('R U U U U F', [[3], [2]], 790)
+  assert.deepEqual([four.log, four.verified], [['R', 'F'], true])
+  assert.deepEqual([four.pairs, four.by], [[['U U U U', 1, 1]], [[]]])
+  const all = [1, 2, 3]
+  const quick = spaced("R U U' U U' F", [all, all])
+  assert.deepEqual([quick.log, quick.verified], [['R', 'U', "U'", 'F'], true])
+  assert.deepEqual([quick.pairs, quick.by], [[["U U'", 1, 1]], [[]]])
+})
+
+test('searches that each read only some of the pairs of a layer still mean the same ones', () => {
+  const pairs = ["U 300-400, U' 420-520", "U 1100-1200, U' 1220-1320", "D 1900-2000, D' 2020-2120"]
+  const made = ['R 100-200', ...pairs, 'F 2700-2800'].join(', ')
+  const only = (...list) => ['R 100-200', ...list.map((i) => pairs[i]), 'F 2700-2800'].join(', ')
+  // No search read all three. The second reads an earlier pair than the first.
+  for (const order of [
+    [only(1, 2), only(0, 2), only(0, 1)],
+    [only(0, 2), only(1, 2), only(0, 1)],
+  ]) {
+    const reports = order.map((text, i) => [+(i === 2), text])
+    const { list } = hear(made, reports).lost.pairs
+    assert.deepEqual(
+      list.map((p) => [p.moves, p.fromMs, p.lostBy.length]),
+      [
+        ["U U'", 300, 2],
+        ["U U'", 1100, 2],
+        ["D D'", 1900, 1],
+      ],
+    )
+  }
+  // Searches of one stage that dropped the same pair are named once.
+  const same = hear(made, [
+    [0, made],
+    [0, made],
+    [1, made],
+  ]).lost.pairs.list
+  assert.deepEqual(
+    same.map((p) => p.lostBy.map((l) => l.by)),
+    Array(3).fill(['forward', 'backward']),
+  )
+})
+
+test('another turn at the same time is not the one of a pair', () => {
+  // Only forward read the pair, in a stretch that stayed open for it.
+  const made = "R 100-200, U 300-400, U' 500-600, F 1100-1200"
+  const readings = new Readings({ initialState: before(made), startMs: 0, endMs: 60000, source: 'manual' })
+  const poses = [{ atMs: 0, pose: FACES }]
+  const open = { steps: steps(made), poses, blind: [{ from: 290, to: 610 }] }
+  const other = { steps: steps(made.replace('U 300', "U' 300")), poses }
+  for (const [trace, side] of [
+    [open, false],
+    [other, true],
+  ]) {
+    readings.add(trace, side, true)
+    readings.finish(trace, side)
+  }
+  const { list } = readings.replay({ source: 'manual' }).join.lost.pairs
+  assert.deepEqual([list.length, list[0].guessed, list[0].lostBy.length], [1, true, 1])
+})
+
+test('a turn that no search dropped is listed only where the log has no gap', () => {
+  const made = "R 100-200, U 300-400, U' 500-600, F 700-800, L 900-1000, B 1100-1200"
+  const kept = (blind) => {
+    const checks = [rest(made, 'R 100-200, U 300-400', 410, 490)]
+    const text = made.replace("U 300-400, U' 500-600, ", '')
+    const { log, verified, lost } = hear(made, [
+      [0, made, { checks, blind }],
+      [1, text],
+    ])
+    return [log.length, verified, lost.pairs.list.map((p) => [p.moves, p.lostBy.length, p.rest.forward])]
+  }
+  assert.deepEqual(kept([]), [4, true, [["U U'", 0, true]]])
+  // A gap elsewhere changes nothing. One at the pair stands for it.
+  const [, verified, pairs] = kept([{ from: 910, to: 950 }])
+  assert.deepEqual([verified, pairs], [false, [["U U'", 0, true]]])
+  const [, , none] = kept([{ from: 410, to: 405 + 10 }])
+  assert.deepEqual(none, [])
+})
+
+test('a turn of the log keeps the turns on either side of it apart', () => {
+  // Backward misread the first U, so the log has a gap there and that U is in no list.
+  const made = "F 100-200, U 300-400, R 500-600, U' 700-800, U 900-1000, B 1100-1200"
+  const checks = [rest(made, 'F 100-200, U 300-400', 405, 495)]
+  const { log, lost } = hear(made, [
+    [0, made, { checks }],
+    [1, made.replace('U 300', 'D 300'), { checks }],
+  ])
+  assert.deepEqual(log, ['R', 'B'])
+  assert.deepEqual(names(lost.pairs), [["U' U", 700, 1000]])
+})
+
+test('a turn is compared with the log as each direction read and timed it', () => {
+  const long = "R 100-200, U' 300-400, U' 500-600, U' 700-800, F 1100-1200"
+  // Stage 1 read all three as one U. The log then has the first U', so U2 is missing.
+  const two = { stage: 2, blind: [{ from: 510, to: 790 }] }
+  const checks = [rest(long, "R 100-200, U' 300-400", 410, 490)]
+  const part = hear(long, [
+    [0, long],
+    [1, long],
+    [0, long, { ...two, checks }],
+    [1, long, { ...two, checks }],
+  ])
+  assert.deepEqual([part.log.slice(0, 2), names(part.lost.voided)], [['R', "U'"], [['U2', 500, 800]]])
+  // Both read U again 350 ms later, now under a loss. The log has it already.
+  const made = 'R 100-200, U 300-400, F 1900-2000'
+  const late = [made.replace('300-400', '650-750'), { stage: 2, blind: [{ from: 690, to: 710 }] }]
+  const again = hear(made, [
+    [0, made],
+    [1, made],
+    [0, ...late],
+    [1, ...late],
+  ])
+  assert.deepEqual([again.log.includes('U'), again.lost.voided, again.lost.unpaired], [true, NONE, NONE])
+})
+
+test('a half turn across a loss is in the log as two turns, if either direction timed it so', () => {
+  // The loss reaches neither turn, so stage 1 has both. Stage 2 read over it, as one U2.
+  const cut = { blind: [{ from: 1150, to: 1170 }] }
+  const made = 'R 100-200, U 1020-1120, U 1270-1370, F 2900-3000'
+  const seen = { ...cut, checks: [rest(made, 'R 100-200, U 1020-1120', 1180, 1260)] }
+  // At most 600 ms from each other, but one of them is further from the time in stage 2.
+  const first = ['U 300-400', 'U 1000-1100'].map((u) => made.replace('U 1020-1120', u))
+  const late = made.replace('1270-1370', '1990-2090')
+  for (const [one, two] of [
+    [first, [made, made]],
+    [first.toReversed(), [made, made]],
+    [
+      [made, made],
+      [late, made],
+    ],
+    [
+      [made, made],
+      [made, late],
+    ],
+  ]) {
+    const { log, lost } = hear(made, [
+      ...one.map((text, side) => [side, text, seen]),
+      ...two.map((text, side) => [side, text, { stage: 2 }]),
+    ])
+    assert.deepEqual([log, lost.voided, lost.unpaired], [['R', 'U', 'U', 'F'], NONE, NONE])
+  }
+  // The log has a half turn from searches cut short. Stage 2 read it the other way round.
+  const half = 'R 100-200, U 300-400, U 500-600, F 1900-2000'
+  const other = half.replace('U 300-400, U 500-600', "U' 800-900, U' 1000-1100")
+  const two = { stage: 2, blind: [{ from: 810, to: 1090 }] }
+  const again = hear(half, [
+    [0, half, { cut: true }],
+    [1, half, { cut: true }],
+    [0, other, two],
+    [1, other, two],
+  ])
+  assert.deepEqual([again.log.includes('U2'), again.lost.voided, again.lost.unpaired], [true, NONE, NONE])
+})
+
+test('a turn read the other way later is another turn', () => {
+  const blind = [
+    { from: 310, to: 320 },
+    { from: 410, to: 420 },
+  ]
+  const made = 'R 100-200, U 300-400, F 1700-1800'
+  const back = "R 100-200, U' 300-400, U 1200-1300, U 1300-1400, F 1700-1800"
+  const { lost } = hear(made, [
+    [0, made, { blind }],
+    [1, made, { blind }],
+    [0, back, { stage: 2, blind }],
+    [1, back, { stage: 2, blind }],
+  ])
+  assert.deepEqual(names(lost.unpaired), [
+    ['U', 300, 400],
+    ["U'", 300, 400],
+  ])
+})
+
+test('a pair around another pair is one too', () => {
+  const made = "F 100-200, U 300-400, R 500-600, R' 700-800, U' 900-1000, B 1100-1200"
+  const { log, lost } = both(made)
+  assert.deepEqual(
+    [log, names(lost.pairs)],
+    [
+      ['F', 'B'],
+      [
+        ["U U'", 300, 1000],
+        ["R R'", 500, 800],
+      ],
     ],
   )
 })

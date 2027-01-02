@@ -188,7 +188,7 @@ Each named case covers one turn, at the start, in the middle or at the end. Forw
 | middle | 178, 169 | 178, 169 | 178, 169 | R U F' L, gap, R' U B' R F2 | 0      | 0        | 0     |
 | end    | 182, 172 | 182, 172 | 182, 172 | R U F' L D2 R' U B', gap    | 0      | 1        | 0     |
 
-The last three columns count [what the join left out](../docs/chrome-joins.md#what-was-left-out): turns voided by a later loss of the cube, turns both directions read under a loss already known, and canceling pairs dropped as wobble. The script prints them after every stage, then each item.
+The last three columns count [what the join left out](../docs/chrome-joins.md#what-was-left-out): turns voided by a later loss of the cube, turns both directions read under a loss already known, and pairs of turns that cancel out and are missing from the log. The script prints them after every stage, then each item.
 
 ### Whole solves
 

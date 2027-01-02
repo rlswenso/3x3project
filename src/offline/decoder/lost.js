@@ -2,11 +2,13 @@
 // Turns that a loss of the cube rules out come in two kinds. Voided ones had been
 // confirmed before a later report showed the loss. Unpaired ones were read by both
 // directions too, but the loss was already known, so they never counted.
-// A dropped pair is a turn and its undoing that folding takes for a layer springing
-// back, or a longer loop such as four quarter turns.
+// A pair is a turn and its undoing, or a longer loop such as four quarter turns. They
+// lead nowhere, so the log can lack them without a gap. Mostly folding took them for a
+// layer springing back.
 import { FACES, turn } from '../../cube.js'
-import { alike, hidden, SLACK_MS, sourcesOf, together } from './readings.js'
+import { alike, follow, hidden, SLACK_MS, together } from './readings.js'
 import { CLEAR_MS } from './recovery.js'
+import { layers } from './turns.js'
 
 // The most items each list names. The totals count all of them.
 const MAX_LOST = 100
@@ -19,18 +21,19 @@ const spanOf = (steps) => ({
 const nameOf = ({ face, q }) => FACES[face] + (q === 3 ? "'" : '')
 const notation = (steps) => steps.map(nameOf).join(' ')
 
-// The quarter turns of a move, with the state before each. A half turn can go
-// either way round, so it has two such lists.
-function ways({ move, from, to }, before) {
-  const face = FACES.indexOf(move[0])
-  const way = (q, count) => {
-    const list = [{ face, q, before, from, to }]
-    if (count > 1) list.push({ ...list[0], before: turn(before, nameOf(list[0])) })
-    return list
-  }
-  return move.endsWith('2') ? [way(1, 2), way(3, 2)] : [way(move.endsWith("'") ? 3 : 1, 1)]
-}
-const quartersOf = ({ moves, before }) => moves.flatMap((m) => ways(m, before).flat())
+// These quarter turns of one run, with the state before each.
+const walk = (steps, state) =>
+  steps.map((step) => {
+    const before = state
+    state = turn(state, nameOf(step))
+    return { ...step, before }
+  })
+
+// The quarter turns that each search read for a move, with the state before each. They
+// can go the long way round, as in U' U' U' for U.
+const ways = ({ read, before }, { move }) =>
+  read.map(({ steps }) => walk(steps, before).filter(({ face }) => FACES[face] === move[0]))
+const quartersOf = (one) => one.moves.flatMap((m) => ways(one, m).flat())
 
 // Whether two states are equal but for the layer opposite this one. Both layers can
 // turn in one run, and searches may read them in another order.
@@ -41,10 +44,10 @@ function beside(a, b, face) {
 }
 const near = (a, b) => a.from <= b.to + SLACK_MS && b.from <= a.to + SLACK_MS
 const sameQuarter = (a, b) =>
-  a.face === b.face && a.q === b.q && near(a, b) && beside(a.before, b.before, a.face)
+  a.face === b.face && a.q === b.q && together(a, b) && beside(a.before, b.before, a.face)
 
 // Turns accounted for so far. A loss can split one run into several turns, and a half
-// turn into two quarter turns, so compare quarter by quarter.
+// turn into two quarter turns, so compare quarter by quarter, as they were read.
 class Held {
   constructor(turns) {
     this.turns = []
@@ -61,10 +64,14 @@ class Held {
   missing(one) {
     if (this.turns.some((t) => alike(t, one))) return []
     return one.moves.flatMap((m) => {
-      const [left] = ways(m, one.before)
-        .map((way) => way.filter((a) => !this.quarters.some((b) => sameQuarter(a, b))))
-        .sort((a, b) => a.length - b.length)
-      return left.length ? [{ ...m, move: left.length > 1 ? m.move : nameOf(left[0]) }] : []
+      const open = (way) => way.filter((a) => !this.quarters.some((b) => sameQuarter(a, b)))
+      const part = ways(one, m)
+        .map((way) => ({ way, left: open(way) }))
+        .filter(({ way, left }) => left.length < way.length)
+        .sort((a, b) => a.left.length - b.left.length)[0]?.left
+      if (!part) return [m]
+      const move = part.length > 1 ? FACES[part[0].face] + '2' : part.map(nameOf)[0]
+      return move ? [{ move, ...spanOf(part), part }] : []
     })
   }
 
@@ -106,6 +113,7 @@ function unpaired(readings) {
             reverseFrom: b.from,
             reverseTo: b.to,
             reverseTimes: f.moves.map(({ move }) => b.moves.find((m) => m.move === move)?.to),
+            read: [f.read[0], b.read[1]],
           }
           // Otherwise the span around it stayed open for a dropped pair, not for a loss.
           if (!readings.eligible(one)) found.push(one)
@@ -113,101 +121,216 @@ function unpaired(readings) {
   return found
 }
 
-// Which quarter turns of one layer, as one search read them, the log holds. Both are
-// in order of time, so match as many as possible in order, the nearest ones.
-function matched(read, log) {
-  const middle = (s) => (s.from + s.to) / 2
-  const best = Array.from({ length: read.length + 1 }, () => Array(log.length + 1).fill(0))
-  const worth = (i, j) =>
-    read[i].q === log[j].q && near(read[i], log[j])
-      ? 1 - Math.abs(middle(read[i]) - middle(log[j])) / 1e9
-      : -1
-  for (let i = read.length - 1; i >= 0; i--)
-    for (let j = log.length - 1; j >= 0; j--)
-      best[i][j] = Math.max(best[i + 1][j], best[i][j + 1], best[i + 1][j + 1] + worth(i, j))
-  const found = []
-  for (let i = 0, j = 0; i < read.length && j < log.length;)
-    if (best[i][j] === best[i + 1][j]) i++
-    else if (best[i][j] === best[i][j + 1]) j++
-    else {
-      found.push(read[i++])
-      j++
-    }
-  return found
+const middle = (s) => (s.from + s.to) / 2
+const axisOf = ({ face }) => face % 3
+
+// Every quarter turn that one finished search read, in order, folded or not. `by`
+// names the search if folding dropped it. `states` holds the state before each step.
+function reading({ trace, canceled, stage, start }, side) {
+  const key = ({ face, q, from, to }) => [face, q, from, to].join()
+  const dropped = new Map(canceled.flat().map((s) => [key(s), s.source]))
+  const back = (state, { face, prime }) => follow(state, face, 1 - prime)
+  let before = side ? trace.steps.toReversed().reduce(back, start) : start
+  const states = []
+  const quarters = trace.steps.flatMap(({ face, prime, from, to }, step) => {
+    const one = { from, to, step, before }
+    states.push(before)
+    before = follow(before, face, prime)
+    return layers(face, prime).map((l) => ({ ...one, ...l, by: dropped.get(key({ ...one, ...l })) }))
+  })
+  return { stage, trace, states, quarters, marks: new Map() }
 }
 
-// The loops of one finished search that the log holds after all, as another search
-// kept them. A turn that this search kept itself cannot stand for a dropped one.
-function logged({ list, canceled }, side, turns) {
-  const order = (steps) => steps.toSorted((a, b) => a.from + a.to - b.from - b.to)
-  const steps = (list) => list.flatMap((t) => t.read[side].steps)
-  const read = order([...steps(list), ...canceled.flatMap((loop) => loop.steps)])
-  const log = order(steps(turns))
-  const held = new Set(
-    FACES.split('').flatMap((_, face) => {
-      const own = (list) => list.filter((s) => s.face === face)
-      return matched(own(read), own(log))
-    }),
-  )
-  return canceled.filter((loop) => loop.steps.every((s) => held.has(s)))
+// How well two searches can mean the same quarter turn. Further apart in time it takes
+// the same state before it. Failing that, both must have kept or both dropped it. One
+// match at the same time is worth more than two that are a quick turn (60 ms) off.
+function likeness(a, b) {
+  if (a.q !== b.q || !(near(a, b) || together(a, b))) return -1
+  const sure = near(a, b) || beside(a.before, b.before, a.face)
+  if (!sure && !a.by !== !b.by) return -1
+  return (sure ? 1 : 0.1) / (1 + Math.abs(middle(a) - middle(b)) / 50)
 }
 
-// The loops that finished searches dropped and the log lacks. Several searches can
-// drop the same one. Within one search, two loops are never the same. A slice moves
-// two layers in one step, so if any search read one, its two loops are one pair.
-function pairs({ traces, losses, checks }, turns) {
-  const found = []
-  for (const side of [0, 1])
-    for (const entry of traces[side]) {
-      const { trace, canceled, stage } = entry
-      if (!canceled.length) continue
-      const held = logged(entry, side, turns)
-      const free = new Set(found)
-      const own = []
-      for (const loop of canceled) {
-        const { steps, between } = loop
-        const moves = notation(steps)
-        const at = spanOf(steps)
-        const apart = (p) => Math.abs(p.from - at.from)
-        let pair = [...free]
-          .filter((p) => p.moves === moves && together(p, at))
-          .reduce((best, p) => (best && apart(best) <= apart(p) ? best : p), null)
-        if (pair) free.delete(pair)
-        else {
-          pair = { moves, ...at, steps, held: true, guessed: true, lostBy: [], rest: [false, false] }
-          pair.group = pair
-          found.push(pair)
-        }
-        pair.held &&= held.includes(loop)
-        pair.guessed &&= hidden([...(trace.blind ?? []), ...losses], at.from, at.to)
-        for (const by of sourcesOf(steps)) pair.lostBy.push({ stage, by })
-        for (const i of [0, 1])
-          pair.rest[i] ||= between.some(({ state, from, to }) =>
-            checks[i].get(state)?.some((c) => Math.min(c.to, to) - Math.max(c.from, from) >= CLEAR_MS),
+// The quarter turns of each layer that the searches read, in order. A mark is one of
+// them, whichever searches read it. Marks that must be judged together share a group.
+class Marks {
+  constructor() {
+    this.layers = FACES.split('').map(() => [])
+  }
+
+  /** The marks of these quarter turns: in order, the most alike ones. */
+  find(list) {
+    const found = new Map()
+    for (const [face, marks] of this.layers.entries()) {
+      const own = list.filter((s) => s.face === face).sort((a, b) => middle(a) - middle(b))
+      const best = Array.from({ length: own.length + 1 }, () => Array(marks.length + 1).fill(0))
+      const worth = (one, { reads }) => Math.max(...reads.map((read) => likeness(read, one)))
+      for (let i = own.length - 1; i >= 0; i--)
+        for (let j = marks.length - 1; j >= 0; j--)
+          best[i][j] = Math.max(
+            best[i + 1][j],
+            best[i][j + 1],
+            best[i + 1][j + 1] + worth(own[i], marks[j]),
           )
-        for (const twin of own) {
-          if (!twin.steps.some((a) => steps.some((b) => a.from === b.from))) continue
-          const [old, group] = [pair.group, twin.pair.group]
-          for (const p of found) if (p.group === old) p.group = group
-        }
-        own.push({ steps, pair })
-      }
+      for (let i = 0, j = 0; i < own.length && j < marks.length;)
+        if (best[i][j] === best[i + 1][j]) i++
+        else if (best[i][j] === best[i][j + 1]) j++
+        else found.set(own[i++], marks[j++])
     }
-  const missing = found.filter((p) => !p.held)
-  return [...new Set(missing.map((p) => p.group))]
-    .map((group) => {
-      const parts = missing.filter((p) => p.group === group)
-      const steps = parts.flatMap((p) => p.steps).sort((a, b) => a.from - b.from)
-      const lostBy = parts.flatMap((p) => p.lostBy)
-      const same = (a, b) => a.stage === b.stage && a.by === b.by
-      return {
-        ...{ moves: notation(steps), ...spanOf(steps) },
-        guessed: parts.some((p) => p.guessed),
-        lostBy: lostBy.filter((a, i) => lostBy.findIndex((b) => same(a, b)) === i),
-        rest: [0, 1].map((i) => parts.some((p) => p.rest[i])),
-      }
+    return found
+  }
+
+  /** Add what a search read. Each quarter turn without a mark gets its own. */
+  add({ quarters, marks }) {
+    const found = this.find(quarters)
+    for (const one of quarters) {
+      const mark = found.get(one) ?? { reads: [], slices: new Set() }
+      mark.group ??= mark
+      if (!mark.reads.length) this.layers[one.face].push(mark)
+      mark.reads.push(one)
+      marks.set(mark, one)
+    }
+    for (const list of this.layers) list.sort((a, b) => middle(a.reads[0]) - middle(b.reads[0]))
+  }
+
+  /** Judge these marks together from now on. */
+  join(marks) {
+    const old = new Set(marks.map((m) => m.group))
+    if (old.size > 1)
+      for (const mark of this.layers.flat()) if (old.has(mark.group)) mark.group = marks[0].group
+  }
+}
+
+// What is left of a reading without these marks, folded again. Gives the loops that
+// lead nowhere. Only a turn about another axis keeps turns apart here, no rest or cover.
+function loopsOf({ marks }, held) {
+  const list = []
+  const loops = []
+  const order = [...marks].sort(([, a], [, b]) => a.step - b.step)
+  for (const [mark, one] of order) {
+    let run = list.at(-1)
+    if (run?.axis !== axisOf(one)) list.push((run = { axis: axisOf(one), layers: [[], []], held: false }))
+    if (held.has(mark)) run.held = true
+    else {
+      const own = run.layers[one.face < 3 ? 0 : 1]
+      const sum = ((own.at(-1)?.sum ?? 0) + one.q) % 4
+      own.push({ mark, sum })
+      const loop = own.splice(sum && own.findIndex((a) => a.sum === sum) + 1)
+      if (loop.length) loops.push(loop.map((a) => a.mark))
+    }
+    if (!run.held && !run.layers.flat().length) list.pop()
+  }
+  return loops
+}
+
+// Whether a direction saw the cube at rest between the turns of a loop, at the times
+// of this reading. Two equal quarter turns make a half turn with or without a rest.
+function rested({ marks, states, trace: { steps } }, loop, checks) {
+  const own = loop.map((mark) => marks.get(mark))
+  let sum = 0
+  return own.slice(1).some((next, i) => {
+    sum = (sum + own[i].q) % 4
+    if (sum === next.q) return false
+    for (let k = own[i].step + 1; k <= next.step; k++) {
+      const [from, to] = [steps[k - 1].to, steps[k].from]
+      if (checks.get(states[k])?.some((c) => Math.min(c.to, to) - Math.max(c.from, from) >= CLEAR_MS))
+        return true
+    }
+    return false
+  })
+}
+
+// Whether the log runs on over this span without a gap.
+function silent(readings, turns, { from, to }) {
+  return [...turns, null].every((one, i) => {
+    const last = turns[i - 1] ?? null
+    const over = (last?.from ?? readings.startMs) < to && (one?.to ?? readings.endMs) > from
+    return !over || readings.joined(last, one)
+  })
+}
+
+// The loops that finished searches read and the log lacks. Taking the turns of the log
+// out of a reading leaves the turns that it lacks, and folding these finds the loops.
+// Searches can still find other loops, as some miss turns. Loops with a turn in common
+// share a group, and only one search speaks for each group. Its loops never have a turn
+// in common, so no turn counts twice.
+function pairs(readings, turns, others) {
+  const marks = new Marks()
+  const reads = readings.traces.flatMap((list, side) => list.map((entry) => reading(entry, side)))
+  // Start with those that read most, as the others lack some of their turns.
+  for (const one of reads.toSorted((a, b) => b.quarters.length - a.quarters.length)) {
+    marks.add(one)
+    for (const [mark, { step, face }] of one.marks)
+      for (const [twin, other] of one.marks)
+        if (other.step === step && other.face !== face) mark.slices.add(twin)
+  }
+  // The turns of the log and of the other lists. Two directions can find one of them in
+  // other quarter turns. Take the side that has a mark for most of them, then for the log
+  // the shorter way, then forward, which gives a listed turn its times.
+  const held = new Set()
+  const hold = (list, shorter) => {
+    const sides = [0, 1].map((side) => {
+      const quarters = list.map((t) => t.moves.flatMap((m) => m.part ?? ways(t, m)[side]))
+      const found = marks.find(quarters.flat())
+      return quarters.map((own) => own.map((s) => found.get(s)))
     })
-    .sort((a, b) => a.from - b.from)
+    for (const i of list.keys()) {
+      const unknown = (own) => own.filter((m) => !m).length
+      const [own] = sides
+        .map((list) => list[i])
+        .sort((a, b) => unknown(a) - unknown(b) || (shorter && a.length - b.length))
+      for (const mark of own) if (mark) held.add(mark)
+    }
+  }
+  hold(turns, true)
+  for (const one of others) hold([one], false)
+  for (const one of reads) {
+    one.loops = loopsOf(one, held)
+    for (const loop of one.loops) marks.join([...loop, ...loop.flatMap((m) => [...m.slices])])
+  }
+
+  // One item: the loops of a reading that share a slice. A slice moves two layers in
+  // one step, so if any search read one, its two loops are one pair.
+  const itemOf = (one, loops) => {
+    const own = loops.flat()
+    const steps = own.map((m) => one.marks.get(m)).sort((a, b) => a.from - b.from)
+    const readers = (loop) => reads.filter((r) => loop.every((m) => r.marks.has(m)))
+    const guessed = (loop) =>
+      readers(loop).every(({ trace, marks }) => {
+        const { from, to } = spanOf(loop.map((m) => marks.get(m)))
+        return hidden([...(trace.blind ?? []), ...readings.losses], from, to)
+      })
+    const by = reads.flatMap(({ stage, marks }) =>
+      [...new Set(own.map((m) => marks.get(m)?.by))].filter(Boolean).map((by) => ({ stage, by })),
+    )
+    return {
+      ...{ moves: notation(steps), ...spanOf(steps), quarters: steps.length },
+      guessed: loops.some(guessed),
+      lostBy: by.filter((a, i) => by.findIndex((b) => a.stage === b.stage && a.by === b.by) === i),
+      rest: readings.checks.map((checks) =>
+        loops.some((loop) => readers(loop).some((r) => rested(r, loop, checks))),
+      ),
+    }
+  }
+  const groups = new Map()
+  for (const one of reads) {
+    const own = new Map()
+    for (const loop of one.loops) {
+      const list = own.get(loop[0].group) ?? own.set(loop[0].group, []).get(loop[0].group)
+      const twins = list.filter((loops) => loops.flat().some((m) => loop.some((a) => m.slices.has(a))))
+      for (const loops of twins) list.splice(list.indexOf(loops), 1)
+      list.push([...twins.flat(), loop])
+    }
+    for (const [group, list] of own) {
+      // Turns that every search kept, beside a gap, are what the gap stands for.
+      const items = list
+        .map((loops) => itemOf(one, loops))
+        .filter((item) => item.lostBy.length || silent(readings, turns, item))
+      const size = items.reduce((n, item) => n + item.quarters, 0)
+      if (size > (groups.get(group)?.size ?? 0)) groups.set(group, { items, size })
+    }
+  }
+  return [...groups.values()].flatMap(({ items }) => items).sort((a, b) => a.from - b.from)
 }
 
 /**
@@ -222,8 +345,12 @@ export function turnsIn({ initialState, events }, startMs) {
     const before = state
     state = turn(state, e.move)
     const move = { move: e.move, ...at }
-    const own = { steps: ways(move, before)[0] }
-    return [{ before, after: state, ...at, moves: [move], read: [own, own] }]
+    // A half turn can go either way round.
+    const way = (q, count) => ({ steps: Array(count).fill({ face: FACES.indexOf(e.move[0]), q, ...at }) })
+    const read = e.move.endsWith('2')
+      ? [way(1, 2), way(3, 2)]
+      : Array(2).fill(way(e.move.endsWith("'") ? 3 : 1, 1))
+    return [{ before, after: state, ...at, reverseTo: at.to, moves: [move], read }]
   })
 }
 
@@ -245,10 +372,12 @@ export function lost(readings, turns) {
   const sure = readings.confirmed.filter((one) => readings.eligible(one))
   const held = new Held([...turns, ...sure])
   const voided = held.claim(readings.confirmed.filter((one) => !sure.includes(one)))
-  const dropped = pairs(readings, turns)
+  const alone = held.claim(unpaired(readings))
+  // A turn of the other two lists is in no pair.
+  const dropped = pairs(readings, turns, [...voided, ...alone])
   return {
     voided: listed(voided),
-    unpaired: listed(held.claim(unpaired(readings))),
+    unpaired: listed(alone),
     pairs: {
       total: dropped.length,
       guessed: dropped.filter((p) => p.guessed).length,

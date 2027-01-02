@@ -25,21 +25,30 @@ The local diagnostic export stores the explanation under `analysis.decoder.join`
 
 ### What was left out
 
-`analysis.decoder.join.lost` lists what the log leaves out without a gap of its own or another sign. It decides nothing.
+`analysis.decoder.join.lost` lists turns that were read and that the log lacks. It decides nothing. It is not a full list of what is missing, see the limits below.
 
 | List | What it holds |
 | --- | --- |
 | `voided` | Turns that both directions confirmed, until a later report showed a loss of the cube that rules them out. Only the part of a turn that the log lacks counts, as a loss can split `U D` or `U2` in two. |
 | `unpaired` | Turns that a finished search of each direction read alike, but with the loss already known, so they were never confirmed. No turn is in both lists. Under a cover both searches guess the same shortest route, so many of these are guesses. |
-| `pairs` | A turn and its undoing, or a longer loop that leads nowhere, which a finished search read and folding dropped as possible wobble. A pair that the log holds after all is not listed. An equal turn that the same search kept does not stand for it. |
+| `pairs` | A turn and its undoing, or a longer loop that leads nowhere, which a finished search read and the log lacks. Mostly folding dropped it as possible wobble. Leaving one out makes no gap. |
 
+- A quarter turn is in at most one item, and never in one if the log holds it. To find the pairs, the turns of the log and of the other two lists are taken out of what each search read. What is left of a layer is folded again. So the log's `U` can be either `U` of `U U' U`, and only one pair is missing.
+- Where searches find different pairs in the same turns, the list follows the one that found the most quarter turns there.
 - `total` counts turns in the first two lists and pairs in the third. Each list names at most 100 items, with solve-relative times.
-- `stage` is the search stage that read the turn. `lostBy` names the stage and the search: for a turn the first one that reported the loss, for a pair every one that dropped it. `forward span` and `backward span` are searches of one disputed span.
+- `stage` is the search stage that read the turn. `lostBy` names the stage and the search: for a turn the first one that reported the loss, for a pair every one that dropped one of its turns. It is empty if every search kept them and only the join lost them. Such a pair is listed only where the log runs on without a gap. `forward span` and `backward span` are searches of one disputed span.
 - `reason` is `covered` when the loss lies over the turn. It is `times apart` when the turn comes after a loss and the two directions time it more than 80 ms apart.
-- `rest` says for each direction whether any of its reports saw the cube at rest between the turns of the pair, for at least 30 ms. The opposite layer may have turned in between too. In a loop of four equal quarter turns, a rest after the first does not count, because two of them make a half turn with or without a rest. If one is true, the turns were probably made.
+- `rest` says for each direction whether any of its reports saw the cube at rest between the turns of the pair, for at least 30 ms. The times are those of every search that read the whole pair. The opposite layer may have turned in between too. In a loop of four equal quarter turns, a rest after the first does not count, because two of them make a half turn with or without a rest. If one is true, the turns were probably made.
 - A slice and its undoing are one pair with the quarter turns of both layers, such as `R L' R' L`. A half turn and its undoing are two pairs, as each quarter turn has its own.
 - `guessed` marks a pair read where the cube was covered or in a span left open.
 - `analysis.decoder.joins[].lost` has the three totals after each stage and each span. Searches that did not finish add nothing to `unpaired` and `pairs`. These totals are about the candidate of the join, also when the first reader's log is kept at the end. `joins[].dropped.voided` is an older counter and still counts whole turns, so it can be higher than `lost.voided`.
+
+What the lists do not show:
+
+- Turns that no finished search read. Nothing in the report can name them.
+- Turns beside a gap that only one direction read, or that the directions read differently. An example is a half turn with a loss of the cube between its two quarter turns. The gap stands for these. `analysis.decoder.join.turns.unlogged` counts, for each direction, the turns of its last finished reading that the log lacks.
+- Which of two equal turns was lost. Searches are matched by time, order and state. If two searches each read another one of two equal pairs less than 600 ms apart, the list can hold one pair with the rests of both. In 450,000 made-up solves, 11 had a wrong rest or a pair too few, and none had a turn in two items.
+- Misread turns are not marked. A listed pair can be one that the cube never made. `lostBy`, `rest` and `guessed` help to judge that.
 
 ## Check the change
 

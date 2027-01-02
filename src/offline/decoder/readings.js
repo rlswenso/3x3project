@@ -32,9 +32,9 @@ const readBy = (trace, source) => ({
   })),
 })
 
-export const sourcesOf = (steps) => [...new Set(steps.map((s) => s.source))]
+const sourcesOf = (steps) => [...new Set(steps.map((s) => s.source))]
 
-const follow = (state, face, prime) =>
+export const follow = (state, face, prime) =>
   layers(face, prime).reduce((s, l) => turn(s, FACES[l.face] + (l.q === 3 ? "'" : '')), state)
 
 // A layer springing back reads as a turn and its inverse, and folding drops
@@ -57,8 +57,6 @@ const quarters = (list) =>
 /**
  * The turns of a trace, folded per axis, with the state on either side. Every
  * quarter turn it read is in the steps of one turn, or in one loop of `canceled`.
- * Each loop also says where the cube could have rested between its two turns. In a
- * loop of four quarter turns, the first two make a half turn with or without a rest.
  */
 export function turnsOf({ steps, poses, blind = [], checks = [] }, start, backward = false, canceled = []) {
   let state = start
@@ -71,7 +69,6 @@ export function turnsOf({ steps, poses, blind = [], checks = [] }, start, backwa
   let group, previous
   let before = state
   const loops = []
-  const states = []
   for (const [i, step] of steps.entries()) {
     const { face, prime, from, to, source } = step
     const region = blind.reduce((n, b) => n + Number(from > b.to) + Number(to > b.from), 0)
@@ -82,20 +79,9 @@ export function turnsOf({ steps, poses, blind = [], checks = [] }, start, backwa
       loops,
     )
     previous = region
-    states.push(before)
     before = follow(before, face, prime)
   }
-  const between = (loop) =>
-    loop.slice(1).flatMap(({ step, q, sum }, i) => {
-      if ((sum + 4 - q) % 4 === q) return []
-      const first = loop[i].step
-      return steps.slice(first + 1, step + 1).map(({ from }, k) => ({
-        state: states[first + 1 + k],
-        from: steps[first + k].to,
-        to: from,
-      }))
-    })
-  canceled.push(...loops.map((loop) => ({ steps: quarters(loop), between: between(loop) })))
+  canceled.push(...loops.map(quarters))
   return groups.flat().map((run) => {
     const before = state
     const list = moves([run])
@@ -266,7 +252,8 @@ export class Readings {
       if (kept) Object.assign(kept.read[+backward], one.read[+backward])
     }
     this.latest[+backward].push(list)
-    this.traces[+backward].push({ trace, list, canceled, stage: this.stage })
+    const start = backward ? this.finalState : this.initialState
+    this.traces[+backward].push({ trace, list, canceled, stage: this.stage, start })
   }
 
   // The loops that canceled in the last finished reading of one direction, with
@@ -278,7 +265,7 @@ export class Readings {
     const blind = [...(last?.trace.blind ?? []), ...this.losses]
     return !last
       ? null
-      : last.canceled.map(({ steps }) => {
+      : last.canceled.map((steps) => {
           const from = Math.min(...steps.map((s) => s.from))
           const to = Math.max(...steps.map((s) => s.to))
           return { from, to, sources: sourcesOf(steps), steps, guessed: hidden(blind, from, to) }
