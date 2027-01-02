@@ -116,3 +116,28 @@ test('"Save diagnostics" keeps focus when it moves, and does not take it from an
     }
   }
 })
+
+test('the statistics line counts one left-out turn or pair as one, and several as several', () => {
+  const line = (voided, unpaired, pairs) => {
+    const totals = { voided: { total: voided }, unpaired: { total: unpaired }, pairs: { total: pairs } }
+    const decoder = { confirmed: 4, searches: 2, solved: true, join: { lost: totals } }
+    ids.get('prepare').onclick()
+    Object.assign(panel.current, { ...own, ...log(), stats: { decoder } })
+    panel.current.update('review')
+    return ids
+      .get('mediaMetrics')
+      .textContent.split(' · ')
+      .filter((row) => /loss|dropped/.test(row))
+  }
+  assert.deepEqual(line(0, 0, 0), [])
+  assert.deepEqual(line(1, 1, 1), [
+    '1 turn voided by a later loss of the cube',
+    '1 turn not counted for a known loss of the cube',
+    '1 canceling pair of turns dropped',
+  ])
+  assert.deepEqual(line(2, 3, 4), [
+    '2 turns voided by a later loss of the cube',
+    '3 turns not counted for a known loss of the cube',
+    '4 canceling pairs of turns dropped',
+  ])
+})
