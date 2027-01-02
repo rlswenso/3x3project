@@ -155,6 +155,19 @@ LONG_SOLVE=1 VIDEO_FPS=60 OFFLINE_SEED=411029 npm run offline:sweep
 
 All offline gaps arose from insufficient evidence to separate turn trajectories. The inputs contain no hands, changing grip, exposure blur, variable encoding latency, compression or independent physical execution. Extra temporal samples helped two scripts under these conditions. Check actual decoded cadence, lighting and sticker visibility before drawing conclusions about either camera. A 60 fps setting by itself cannot predict these results.
 
+### Made-up readings through the join
+
+[This test](../tests/join-properties.test.js) makes short solves and what each search might read of them, with no pictures, and plays them through the real analysis in several orders of arrival. It checks that no log holds a move or a state that never was, that no verified log has moves missing, that the order changes nothing, that the record of lost turns (if this version has one) never changes the log, and that the searches come to an end.
+
+The join breaks some of this today. The seeds that fail are the ceilings in `tests/fixtures/join-ceilings.json`. More failures in a class, or a new class, fail the test and print the smallest form of a new one as a join case. The rates say how often made-up mistakes get through, not how often a real solve fails.
+
+```sh
+npm run join:sweep                   # 20,000 seeds against their stored counts
+npm run join:sweep -- 50001 100000   # 100,000 seeds from 50001 on
+npm run join:sweep -- --seed 4       # the failures of one seed
+npm run join:sweep -- --store        # new ceilings after a fix, then npm run format
+```
+
 ## Scanner replay with the cabled iPhone
 
 The 25 December recording began with five faces already stored. The source is a screen capture with overlays and repeated presentations. Comparing thumbnail colors at half-second intervals against the final app display, even after allowing quarter turns, found differences on red, yellow and blue at the beginning. By 8 s only blue differed. At 10.05 s four stickers on green and one on orange were marked unclear. The final display showed white in all five positions. Blue agreed with the final display by 10.56 s. The earlier views that populated the three different faces are unavailable.

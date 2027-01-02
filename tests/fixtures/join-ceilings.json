@@ -1,0 +1,38 @@
+{
+  "test": {
+    "from": 1,
+    "count": 500,
+    "seeds": {
+      "falsely verified: moves missing": [
+        4, 7, 15, 16, 17, 18, 34, 35, 38, 44, 45, 46, 47, 56, 59, 66, 68, 70, 75, 80, 97, 103, 104, 108,
+        109, 118, 119, 129, 130, 131, 149, 158, 164, 170, 171, 183, 186, 187, 188, 190, 198, 202, 206, 207,
+        209, 210, 212, 221, 222, 224, 227, 229, 235, 247, 254, 258, 266, 267, 274, 281, 282, 284, 285, 288,
+        292, 298, 308, 309, 314, 317, 324, 328, 329, 334, 337, 343, 347, 350, 354, 363, 378, 380, 381, 391,
+        395, 402, 409, 411, 430, 438, 442, 443, 444, 446, 450, 452, 455, 462, 465, 468, 472, 473, 477, 480,
+        488, 495
+      ],
+      "invented: a move never made": [30, 94, 189, 313],
+      "falsely verified: a wrong log": [30],
+      "crash: not done after 100 reports": [112, 435],
+      "order: other times only": [
+        115, 128, 133, 165, 176, 184, 219, 251, 279, 283, 296, 341, 355, 387, 429, 471
+      ],
+      "invented: a move from a state never held": [195, 356],
+      "order: another verdict": [467]
+    }
+  },
+  "sweep": {
+    "from": 10001,
+    "count": 20000,
+    "counts": {
+      "crash: not done after 100 reports": 110,
+      "falsely verified: a wrong log": 36,
+      "falsely verified: moves missing": 4841,
+      "invented: a move from a state never held": 113,
+      "invented: a move never made": 129,
+      "order: another verdict": 25,
+      "order: other moves or gaps": 6,
+      "order: other times only": 444
+    }
+  }
+}
