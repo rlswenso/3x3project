@@ -57,7 +57,8 @@ const quarters = (list) =>
 /**
  * The turns of a trace, folded per axis, with the state on either side. Every
  * quarter turn it read is in the steps of one turn, or in one loop of `canceled`.
- * Each loop also says where the cube could have rested between its quarter turns.
+ * Each loop also says where the cube could have rested between its two turns. In a
+ * loop of four quarter turns, the first two make a half turn with or without a rest.
  */
 export function turnsOf({ steps, poses, blind = [], checks = [] }, start, backward = false, canceled = []) {
   let state = start
@@ -85,11 +86,15 @@ export function turnsOf({ steps, poses, blind = [], checks = [] }, start, backwa
     before = follow(before, face, prime)
   }
   const between = (loop) =>
-    steps.slice(loop[0].step + 1, loop.at(-1).step + 1).map(({ from }, i) => ({
-      state: states[loop[0].step + 1 + i],
-      from: steps[loop[0].step + i].to,
-      to: from,
-    }))
+    loop.slice(1).flatMap(({ step, q, sum }, i) => {
+      if ((sum + 4 - q) % 4 === q) return []
+      const first = loop[i].step
+      return steps.slice(first + 1, step + 1).map(({ from }, k) => ({
+        state: states[first + 1 + k],
+        from: steps[first + k].to,
+        to: from,
+      }))
+    })
   canceled.push(...loops.map((loop) => ({ steps: quarters(loop), between: between(loop) })))
   return groups.flat().map((run) => {
     const before = state

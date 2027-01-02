@@ -5,6 +5,7 @@
 // directions read may fill the log. The rest stay gaps.
 // This has the small part of the Worker interface that Solve uses.
 import { SOLVED } from '../cube.js'
+import { lost, turnsIn } from './decoder/lost.js'
 import { readPace, readProfile } from './decoder/profile.js'
 import { readLog } from './record.js'
 import { endEvidence, Readings } from './decoder/readings.js'
@@ -51,6 +52,7 @@ export function merge(base, readings, searches, stopped = false, bridged = 0) {
   )
   if (coversLoss && count(base.log.events, 'move') >= Math.max(1, confirmed) && !verified) {
     join.firstReader.kept = true
+    join.lost = lost(readings, turnsIn(base.log, options.startMs))
     // On identical timed prefixes keep the first reader's original gap and
     // append only the independently supported terminal checkpoint.
     const recovery = events.at(-2)

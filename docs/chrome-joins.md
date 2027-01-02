@@ -21,24 +21,25 @@ The local diagnostic export stores the explanation under `analysis.decoder.join`
 - `fromMs` and `toMs` are solve-relative, rounded and limited to the timed solve. The actual comparison still uses the original timestamps. Its window includes the adjacent motion. A replay gap starts at the last logged completion.
 - `firstLoss` gives the earliest overlapping measured loss when available. A one-sided bridge veto can block a join without supplying a measured loss. No trace, camera, image, sticker state or error string is included in these fields.
 - `analysis.decoder.interruption` records `timeout`, `cancelled` or null. The existing `stopped` flag continues to indicate a timeout. Individual worker failures remain in the run statuses. Cancellation before any search produces no search summary.
-- If the first reader succeeds alone, there is no decoder summary. Earlier version-one reports with missing fields remain readable. Treat missing information as unknown. When the merge keeps the first reader's log, the join summary still describes the bidirectional candidate.
+- If the first reader succeeds alone, there is no decoder summary. Earlier version-one reports with missing fields remain readable. Treat missing information as unknown. When the merge keeps the first reader's log, the join summary still describes the bidirectional candidate, except for `join.lost`, which is then about the log that was kept.
 
 ### What was left out
 
-`analysis.decoder.join.lost` lists what the join leaves out without a gap of its own or another sign. It decides nothing.
+`analysis.decoder.join.lost` lists what the log leaves out without a gap of its own or another sign. It decides nothing.
 
 | List | What it holds |
 | --- | --- |
-| `voided` | Turns that both directions confirmed, until a later report showed a loss of the cube that rules them out. |
-| `unpaired` | Turns that a finished search of each direction read alike, but with the loss already known, so they were never confirmed. Under a cover both searches guess the same shortest route, so many of these are guesses. |
-| `pairs` | A turn and its undoing, or a longer loop that leads nowhere, which a finished search read and folding dropped as possible wobble. A pair that the log holds after all is not listed. |
+| `voided` | Turns that both directions confirmed, until a later report showed a loss of the cube that rules them out. Only the part of a turn that the log lacks counts, as a loss can split `U D` or `U2` in two. |
+| `unpaired` | Turns that a finished search of each direction read alike, but with the loss already known, so they were never confirmed. No turn is in both lists. Under a cover both searches guess the same shortest route, so many of these are guesses. |
+| `pairs` | A turn and its undoing, or a longer loop that leads nowhere, which a finished search read and folding dropped as possible wobble. A pair that the log holds after all is not listed. An equal turn that the same search kept does not stand for it. |
 
 - `total` counts turns in the first two lists and pairs in the third. Each list names at most 100 items, with solve-relative times.
 - `stage` is the search stage that read the turn. `lostBy` names the stage and the search: for a turn the first one that reported the loss, for a pair every one that dropped it. `forward span` and `backward span` are searches of one disputed span.
 - `reason` is `covered` when the loss lies over the turn. It is `times apart` when the turn comes after a loss and the two directions time it more than 80 ms apart.
-- `rest` says for each direction whether any of its reports saw the cube at rest between the turns of the pair, by the rule that would have kept them apart. If one is true, the turns were probably made.
+- `rest` says for each direction whether any of its reports saw the cube at rest between the turns of the pair, for at least 30 ms. The opposite layer may have turned in between too. In a loop of four equal quarter turns, a rest after the first does not count, because two of them make a half turn with or without a rest. If one is true, the turns were probably made.
+- A slice and its undoing are one pair with the quarter turns of both layers, such as `R L' R' L`. A half turn and its undoing are two pairs, as each quarter turn has its own.
 - `guessed` marks a pair read where the cube was covered or in a span left open.
-- `analysis.decoder.joins[].lost` has the three totals after each stage and each span. Searches that did not finish add nothing to `unpaired` and `pairs`.
+- `analysis.decoder.joins[].lost` has the three totals after each stage and each span. Searches that did not finish add nothing to `unpaired` and `pairs`. These totals are about the candidate of the join, also when the first reader's log is kept at the end. `joins[].dropped.voided` is an older counter and still counts whole turns, so it can be higher than `lost.voided`.
 
 ## Check the change
 
