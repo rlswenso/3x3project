@@ -93,6 +93,46 @@ test('a clip that could not show what its options ask for is refused', () => {
   // A final hold freezes the motion that a drop needs.
   for (const finalHold of ['visible', 'covered'])
     assert.throws(() => solveClip({ ...small, dropMs: 600, finalHold }), /drop and a final hold/)
+  // No step before the first, none taken back, no part of one, and no text.
+  for (const [coverAt, coverSteps] of [
+    [-0.25, 1],
+    [0.5, -1],
+    [0.25, 1.5],
+    [0.25, '2'],
+  ])
+    assert.throws(() => solveClip({ ...small, coverAt, coverSteps }), /whole number of steps/)
+  // The first cover would slide away while the second should still hide the cube.
+  for (const options of [
+    { moves: '( R ) ( U ) F D' },
+    { moves: 'R ( U ) F D', coverAt: 0.5 },
+    { moves: 'R ( ) U F D', coverAt: 0.25 },
+  ])
+    assert.throws(() => solveClip({ ...small, ...options }), /covers touch/)
+  assert.equal(solveClip({ ...small, moves: '( R ) U ( F ) D' }).covers.length, 2)
+})
+
+test('a drop that is too short to leave the picture is refused', () => {
+  const small = { width: 128, height: 72, scale: 4.8, fps: 240, seed: 1303, moves: 'R U' }
+  const spec = { ...small, dropShift: 0.2, wobble: 0, shake: 0 }
+  for (const dropMs of [60, 239, -300, '600'])
+    assert.throws(() => solveClip({ ...spec, dropMs }), /drop takes at least 240 ms/, String(dropMs))
+  for (const dropMs of [240, 600]) {
+    const { times, cameras, drop } = solveClip({ ...spec, dropMs })
+    const fallen = cameras.filter((_, i) => times[i] > drop.from && times[i] < drop.to)
+    assert.ok(Math.max(...fallen.map((c) => c.y)) > 2 * small.height)
+  }
+  // It comes to rest between the hands and the desk, not out of the picture.
+  for (const dropShift of [-1, 1.5])
+    assert.throws(() => solveClip({ ...spec, dropMs: 600, dropShift }), /part of the way/)
+})
+
+test('a cube too large to be hidden is refused by the stage count', { skip }, async () => {
+  const { stages } = await import('../bench/stages.mjs')
+  const large = { ...tiny, scale: 50 }
+  for (const options of [{ moves: 'R ( ) U' }, { dropMs: 600 }])
+    await assert.rejects(stages({ ...large, ...options }), /too large to be hidden/)
+  // A wide, low picture: the fall is a part of its height.
+  await assert.rejects(stages({ ...tiny, height: 40, scale: 30, dropMs: 600 }), /never leaves the picture/)
 })
 
 test(

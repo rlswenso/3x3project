@@ -122,6 +122,14 @@ async function run(spec, observe, { Analysis, decodeSolve, decodeSpan }) {
   const failed = []
   const timed = []
   const clip = solveClip(spec)
+  // The report calls covers and drops out of sight, so the cube must really be hidden.
+  // The arm reaches 7.1 units from the middle of the cube towards the camera, which has to
+  // be further away. From there no corner is seen more than 4 units from the middle.
+  const { covers, drop, cameras } = clip
+  if ((covers.length || drop) && cameras.some((c) => c.s > 0.11 * w))
+    throw Error('The cube is too large to be hidden')
+  const gone = ({ y, s }, i) => clip.times[i] > drop.from && clip.times[i] < drop.to && y - 4 * s > h
+  if (drop && !cameras.some(gone)) throw Error('The dropped cube never leaves the picture')
   const drawing = performance.now()
   const all = album(clip)
   const drawMs = performance.now() - drawing

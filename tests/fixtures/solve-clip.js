@@ -172,8 +172,11 @@ export function solveClip(options = {}) {
     : script(random, turns, wide)
   // Cover some steps at this fraction of the script. The random draws stay the same.
   if (options.coverAt != null) {
-    const first = Math.floor(options.coverAt * steps.length)
-    const next = first + (options.coverSteps ?? 1)
+    const { coverAt, coverSteps = 1 } = options
+    const first = Math.floor(coverAt * steps.length)
+    if (!(coverAt >= 0 && Number.isInteger(coverSteps) && coverSteps >= 0))
+      throw Error('A cover starts at a fraction from 0 and hides a whole number of steps')
+    const next = first + coverSteps
     // The cover is gone before the next turn starts, so there must be one.
     if (next >= steps.length) throw Error('There is no turn left after the cover')
     covers.push({ first, next })
@@ -217,6 +220,9 @@ export function solveClip(options = {}) {
     c.from = (segments[c.first - 1]?.to ?? lift) + 40
     c.to = segments[c.next].from - 40
   }
+  // Only one arm is drawn. It would slide away while the next should hide the cube.
+  if (covers.some((a, i) => covers.some((b, j) => j > i && a.from < b.to && b.from < a.to)))
+    throw Error('Two covers touch: leave a turn in view between them')
   // A finger that lies over a few stickers of one side for a moment. The cube
   // stays in view, so these are listed apart from the covers and need no gap.
   const patches = (options.patches ?? []).map(({ step, during, ms, side }) => {
@@ -237,7 +243,11 @@ export function solveClip(options = {}) {
   // A dropped cube falls out of the picture and is back, at rest, when dropMs have
   // passed. The hands stay behind. It rests on the desk, or a part of the way
   // there from where it was held: dropShift is that part.
-  const drop = options.dropMs ? { from: t + 60, to: t + 60 + options.dropMs } : null
+  const { dropMs, dropShift = 1 } = options
+  // It takes 120 ms to fall and as long to come back. In less it would turn back on the way.
+  if (dropMs && !(Number.isFinite(dropMs) && dropMs >= 240)) throw Error('A drop takes at least 240 ms')
+  if (dropMs && !(dropShift >= 0 && dropShift <= 1)) throw Error('dropShift is a part of the way, 0 to 1')
+  const drop = dropMs ? { from: t + 60, to: t + 60 + dropMs } : null
   const down = drop ? drop.to : t + (finalHold ? 1800 : 140) - deskHold
   if (finalHold === 'covered') {
     // 300 ms clear on each side, two 260 ms slides and 680 ms fully hidden.
@@ -290,11 +300,7 @@ export function solveClip(options = {}) {
 
   function view(ms) {
     const fell = drop && ms > drop.from + 120
-    const up = fell
-      ? 1 - (options.dropShift ?? 1)
-      : ms < down
-        ? ease(ms / lift)
-        : 1 - ease((ms - down) / 330)
+    const up = fell ? 1 - dropShift : ms < down ? ease(ms / lift) : 1 - ease((ms - down) / 330)
     // Pause grip motion and camera shake, then resume continuously at set-down.
     if (finalHold && ms > t) ms = t + Math.max(0, ms - down)
     const amount = fell ? 0 : up * wobble
