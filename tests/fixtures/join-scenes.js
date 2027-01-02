@@ -8,8 +8,9 @@ import { drive, LOST, startOf, UNSEEN } from './stages.js'
 export const END_MS = 3000
 // How far apart the join lets two readings of one turn be.
 const NEAR_MS = 600
-// How late report() lets a search read the start of a turn, two delays of up to 119 ms. A log
-// may resume at such a start, when the cube was not seen at rest.
+// A log may resume where a search read the start of a turn, which can be late but never early.
+// report() has two delays of up to 119 ms each. Turns that push each other on can be later
+// still, at most 369 ms seen, but so few that no right resume was found beyond this.
 const LATE_MS = 240
 // Nearly every scene is done after 40 reports. A few keep finding new spans to search. Most
 // of those are not done after 600 either, and only the time limit would end them.
@@ -246,8 +247,9 @@ export function judge({ events }, scene) {
   const { truth } = scene
   const places = route(scene)
   const later = (a, b) => [...a.made].every((k) => b.made.has(k))
+  // A made turn must have begun. Not ended, as a log can resume inside a slice.
   const held = ({ made }, ms) =>
-    truth.every((t, k) => (made.has(k) ? t.to <= ms + LATE_MS : t.from >= ms - LATE_MS))
+    truth.every((t, k) => (made.has(k) ? t.from <= ms : t.from >= ms - LATE_MS))
   const found = []
   let at = [places[0]]
   let quarters = 0

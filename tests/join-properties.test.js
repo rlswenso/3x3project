@@ -81,6 +81,7 @@ test('the judge wants the state that the cube held when the log resumes', () => 
   assert.deepEqual(resume('another', 50), wrong)
   // Held, but later or earlier than that.
   assert.deepEqual(resume(SOLVED, 50), wrong)
+  assert.deepEqual(resume(SOLVED, 999), wrong)
   assert.deepEqual(resume(start, 2000), wrong)
   // At the start of a turn that a search read late, but not later.
   assert.deepEqual(resume(start, 340), [])
