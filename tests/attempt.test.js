@@ -177,6 +177,43 @@ test('the clock runs from a candidate lift before it is confirmed, and returns t
   assert.match(back.s.hint, /^Pick the cube up/)
 })
 
+test('the clock of a candidate lift stops when the hands put the hidden cube down', () => {
+  // Gripped, up from 750 to 900, and then hidden for 1,500 ms.
+  const hidden = (after) => {
+    const { s, see, up, down } = lifted()
+    for (const t of [650, 700]) see(t, down)
+    for (const t of [750, 800, 850, 900]) see(t, up)
+    const { since } = s
+    assert.ok(since >= 700 && since <= 750, `${since}`)
+    const options = { up, down }[after]
+    const shown = []
+    for (let t = 950; t < 2450; t += 50) {
+      see(t, { ...options, visible: false })
+      shown.push(s.since)
+    }
+    assert.equal(s.phase, 'ready')
+    return { s, see, up, down, since, shown }
+  }
+  const back = hidden('down')
+  assert.deepEqual([...new Set(back.shown)], [null])
+  assert.equal(back.s.clock(2450), 0)
+  assert.match(back.s.hint, /^Pick the cube up/)
+  for (let t = 2450; t <= 2900; t += 50) back.see(t, back.down)
+  assert.deepEqual([back.s.phase, back.s.start, back.s.since], ['ready', null, null])
+  // The next lift is told and timed on its own.
+  back.see(2950, back.up)
+  const { since } = back.s
+  assert.ok(since >= 2900 && since <= 2950, `${since}`)
+  for (let t = 3000; t <= 3700; t += 50) back.see(t, back.up)
+  assert.equal(back.s.start, since)
+
+  // Nothing says that a cube still up in the hands was put down.
+  const stays = hidden('up')
+  assert.deepEqual([...new Set(stays.shown)], [stays.since])
+  for (let t = 2450; t <= 3100; t += 50) stays.see(t, stays.up)
+  assert.equal(stays.s.start, stays.since)
+})
+
 test('a low lift starts from the session, which tells the timer how steeply the camera looks', () => {
   // Without the angle, this height could be a push along the desk.
   const { s, see, up } = lifted()

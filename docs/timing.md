@@ -52,7 +52,7 @@ A start is the **cube** leaving the desk in both hands. Hand movement neither st
 - **The time** is halfway between the last picture with the cube in its place and the first with it more than 0.08 off it. Time spent moving low counts for at most 1,000 ms.
 - **The opening pose** is the last one matched before the hands left their rest, since the cube can be turned in the hands before the start is confirmed. If the reach ends without a start, matching sets it again. A manual start takes the latest match.
 
-The clock on the page runs dimmed from that time once the cube has been more than 0.30 up with both hands on it. The status then reads "Starting…" instead of "Ready", and the clock's label says that the start is not confirmed yet. Nothing else happens before the start is confirmed.
+The clock on the page runs dimmed from that time once the cube has been more than 0.30 up with both hands on it. The status then reads "Starting…" instead of "Ready", and the clock's label says that the start is not confirmed yet. Nothing else happens before the start is confirmed. If the cube is hidden after that and both hands are seen back at the height where they held it on the desk, the clock goes back to zero at once, before the cube shows again.
 
 #### Known limits
 
@@ -71,6 +71,7 @@ The clock on the page runs dimmed from that time once the cube has been more tha
 - A lift of less than 0.30 edge or toward the camera starts without showing "Starting…" first.
 - A hand may join a cube that the other hand raised up to 3 s before. The start is then the moment the first hand raised it.
 - A raised cube that is put down and raised again while both it and the hands are hidden keeps its first time.
+- A raised cube that is put down while both it and the hands are hidden keeps showing "Starting…" until the cube or the hands are seen again, for at most 13 s after the hands left their rest. This concerns the display only.
 - Hands that stay in view 0.2 to 0.4 edge from the cube, moving, keep Ready for 10 s. Ending it after 600 ms would lose slow reaches.
 - Hands that reach for the cube more than 10 s before the lift lose the start. In generated views, lifts after 12 s were all missed. Rest both hands beside the cube again and wait for Ready.
 

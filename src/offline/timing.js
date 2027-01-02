@@ -434,7 +434,8 @@ export class DeskTimer {
     // A cube held up without both hands on it is no start either.
     const idle = !held && motion.proof >= 1 && now - motion.off > 3000
     if (lost || idle || now - motion.at > (motion.off == null ? 10000 : 13000)) return this.reset(waiting)
-    return motion.shown
+    // A lift that ended while the cube was hidden is dropped once it shows.
+    return motion.shown && !motion.lowered
       ? { ...this.result('ready', starting), sinceMs: motion.off }
       : this.result('ready', ready)
   }
