@@ -160,6 +160,9 @@ export function solveClip(options = {}) {
   const random = generator(seed)
   const range = (a, b) => a + (b - a) * random()
   const speed = options.speed ?? range(0.8, 1.25)
+  // One time for every quarter turn, whatever the speed. Pauses and regrips keep theirs.
+  const { turnMs } = options
+  if (turnMs != null && !(turnMs > 0 && turnMs < Infinity)) throw Error('A turn takes some time')
   // Parentheses in the moves mark a deliberate full cover, also around nothing.
   const covers = []
   const plain = []
@@ -202,7 +205,8 @@ export function solveClip(options = {}) {
   const segments = steps.map(({ move, pause }, i) => {
     const m = mechanics(move)
     const half = move.endsWith('2') ? 1.55 : 1
-    const duration = ((ROTATE[m.letter] ? range(220, 380) : range(95, 185)) * half) / speed
+    const drawn = ((ROTATE[m.letter] ? range(220, 380) : range(95, 185)) * half) / speed
+    const duration = turnMs && !ROTATE[m.letter] ? turnMs * half : drawn
     const extra = i === steps.length - 1 ? (options.beforeLastMs ?? 0) : 0
     // A look at the cube before the next group of turns, not inside one.
     const rest = (options.restMs ?? 0) + (pause ? (options.thinkMs ?? 0) : 0)
@@ -383,7 +387,20 @@ export function solveClip(options = {}) {
   ][options.skin ?? Math.floor(random() * 4)]
   const noise = options.noise ?? range(2, 5)
   const exposure = options.exposureMs ?? range(4, 13)
-  const samples = options.samples ?? 4
+  // Blur is the mean of a few instants. sampleMs is the most time between two of them.
+  const sampleMs = options.sampleMs ?? Infinity
+  if (!(sampleMs > 0)) throw Error('Two instants of a picture are some time apart')
+  const samples = options.samples ?? Math.max(4, Math.ceil(exposure / sampleMs))
+  if (!(samples >= 1 && samples < Infinity))
+    throw Error('A picture is the mean of one or more instants, not of endlessly many')
+  // A rolling shutter exposes the rows one after the other, from the top down, and
+  // takes readoutMs for all of them. The middle row keeps the time of the picture.
+  const { readoutMs = 0 } = options
+  if (!(readoutMs >= 0 && readoutMs <= 1000 / fps))
+    throw Error('A picture is read out before the next one starts')
+  // Rows at most 0.12 ms apart share an instant: the quickest corner of a cube of
+  // 48 pixels a layer moves about half a pixel in that time.
+  const rows = readoutMs ? Math.max(1, Math.floor((0.12 * height) / readoutMs)) : height
   const drift = range(-0.08, 0.08)
 
   const backdrop = new Float32Array(width * height * 3)
@@ -438,11 +455,11 @@ export function solveClip(options = {}) {
     return stickerless ? color.map((c) => c * 0.35) : [15, 15, 17]
   }
 
-  // Shade one instant into an accumulation buffer.
+  // Shade one instant into an accumulation buffer, or only some rows of it.
   const shadeSum = new Float32Array(width * height * 3)
   const depth = new Float32Array(width * height)
-  function trace(ms, ox, oy) {
-    depth.fill(Infinity)
+  function trace(ms, ox, oy, top, bottom) {
+    depth.fill(Infinity, top * width, bottom * width)
     const { basis, position } = view(ms)
     const segment = segments.find((s) => ms >= s.from && ms < s.to)
     const next = segments.find((s) => s.from > ms)
@@ -468,15 +485,15 @@ export function solveClip(options = {}) {
     }
 
     // Whole pixels start from the background, then primitives overwrite.
-    shadeSum.set(backdrop)
+    shadeSum.set(backdrop.subarray(3 * top * width, 3 * bottom * width), 3 * top * width)
     const box = (points, margin) => {
       const xs = points.map((p) => p[0])
       const ys = points.map((p) => p[1])
       return [
         Math.max(0, Math.floor(Math.min(...xs) - margin)),
         Math.min(width, Math.ceil(Math.max(...xs) + margin)),
-        Math.max(0, Math.floor(Math.min(...ys) - margin)),
-        Math.min(height, Math.ceil(Math.max(...ys) + margin)),
+        Math.max(top, Math.floor(Math.min(...ys) - margin)),
+        Math.min(bottom, Math.ceil(Math.max(...ys) + margin)),
       ]
     }
     const reach = 1.5 * Math.SQRT2
@@ -613,7 +630,6 @@ export function solveClip(options = {}) {
           )
         }
     }
-    return shadeSum
   }
 
   const startMs = -620
@@ -629,8 +645,12 @@ export function solveClip(options = {}) {
     const sum = new Float32Array(width * height * 3)
     for (let k = 0; k < samples; k++) {
       const ms = times[i] + exposure * ((k + 0.5) / samples - 0.5)
-      const layer = trace(ms, (k * 0.5 + 0.25) % 1, (k * 0.25 + 0.125) % 1)
-      for (let j = 0; j < sum.length; j++) sum[j] += layer[j]
+      for (let y = 0; y < height; y += rows) {
+        const end = Math.min(height, y + rows)
+        const late = readoutMs * ((y + end) / 2 / height - 0.5)
+        trace(ms + late, (k * 0.5 + 0.25) % 1, (k * 0.25 + 0.125) % 1, y, end)
+      }
+      for (let j = 0; j < sum.length; j++) sum[j] += shadeSum[j]
     }
     const data = new Uint8ClampedArray(width * height * 4)
     const spare = new Float32Array(width * height * 3)
