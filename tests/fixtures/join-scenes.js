@@ -8,6 +8,9 @@ import { drive, LOST, startOf, UNSEEN } from './stages.js'
 export const END_MS = 3000
 // How far apart the join lets two readings of one turn be.
 const NEAR_MS = 600
+// How late report() lets a search read the start of a turn, two delays of up to 119 ms. A log
+// may resume at such a start, when the cube was not seen at rest.
+const LATE_MS = 240
 // Nearly every scene is done after 40 reports. A few keep finding new spans to search. Most
 // of those are not done after 600 either, and only the time limit would end them.
 const MOST_REPORTS = 100
@@ -235,22 +238,27 @@ function route(scene) {
 /**
  * What a log says that is not true, as a list of failure classes. A logged move is right if it takes
  * the cube from a state it held to one it held later, while that layer was turned. So
- * U U' left out is no wrong move. But a verified log says that nothing is missing.
+ * U U' left out is no wrong move. But a verified log says that nothing is missing. After a
+ * gap the log must resume in the state that the cube held at that time. Moves after a mistake
+ * are not judged until the log resumes.
  */
 export function judge({ events }, scene) {
   const { truth } = scene
   const places = route(scene)
   const later = (a, b) => [...a.made].every((k) => b.made.has(k))
+  const held = ({ made }, ms) =>
+    truth.every((t, k) => (made.has(k) ? t.to <= ms + LATE_MS : t.from >= ms - LATE_MS))
   const found = []
   let at = [places[0]]
   let quarters = 0
   for (const e of events) {
     if (e.type === 'recovery') {
-      at = places.filter((p) => p.state === e.state)
-      if (!at.length) found.push('invented: resumes in a state never held')
+      at = places.filter((p) => p.state === e.state && held(p, e.atMs))
+      if (!at.length) found.push('invented: a wrong state after a gap')
     }
-    if (e.type === 'move') {
-      quarters += e.move.endsWith('2') ? 2 : 1
+    if (e.type === 'move' && at.length) {
+      const size = e.move.endsWith('2') ? 2 : 1
+      quarters += size
       const goal = turn(at[0].state, e.move)
       const here = places.filter((p) => at.some((a) => a.state === p.state && later(a, p)))
       const near = (from, to) => from - NEAR_MS <= e.atMs && to + NEAR_MS >= e.atMs
@@ -261,16 +269,14 @@ export function judge({ events }, scene) {
       }
       at = places.filter((b) => b.state === goal && here.some((a) => later(a, b) && fits(a, b)))
       // The right turn in the wrong place: others before it are missing without a gap.
-      const made = truth.some(
-        (t) => near(t.from, t.to) && (e.move.endsWith('2') ? same(t) : t.move === e.move),
-      )
+      const turns = truth.filter((t) => near(t.from, t.to) && (size === 2 ? same(t) : t.move === e.move))
+      const made = turns.length >= size
       if (!at.length) found.push(`invented: a move ${made ? 'from a state never held' : 'never made'}`)
     }
-    if (!at.length) break
   }
-  if (!events.at(-1).verified) return found
+  if (!events.at(-1).verified) return [...new Set(found)]
   if (found.length) found.push('falsely verified: a wrong log')
   else if (events.some((e) => e.type === 'gap')) found.push('falsely verified: a gap')
   else if (quarters < truth.length) found.push('falsely verified: moves missing')
-  return found
+  return [...new Set(found)]
 }

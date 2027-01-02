@@ -157,15 +157,15 @@ All offline gaps arose from insufficient evidence to separate turn trajectories.
 
 ### Made-up readings through the join
 
-[This test](../tests/join-properties.test.js) makes short solves and what each search might read of them, with no pictures, and plays them through the real analysis in several orders of arrival. It checks that no log holds a move or a state that never was, that no verified log has moves missing, that the order changes nothing, that the record of lost turns (if this version has one) never changes the log, and that the searches come to an end.
+[This test](../tests/join-properties.test.js) makes short solves and what each search might read of them, with no pictures, and plays them through the real analysis in several orders of arrival. It checks that no log holds a move that was never made, that a log resumes after a gap in the state the cube held at that time, that no verified log has moves missing, that the order changes nothing, that the record of lost turns (if this version has one) never changes the log, and that the searches come to an end.
 
-The join breaks some of this today. The seeds that fail are the ceilings in `tests/fixtures/join-ceilings.json`. More failures in a class, or a new class, fail the test and print the smallest form of a new one as a join case. The rates say how often made-up mistakes get through, not how often a real solve fails.
+The join breaks some of this today. `tests/fixtures/join-known.json` lists the seeds that fail in each class. Any other seed that fails turns the test red, which names it and prints its smallest form as a join case. A listed seed that is right again only gives a note to shorten the list. The rates say how often made-up mistakes get through, not how often a real solve fails.
 
 ```sh
-npm run join:sweep                   # 20,000 seeds against their stored counts
+npm run join:sweep                   # 20,000 seeds against their stored lists
 npm run join:sweep -- 50001 100000   # 100,000 seeds from 50001 on
 npm run join:sweep -- --seed 4       # the failures of one seed
-npm run join:sweep -- --store        # new ceilings after a fix, then npm run format
+npm run join:sweep -- --store        # new lists after a fix
 ```
 
 ## Scanner replay with the cabled iPhone

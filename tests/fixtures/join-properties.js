@@ -8,7 +8,7 @@ import { END_MS, ENDLESS, judge, makeScene, play } from './join-scenes.js'
 
 /** The part of a failure class before the colon, and what it promises. */
 export const PROPERTIES = {
-  invented: 'no log holds a move or a state that the cube never made',
+  invented: 'no log holds a move never made, or resumes in a state not held then',
   'falsely verified': 'no verified log has moves missing',
   order: 'the log does not depend on the order in which reports arrive',
   'side record': 'the record of lost turns never changes the log',
@@ -37,11 +37,10 @@ export async function withoutRecord(root = join(import.meta.dirname, '../..')) {
   }
 }
 
-const textOf = (log, key) => JSON.stringify(log.events.map(key))
 const LEVELS = [
-  ['another verdict', (e) => e.verified],
-  ['other moves or gaps', (e) => [e.type, e.move, e.state]],
-  ['other times only', (e) => e],
+  ['another verdict', ({ events }) => events.at(-1).verified],
+  ['other moves or gaps', ({ events }) => events.map((e) => [e.type, e.move, e.state])],
+  ['other times only', ({ events }) => events],
 ]
 
 const textWith = (run, scene, one) => {
@@ -75,7 +74,7 @@ export function failures(scene, { plays = playsFor(scene.seed), bare, run } = {}
     // Where the time limit falls, another order has heard other reports.
     if (one.cut) continue
     first ??= { one, log }
-    const level = LEVELS.find(([, key]) => textOf(first.log, key) !== textOf(log, key))
+    const level = LEVELS.find(([, part]) => JSON.stringify(part(first.log)) !== JSON.stringify(part(log)))
     if (level) note('order: ' + level[0], first.one, one)
   }
   return found
@@ -90,6 +89,17 @@ export function tally(from, count, how) {
     for (const name of failures(makeScene(seed), how).keys()) (seeds[name] ??= []).push(seed)
   }
   return seeds
+}
+
+/** What a stored list and the seeds that fail now say about each class. */
+export function compare(seeds, known) {
+  const names = [...new Set([...Object.keys(known), ...Object.keys(seeds)])].sort()
+  return names.map((name) => {
+    const [now, before] = [seeds[name] ?? [], new Set(known[name]?.split(' ').map(Number))]
+    const fresh = now.filter((seed) => !before.has(seed))
+    const fixed = [...before].filter((seed) => !now.includes(seed))
+    return { name, now, fresh, fixed }
+  })
 }
 
 // Take a turn out of the solve, and out of everything that was read of it.

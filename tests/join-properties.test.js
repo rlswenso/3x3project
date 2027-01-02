@@ -1,33 +1,40 @@
 // Made-up readings through the real join, against what must always hold. The join is known
-// to break some of it, so each failure class has a ceiling: the seeds that fail today.
-// More failures or a new class fail the test. Lower the ceilings when a fix lands, with
-// `npm run join:sweep -- --store`.
+// to break some of it, so the seeds that fail today are listed for each failure class. Any
+// other seed fails the test. A listed seed that is right again only gives a note, as a fix
+// should not turn the test red. Until the list is shortened it may break again unnoticed, so
+// shorten it with the fix: `npm run join:sweep -- --store`.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { explain, failures, PROPERTIES, shrink, tally, withoutRecord } from './fixtures/join-properties.js'
+import {
+  compare,
+  explain,
+  failures,
+  PROPERTIES,
+  shrink,
+  tally,
+  withoutRecord,
+} from './fixtures/join-properties.js'
+import { SOLVED } from '../src/cube.js'
 import { judge, makeScene } from './fixtures/join-scenes.js'
 import { drive, startOf } from './fixtures/stages.js'
 
-const { test: known } = JSON.parse(readFileSync(new URL('fixtures/join-ceilings.json', import.meta.url)))
+const { test: known } = JSON.parse(readFileSync(new URL('fixtures/join-known.json', import.meta.url)))
 const bare = await withoutRecord()
-const found = tally(known.from, known.count, { bare })
+const found = compare(tally(known.from, known.count, { bare }), known.seeds)
 
 for (const [property, promise] of Object.entries(PROPERTIES)) {
   const skip = property === 'side record' && !bare && 'this checkout keeps no record of lost turns'
   test(`${known.count} made-up solves: ${promise}`, { skip }, (t) => {
-    const names = new Set([...Object.keys(found), ...Object.keys(known.seeds)])
-    for (const name of names) {
+    const worse = []
+    for (const { name, now, fresh, fixed } of found) {
       if (name.split(':')[0] !== property) continue
-      const [seeds, ceiling] = [found[name] ?? [], known.seeds[name] ?? []]
-      const fresh = seeds.filter((seed) => !ceiling.includes(seed))
-      t.diagnostic(`${name}: ${seeds.length} of at most ${ceiling.length}, ${fresh.length} new`)
-      if (seeds.length > ceiling.length)
-        assert.fail(
-          `${name}: ${seeds.length} seeds fail, at most ${ceiling.length} may. New: ${fresh.join(', ')}\n` +
-            explain(fresh[0], name, { bare }),
-        )
+      t.diagnostic(`${name}: ${now.length} seeds fail, ${fresh.length} of them new`)
+      if (fixed.length) t.diagnostic(`FIXED, take off the list with --store: ${name}: ${fixed.join(', ')}`)
+      if (fresh.length)
+        worse.push(`${name}: new seeds ${fresh.join(', ')}\n${explain(fresh[0], name, { bare })}`)
     }
+    assert.ok(!worse.length, worse.join('\n'))
   })
 }
 
@@ -60,12 +67,40 @@ test('the judge knows a right log from each kind of wrong one', () => {
     'invented: a move never made',
     'falsely verified: a wrong log',
   ])
-  const lost = { events: [{ type: 'recovery', state: 'another', atMs: 5 }, { verified: false }] }
-  assert.deepEqual(judge(lost, scene), ['invented: resumes in a state never held'])
-  const resumed = {
-    events: [{ type: 'recovery', state: startOf("R U U' F"), atMs: 5 }, { verified: false }],
-  }
-  assert.deepEqual(judge(resumed, scene), [])
+  // A half turn needs two quarter turns of its layer.
+  assert.deepEqual(judge(logOf([['R2', 190]], false), scene), ['invented: a move never made'])
+})
+
+test('the judge wants the state that the cube held when the log resumes', () => {
+  const start = startOf("R U U' F")
+  const wrong = ['invented: a wrong state after a gap']
+  const resume = (state, atMs, ...more) =>
+    judge({ events: [{ type: 'recovery', state, atMs }, ...more, { verified: false }] }, scene)
+  assert.deepEqual(resume(start, 50), [])
+  assert.deepEqual(resume(SOLVED, 2000), [])
+  assert.deepEqual(resume('another', 50), wrong)
+  // Held, but later or earlier than that.
+  assert.deepEqual(resume(SOLVED, 50), wrong)
+  assert.deepEqual(resume(start, 2000), wrong)
+  // At the start of a turn that a search read late, but not later.
+  assert.deepEqual(resume(start, 340), [])
+  assert.deepEqual(resume(start, 341), wrong)
+  // A mistake before a gap does not hide one after it.
+  const both = [
+    { type: 'move', move: 'B', atMs: 190 },
+    { type: 'recovery', state: start, atMs: 2000 },
+  ]
+  assert.deepEqual(judge({ events: [...both, { verified: false }] }, scene), [
+    'invented: a move never made',
+    ...wrong,
+  ])
+})
+
+test('a seed is compared with the list, not only the number of seeds', () => {
+  const [one] = compare({ a: [1, 3] }, { a: '1 2' })
+  assert.deepEqual(one, { name: 'a', now: [1, 3], fresh: [3], fixed: [2] })
+  assert.deepEqual(compare({ b: [4] }, {})[0].fresh, [4])
+  assert.deepEqual(compare({}, { c: '5' })[0].fixed, [5])
 })
 
 // Faults planted after the real join, so that they do not depend on what it gets wrong.
