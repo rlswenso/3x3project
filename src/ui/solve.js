@@ -16,6 +16,7 @@ const label = {
   stopping: 'Finishing',
   opening: 'Opening',
   trim: 'Select interval',
+  held: 'Recorded',
   analysis: 'Analyzing',
   failed: 'Interrupted',
   review: 'Review',
@@ -45,9 +46,28 @@ function devices(camera) {
   return { refresh, select }
 }
 
-function download(blob, name, extension) {
+// Reading or writing storage throws when the user blocks cookies in Chrome.
+// The switch then lasts as long as the page.
+function gatherStored() {
+  try {
+    return sessionStorage.getItem('gather') === 'on'
+  } catch {
+    return false
+  }
+}
+function storeGather(on) {
+  try {
+    sessionStorage.setItem('gather', on ? 'on' : 'off')
+  } catch {
+    // The checkbox itself still holds the choice.
+  }
+}
+
+const videoType = (blob) => (blob.type.startsWith('video/mp4') ? '.mp4' : '.webm')
+const timeStamp = () => new Date().toISOString().replace(/[:.]/g, '-')
+function download(blob, name, extension, stamp = timeStamp()) {
   const link = document.createElement('a')
-  link.download = name + '-' + new Date().toISOString().replace(/[:.]/g, '-') + extension
+  link.download = name + '-' + stamp + extension
   link.href = URL.createObjectURL(blob)
   link.click()
   // A video may be saved while the page is busy; give the browser time to take it.
@@ -97,8 +117,22 @@ function timingMetrics(s) {
   text(el, rows.join(' · '))
 }
 
+// Beside "Save video" whenever the review actions are shown. Before a recording
+// exists, and while an imported video is analyzed, they are not: Diagnostics
+// keeps the button then. Moving an element drops its focus, so move it only
+// when needed and give the focus back, without scrolling the page.
+function placeDiagnostics() {
+  const button = $('saveDiagnostics')
+  const before = $($('reviewActions').hidden ? 'timingMetrics' : 'saveVideo')
+  if (before.nextElementSibling === button) return
+  const focused = document.activeElement === button
+  before.after(button)
+  if (focused) button.focus({ preventScroll: true })
+}
+
 function metrics(s) {
   timingMetrics(s)
+  placeDiagnostics()
   $('saveDiagnostics').hidden = !(s.handStats || s.media) || !s.savable
   const m = s.media
   $('mediaMetrics').hidden = !m
@@ -141,13 +175,41 @@ function metrics(s) {
   text($('mediaMetrics'), rows.join(' · '))
 }
 
+// What New solve would lose. Nothing is asked when this is null.
+function discardQuestion(s, saved) {
+  if (!s.recording && !s.blob && !s.log) return null
+  if (s.phase === 'analysis') return 'Stop the analysis and discard this attempt? Save it first if needed.'
+  if (s.hold) {
+    if (!s.blob)
+      return s.log ? 'Discard this attempt? Save the log first if needed.' : 'Discard this recording?'
+    if (!saved) return 'Discard this recording? Save it first if needed.'
+    return s.savable ? null : 'Discard this recording? The saved files may not open together again.'
+  }
+  return 'Discard this attempt and any temporary video? Save the log first if needed.'
+}
+
 export function solvePanel(camera, getInitial, render, reset, legacy) {
-  let current, warm
+  // The last pair saved by data gathering. The page cannot see whether a download
+  // arrived, so the pair stays until the next recording has started, or until the
+  // user releases or discards that video.
+  let current, warm, last
   let selection = 0
+  // Analyze now and Next solve appear where Finish manually was. They take no
+  // click for a moment, so that a fast second click there does nothing.
+  let settling
   const main = document.querySelector('main')
   const { refresh, select } = devices(camera)
   const show = (id, visible) => {
     $(id).hidden = !visible
+  }
+  // The only place that shows what is kept, so the page cannot offer a pair that
+  // is gone or hide that one is still there.
+  function showKept() {
+    show('saveAgain', last && last.blob !== current?.blob)
+    text($('privacy'), current?.blob || last ? 'Temporary video · Local only' : 'Local only · No audio')
+  }
+  function forgetSaved() {
+    if (last?.blob === current.blob) last = null
   }
   select.onchange = () => {
     if (current || !select.value) return
@@ -162,10 +224,12 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     warm = null
     current?.close()
     current = null
+    settling = clearTimeout(settling)
     releaseVideo()
     delete main.dataset.solve
     $('events').replaceChildren()
     text($('privacy'), 'Local only · No audio')
+    $('gather').disabled = false
     for (const id of [
       'newSolve',
       'record',
@@ -173,6 +237,8 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
       'markTimer',
       'finishTimer',
       'cancelAnalysis',
+      'saveRecording',
+      'analyzeNow',
       'reviewActions',
       'playLog',
       'clip',
@@ -192,11 +258,21 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     if (!live) warm?.close()
     current = new Solve(initial, render, live ? camera.video.srcObject : null, warm)
     warm = null
+    current.hold = live && $('gather').checked
     main.dataset.solve = ''
     setLiveView(null)
     drawCube(initial.state, initial.pose, initial.colors)
     text($('origin'), 'Starting state · Fixed view')
     return current
+  }
+  // Temporary, for collecting recordings. Kept for this tab only.
+  show('gatherSwitch', !legacy)
+  $('gather').checked = gatherStored()
+  $('gather').onchange = () => {
+    const { checked } = $('gather')
+    storeGather(checked)
+    // A solve that already ended keeps the way it ended.
+    if (current?.needsFrames) current.hold = checked
   }
   $('prepare').onclick = () => {
     if (!getInitial() || camera.status !== 'live') return
@@ -263,36 +339,58 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
   $('startTimer').onclick = () => current.begin(performance.now(), 'manual')
   $('markTimer').onclick = () => current.markLater()
   $('finishTimer').onclick = () => current.finish(performance.now(), 'manual')
-  $('saveDiagnostics').onclick = () => {
-    if (!current) return
-    const report = JSON.stringify(diagnostics(current), null, 2)
-    download(new Blob([report], { type: 'application/json' }), 'diagnostics', '.json')
-  }
+  const report = () =>
+    new Blob([JSON.stringify(diagnostics(current), null, 2)], { type: 'application/json' })
+  $('saveDiagnostics').onclick = () => current && download(report(), 'diagnostics', '.json')
   // The recording itself, not the review player, so that saving works while
   // the analysis runs and does not load the video a second time.
+  const saveBlob = (blob, stamp) => download(blob, 'solve', videoType(blob), stamp)
+  // Both files of one solve carry the same time, and open together later. Chrome
+  // may let only the first download of a click through, so a repeated save asks
+  // for the video first: after two clicks both files have arrived.
+  function savePair(again) {
+    const saveReport = () => download(last.report, 'diagnostics', '.json', last.stamp)
+    if (!again) saveReport()
+    saveBlob(last.blob, last.stamp)
+    if (again) saveReport()
+  }
+  $('saveRecording').onclick = () => {
+    const { blob } = current
+    const again = last?.blob === blob
+    last = { report: report(), blob, stamp: again ? last.stamp : timeStamp() }
+    savePair(again)
+    const { stamp } = last
+    current.update(
+      'held',
+      `Downloads requested: diagnostics-${stamp}.json and solve-${stamp}${videoType(blob)}. ` +
+        'Check that both arrived. If not, allow multiple downloads in Chrome and save again. ' +
+        'This recording stays available until you discard it or the next one starts.' +
+        (current.savable ? '' : ' This pair may not reopen.'),
+    )
+  }
+  $('saveAgain').onclick = () => last && savePair(true)
+  $('analyzeNow').onclick = () => current.analyze()
   $('saveVideo').onclick = () => {
     if (!current?.blob || current.imported) return
-    download(current.blob, 'solve', current.blob.type.startsWith('video/mp4') ? '.mp4' : '.webm')
+    saveBlob(current.blob)
     text($('notice'), 'Video download requested. Remove video leaves downloaded copies intact.')
   }
   $('cancelAnalysis').onclick = () => current.cancelAnalysis()
   $('remove').onclick = () => {
     if (!confirm('Release this video and keep the replay? Original files are untouched.')) return
     releaseVideo()
+    forgetSaved()
     current.blob = null
     current.update('review', 'Video released. The log remains available until New solve.')
   }
   $('newSolve').onclick = () => {
     const analyzing = current.phase === 'analysis'
-    if (
-      (current.recording || current.blob || current.log) &&
-      !confirm(
-        analyzing
-          ? 'Stop the analysis and discard this attempt? Save it first if needed.'
-          : 'Discard this attempt and any temporary video? Save the log first if needed.',
-      )
-    )
-      return
+    // Once an analysis was started, its result may be newer than the saved pair.
+    const question = discardQuestion(current, last?.blob === current.blob)
+    if (question) {
+      if (!confirm(question)) return
+      forgetSaved()
+    }
     const reuse = !analyzing && current.start == null && !current.log && current.epoch == null
     dispose()
     if (!reuse) reset()
@@ -304,11 +402,12 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
   }
   window.addEventListener('pagehide', () => {
     selection++
+    last = null
     warm?.close()
     if (current) {
       dispose()
       reset()
-    }
+    } else showKept()
   })
 
   function standby() {
@@ -317,6 +416,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     show('importVideo', !legacy && initial)
     show('openLog', !legacy && !initial && camera.status === 'closed')
     if (legacy) return
+    showKept()
     show('tryTracking', false)
     show('run', false)
     if (initial) {
@@ -338,11 +438,15 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     const live = camera.status === 'live',
       running = s.phase === 'running'
     const review = s.phase === 'review',
-      trim = s.phase === 'trim'
+      trim = s.phase === 'trim',
+      held = s.phase === 'held'
     const before = s.needsFrames && !running
     const preview = (review || trim) && !!s.blob
     const recorded = !!s.blob && !s.imported
     main.dataset.solve = s.phase
+    if (s.needsFrames && s.epoch != null) last = null
+    // While a solve is being finished, its ending is already decided.
+    $('gather').disabled = ['stopping', 'opening', 'trim'].includes(s.phase)
     for (const id of [
       'prepare',
       'importVideo',
@@ -388,6 +492,18 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     show('cancelAnalysis', s.phase === 'analysis')
     show('newSolve', !['running', 'stopping'].includes(s.phase))
     text($('newSolve'), review || s.log || s.phase === 'analysis' ? 'New solve' : 'Cancel')
+    show('saveRecording', held)
+    $('saveRecording').disabled = !s.kept
+    show('analyzeNow', held)
+    if (held) text($('newSolve'), 'Next solve')
+    if (!held) settling = clearTimeout(settling)
+    else if (settling === undefined)
+      settling = setTimeout(() => {
+        settling = null
+        render()
+      }, 400)
+    $('analyzeNow').disabled = $('newSolve').disabled = !!settling
+    text($('analyze'), s.hold ? 'Use these times' : 'Analyze')
     show('notice', true)
     const hint = review ? reviewHint(s) : s.hint
     const warning = s.warning || ''
@@ -398,7 +514,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     show('events', review)
     show('review', review)
     show('playLog', review)
-    show('reviewActions', review || recorded)
+    show('reviewActions', review || (recorded && !held))
     show('saveSolve', review)
     show('editMoves', review)
     show('notation', review)
@@ -414,7 +530,7 @@ export function solvePanel(camera, getInitial, render, reset, legacy) {
     if (running) $('clip').pause()
     metrics(s)
     drawClock()
-    text($('privacy'), s.blob ? 'Temporary video · Local only' : 'Local only · No audio')
+    showKept()
   }
   return {
     get current() {

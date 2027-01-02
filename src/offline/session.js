@@ -47,6 +47,8 @@ export class Solve {
     this.searches = 0
     this.metrics = new AttemptMetrics()
     this.ignoreThrough = -Infinity
+    // Data gathering: end with the recording and leave the analysis to a click.
+    this.hold = false
     if (stream) {
       const { width, height, frameRate, resizeMode } = stream.getVideoTracks()[0]?.getSettings?.() ?? {}
       this.trackSettings = { width, height, frameRate, resizeMode }
@@ -292,6 +294,7 @@ export class Solve {
       if (this.closed) return
       this.capture = this.stream = null
       this.blob = blob
+      if (this.hold) return this.keep()
       this.readDetails()
       this.analyze()
     } catch (error) {
@@ -308,6 +311,18 @@ export class Solve {
     if (!info || this.media || this.blob !== blob) return
     this.media = info
     this.notify()
+  }
+  async keep() {
+    this.update('held', 'Reading the recording…')
+    await this.readDetails()
+    if (this.phase !== 'held') return
+    this.kept = true
+    this.update(
+      'held',
+      this.savable
+        ? 'Recorded, not analyzed. Save the recording, then start the next solve.'
+        : 'These times do not fit the video, or it cannot be read. Save it, but it may not reopen.',
+    )
   }
   failure(error) {
     if (this.closed) return
@@ -365,11 +380,12 @@ export class Solve {
     this.startMs = startMs
     this.endMs = endMs
     this.elapsed = Math.round(endMs - startMs)
-    this.analyze()
+    if (this.hold) this.keep()
+    else this.analyze()
   }
   analyze(checkpoints = []) {
     if (!this.blob || this.worker || this.closed) return
-    this.edited = false
+    this.hold = this.edited = false
     this.stats = this.refinement = this.wallMs = null
     if (this.media) {
       // Keep what identifies the recording, not the last run's measurements.

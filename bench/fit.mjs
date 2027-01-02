@@ -210,7 +210,8 @@ async function run(name, kind, search, frames, options, settings) {
     inside = ` fitScore ${Math.round((100 * samples.filter((id) => own.has(id)).length) / samples.length)}%`
     session.disconnect()
   }
-  const { wallMs, ...posted } = result
+  // The times differ from run to run. The pace also holds numbers of its own.
+  const { wallMs, pace, ...posted } = result
   if (!(wallMs > 0)) throw Error('The search did not finish')
   const hash = fingerprint([posted, pictures.digest('hex')]).digest('hex')
   total.update(hash)

@@ -8,37 +8,12 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 import { FACES, SOLVED } from '../src/cube.js'
 import { readLog } from '../src/offline/record.js'
+import { Element } from './fixtures/element.js'
 
-const drawing = new Proxy({}, { get: () => () => ({ addColorStop() {} }) })
-class Element {
-  children = []
-  dataset = {}
-  textContent = ''
-  value = ''
-  getContext() {
-    return drawing
-  }
-  append(...nodes) {
-    this.children.push(...nodes)
-  }
-  replaceChildren(...nodes) {
-    this.children = nodes
-  }
-  querySelector() {
-    return null
-  }
-  getBoundingClientRect() {
-    return { top: 0 }
-  }
-  addEventListener() {}
-  setAttribute() {}
-  removeAttribute() {}
-}
 class Player extends Element {
   paused = true
   duration = NaN
   at = 0
-  load() {}
   pause() {
     this.paused = true
   }

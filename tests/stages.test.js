@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { SOLVED, turn } from '../src/cube.js'
 import { Analysis } from '../src/offline/analysis.js'
+import { Readings } from '../src/offline/decoder/readings.js'
 import { layers, moves, runs } from '../src/offline/decoder/turns.js'
 import {
   byClock,
@@ -280,6 +281,139 @@ test('the timer of the coordinator ends searches that stay silent', () => {
     assert.deepEqual(run.trail, ['+1F', '+1B', '-1F', '-1B'])
     everyStop(run)
   }
+})
+
+test('the statistics of the join decide nothing and end with what was logged', () => {
+  const { standing } = Readings.prototype
+  const without = (play) => {
+    Readings.prototype.standing = () => null
+    try {
+      return play()
+    } finally {
+      Readings.prototype.standing = standing
+    }
+  }
+  const labels = (joins) => joins.map((j) => j.stage + ' ' + j.after)
+  for (const [name, one] of Object.entries(SCENES)) {
+    // Every point at which the time limit can fall, and no limit at all.
+    for (let reports = 0, cut = true; cut; reports++) {
+      const pick = (ready, n) => (n < reports ? ready.at(-1) : null)
+      const [run, plain] = [drive(one, pick), without(() => drive(one, pick))]
+      const [{ joins }, { joins: none }] = [run, plain].map((r) => r.outcome.stats.decoder)
+      assert.deepEqual(labels(joins), labels(none), name)
+      delete run.outcome.stats.decoder.joins
+      delete plain.outcome.stats.decoder.joins
+      assert.deepEqual(run, plain, name)
+      const { events } = run.outcome.log
+      const { confirmed, gaps, verified, firstRejected } = joins.at(-1)
+      assert.deepEqual(
+        [confirmed, gaps, verified],
+        [
+          ...['move', 'gap'].map((type) => events.filter((e) => e.type === type).length),
+          events.at(-1).verified,
+        ],
+        name,
+      )
+      assert.deepEqual(firstRejected, run.outcome.stats.decoder.join.firstRejected, name)
+      cut = run.outcome.stats.decoder.interruption === 'timeout'
+      assert.equal(joins.at(-1).after === 'interruption', cut, name)
+    }
+  }
+  const joins = (name) => labels(drive(SCENES[name], inTurn).outcome.stats.decoder.joins)
+  assert.deepEqual(joins('closed by the first pair'), ['1 searches'])
+  assert.deepEqual(joins('closed by a span of stage 2'), ['1 searches', '2 searches', '2 span'])
+  assert.deepEqual(joins('never closed'), ['1 searches', '2 searches', '3 searches'])
+})
+
+test('the statistics count the turns both directions read that the log leaves out', () => {
+  const read = (forward, backward, later) => {
+    const readings = new Readings({ initialState: startOf(TEXT), startMs: 0, endMs: 3000 })
+    readings.add(forward.trace, false)
+    readings.add(backward.trace, true)
+    if (later) readings.add(later.trace, false)
+    return readings.standing()
+  }
+  // Backward missed the first two turns, so nothing joins the other four to the start.
+  const late = report(TEXT, { only: (s) => s.from >= 500 })
+  const { confirmed, gaps, verified, dropped } = read(report(TEXT), late)
+  assert.deepEqual([confirmed, gaps, verified], [0, 1, false])
+  const run = { turns: 4, fromMs: 500, toMs: 1200, rival: false }
+  assert.deepEqual(dropped, { runs: 1, turns: 4, voided: 0, fromMs: 500, toMs: 1200, list: [run] })
+  // Covered after three turns without a rest: the last three are read by both, but float.
+  const { checks: none, ...blind } = { ...cover }
+  const covered = read(report(TEXT, blind), report(TEXT, blind))
+  assert.ok(none)
+  assert.deepEqual([covered.confirmed, covered.firstRejected.reason], [3, 'state-mismatch'])
+  assert.deepEqual([covered.dropped.runs, covered.dropped.turns], [1, 3])
+  assert.equal(read(report(TEXT, cover), report(TEXT, cover)).dropped.runs, 0)
+  // A loss over the fourth turn that only a later report shows takes it back.
+  const lost = read(report(TEXT), report(TEXT), report(TEXT, { blind: [{ from: 690, to: 720 }] }))
+  assert.deepEqual([lost.confirmed, lost.dropped.turns, lost.dropped.voided], [3, 2, 1])
+})
+
+test('a run left out is a rival only if it lies over turns that are logged', () => {
+  // Both directions read all turns from 100 to 1200 ms, then again that much later.
+  const again = (late) => {
+    const readings = new Readings({ initialState: startOf(TEXT), startMs: 0, endMs: 3000 })
+    for (const ms of [0, late])
+      for (const backward of [false, true]) readings.add(report(TEXT, { late: ms }).trace, backward)
+    const { confirmed, dropped } = readings.standing()
+    assert.equal(confirmed, 6)
+    return dropped.list
+  }
+  assert.deepEqual(again(1200), [{ turns: 6, fromMs: 1300, toMs: 2400, rival: false }])
+  assert.deepEqual(again(800), [{ turns: 6, fromMs: 900, toMs: 2000, rival: true }])
+})
+
+test('a run left out starts with its earliest turn, whichever turn comes first by its middle', () => {
+  // The backward search never read F, so R and U float. A later forward report
+  // gives U a longer stretch, which starts before R does.
+  const readings = new Readings({ initialState: startOf('F R U'), startMs: 0, endMs: 3000 })
+  const add = (backward, ...turns) => {
+    const steps = turns.map(([face, from, to]) => ({ face: 'URFDLB'.indexOf(face), prime: 0, from, to }))
+    readings.add({ steps, poses: [{ atMs: 0, pose: null }] }, backward)
+  }
+  add(false, ['F', 0, 50], ['R', 200, 210])
+  add(true, ['R', 200, 210], ['U', 220, 400])
+  add(false, ['F', 0, 50], ['R', 100, 140], ['U', 150, 400])
+  const { dropped } = readings.standing()
+  assert.deepEqual(dropped.list, [{ turns: 2, fromMs: 150, toMs: 400, rival: false }])
+  assert.equal(dropped.fromMs, 150)
+})
+
+test('a logged turn over only the early start of a run left out still makes it a rival', () => {
+  const placed = (before, move, from, to) => ({
+    ...{ before, after: turn(before, move), from, to, moves: [{ move, to }] },
+    ...{ reverseFrom: from, reverseTo: to, reverseTimes: [to], blind: [], poses: [], steps: [] },
+  })
+  const first = placed(turn(SOLVED, 'L'), 'R', 100, 110)
+  const second = placed(first.after, 'U', 95, 200)
+  const inLog = placed(SOLVED, 'F', 50, 98)
+  const readings = new Readings({ initialState: SOLVED, startMs: 0, endMs: 3000 })
+  readings.confirmed = [first, second, inLog]
+  assert.deepEqual(readings.dropped([inLog]).list, [{ turns: 2, fromMs: 95, toMs: 200, rival: true }])
+})
+
+test('the statistics of each search keep the last good pace it reported', () => {
+  const pace = (n) => ({ ms: [n, n], frames: [n, 1], held: [0, 1], kept: [n, 0] })
+  const [half, end] = [{ ...report(TEXT), covered: 0.5 }, report(TEXT, { late: 5 })]
+  const one = scene({
+    '1F': [
+      { ...half, pace: pace(3) },
+      { ...end, pace: pace(7) },
+    ],
+    '1B': [
+      { ...half, pace: pace(4) },
+      { ...end, pace: { ...pace(8), ms: 'private' } },
+    ],
+  })
+  const { runs } = drive(one, inTurn).outcome.stats.decoder
+  assert.deepEqual(
+    runs.map((r) => r.pace),
+    [pace(7), pace(4)],
+  )
+  const silent = drive(SCENES['closed by the first pair'], inTurn).outcome.stats.decoder.runs
+  assert.ok(silent.every((r) => !('pace' in r)))
 })
 
 test('checkpoints from the person need no search', () => {

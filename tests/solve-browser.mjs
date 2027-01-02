@@ -67,9 +67,7 @@ async function download(id) {
 }
 async function replayDownload() {
   // Temporary Playwright downloads from the generated canvas only.
-  await page.click('#details summary')
   const report = await download('saveDiagnostics')
-  await page.click('#details summary')
   const video = await download('saveVideo')
   const { stdout } = await promisify(execFile)(
     process.execPath,
@@ -229,9 +227,7 @@ try {
   await show({ hands: true })
   await phase('analysis')
   const earlyVideo = await readFile(await (await download('saveVideo')).path())
-  await page.click('#details summary')
   const early = JSON.parse(await readFile(await (await download('saveDiagnostics')).path(), 'utf8'))
-  await page.click('#details summary')
   await shot('analysis')
   assert.equal(await page.getAttribute('main', 'data-solve'), 'analysis')
   assert.equal(await page.isVisible('#newSolve'), true)
@@ -245,7 +241,6 @@ try {
   assert.match(await page.textContent('#mediaMetrics'), /decoded/)
   assert.match(await page.textContent('#mediaMetrics'), /640×480/)
   const automatic = readLog(JSON.parse(await save()))
-  await page.click('#details summary')
   const savedReport = await download('saveDiagnostics')
   assert.match(savedReport.suggestedFilename(), /^diagnostics-.*\.json$/)
   const report = JSON.parse(await readFile(await savedReport.path(), 'utf8'))
@@ -260,7 +255,6 @@ try {
   assert.ok(report.recording.frames > 0)
   assert.equal(Math.round(report.toMs - report.fromMs), automatic.elapsedMs)
   assert.doesNotMatch(JSON.stringify(report), /deviceId|groupId|blob:|landmarks|data:image|Generated phone/)
-  await page.click('#details summary')
   // The same recording and marks as the pair saved at Review, no results.
   assert.equal(earlyVideo.length, await page.evaluate(() => window.generated.size))
   for (const key of ['state', 'colors', 'fromMs', 'toMs', 'startMethod', 'finishMethod', 'track'])
@@ -447,8 +441,39 @@ try {
   })
   await phase('trim')
   await page.fill('#from', '0.100')
+  // An imported video has no review row during analysis, so "Save diagnostics"
+  // is in Diagnostics. It moves at Review and while the time is adjusted, and
+  // a keyboard user must not lose it.
+  const focused = () =>
+    page.evaluate(() => {
+      const el = document.activeElement
+      return (el.id || el.tagName) + ' in ' + el.parentElement.id
+    })
+  const pressed = async () => {
+    const next = page.waitForEvent('download')
+    await page.keyboard.press('Enter')
+    return (await next).suggestedFilename()
+  }
+  hold()
   await click('analyze')
+  await phase('analysis')
+  assert.equal(await page.isVisible('#saveDiagnostics'), false)
+  await page.click('#details summary')
+  await page.focus('#saveDiagnostics')
+  assert.equal(await focused(), 'saveDiagnostics in details')
+  release()
   await phase('review')
+  assert.equal(await focused(), 'saveDiagnostics in reviewActions')
+  assert.match(await pressed(), /^diagnostics-.*\.json$/)
+  // click() in the page leaves focus where it is.
+  await page.evaluate(() => document.querySelector('#retime').click())
+  await phase('trim')
+  assert.equal(await focused(), 'saveDiagnostics in details')
+  assert.match(await pressed(), /^diagnostics-.*\.json$/)
+  await page.evaluate(() => document.querySelector('#backToReview').click())
+  await phase('review')
+  assert.equal(await focused(), 'saveDiagnostics in reviewActions')
+  await page.click('#details summary')
   const loaded = readLog(JSON.parse(await save()))
   assert.equal(loaded.events[0].timing, 'import')
   assert.equal(await page.isVisible('#saveVideo'), false)
@@ -617,7 +642,15 @@ try {
     'Passed automatic timing, callback skip, review, cancel, correction, JSON round trip, manual timing, four turns, file input, missed-lift recovery, gap suggestions and video download.',
   )
 } catch (error) {
-  console.error(await page.locator('main').innerText(), errors)
+  // The page can be gone, and asking it for its text must not hide the first error.
+  const text = await page
+    .locator('main')
+    .innerText()
+    .catch(() => 'The page is gone, no text to show.')
+  console.error(text, errors)
+  // On macOS this Chrome answers to the same Dock icon as the user's own. A click
+  // there brings it forward without a window, and Quit in the Dock ends it.
+  if (page.isClosed()) console.error('Chrome closed during the test. Was it quit from the Dock?')
   throw error
 } finally {
   console.log('Start manually presses ignored by the page: ' + ignored)
