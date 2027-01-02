@@ -152,8 +152,20 @@ async function run(spec, observe, { Analysis, decodeSolve, decodeSpan }) {
     analysis.postMessage({ blob: { frames }, options })
   })
   const { log, stats } = result
-  return { clip, log, searched, failed, join: stats.decoder?.join, score: score(log, clip) }
+  const { join, joins } = stats.decoder ?? {}
+  return { clip, log, searched, failed, join, joins, score: score(log, clip) }
 }
+
+// What each join point left out without a word, and then every item at the end.
+export const lostLines = ({ joins, join }) => [
+  ...joins.map(
+    ({ stage, after, lost: { voided, unpaired, pairs } }) =>
+      `after stage ${stage} ${after}: ${voided} voided, ${unpaired} not paired, ${pairs} pairs dropped`,
+  ),
+  ...['voided', 'unpaired', 'pairs'].flatMap((kind) =>
+    join.lost[kind].list.map((item) => `${kind} ${JSON.stringify(item)}`),
+  ),
+]
 
 export const line = ({ events }) =>
   events
@@ -165,12 +177,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const names = process.argv.slice(2)
   for (const name of names.length ? names : Object.keys(stageCases)) {
     const spec = stageCases[name] ?? JSON.parse(name)
-    const { clip, log, searched, failed, score } = await stages(spec)
+    const result = await stages(spec)
+    const { clip, log, searched, failed, score } = result
     const { ordered, recoveryErrors: wrongStates } = score
     const { silent: missing, wrong } = ordered
     console.log(name, '|', clip.script, '|', clip.times.length, 'pictures')
     console.log('  ', line(log))
     console.log('  ', JSON.stringify(searched), JSON.stringify({ missing, wrong, wrongStates }))
+    for (const text of lostLines(result)) console.log('  ', text)
     for (const error of failed) console.log('   search failed,', error)
     if (failed.length) process.exitCode = 1
   }
