@@ -82,6 +82,10 @@ test('a rolling shutter shows the lower rows later', () => {
       `row ${at}: ${shifts[i]}, not ${expected}`,
     )
   }
+  // The edge is a slanted line, not a staircase of thick bands.
+  const edge = Array.from({ length: 24 }, (_, i) => crossing(rolled.row(rows[0] + i), 90))
+  for (const [i, at] of edge.slice(1).entries())
+    assert.ok(Math.abs(at - edge[i]) < 1.6, `${edge[i]} to ${at}`)
   const skew = shifts[0] - shifts.at(-1)
   const expected = (speed * 20 * (rows.at(-1) - rows[0])) / scene.height
   assert.ok(Math.abs(skew - expected) < 0.25 * expected, `${skew}, not ${expected}`)
@@ -102,7 +106,7 @@ test('a picture cannot take longer to read out than the next one takes to come',
 })
 
 test('a fixed turn time changes the turns and nothing between them', () => {
-  const spec = { width: 64, height: 36, seed: 88, turns: 20 }
+  const spec = { width: 64, height: 36, seed: 88, moves: 'R U2 y F D2 x L' }
   const [usual, quick] = [undefined, 50].map((turnMs) => solveClip({ ...spec, turnMs }))
   const names = (clip) => clip.truth.map((t) => t.move)
   assert.deepEqual(names(quick), names(usual))
