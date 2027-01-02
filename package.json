@@ -12,6 +12,7 @@
     "framing:chrome": "node tests/framing-browser.mjs",
     "hands:chrome": "node tests/hand-browser.mjs",
     "offline:sweep": "node tests/offline-sweep.mjs",
+    "join:sweep": "node tests/join-sweep.mjs",
     "phone:chrome": "node tests/phone-browser.mjs",
     "media:chrome": "node tests/media-browser.mjs",
     "offline:chrome": "node tests/solve-browser.mjs",

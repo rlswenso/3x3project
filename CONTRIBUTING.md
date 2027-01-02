@@ -16,6 +16,7 @@ npm run hands:chrome
 npm run phone:chrome
 npm run offline:chrome
 npm run offline:sweep
+npm run join:sweep
 node tests/gap-sweep.mjs
 npm run chrome
 CADENCE=20 npm run chrome
